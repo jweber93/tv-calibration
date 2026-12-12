@@ -457,3 +457,17 @@ class TestGenericImportHeaderlessFormat:
         assert resp.json()["import_summary"]["total_rows"] == 1
 
 
+
+
+@pytest.mark.parametrize(("columns", "values"), [
+    ("r,g,b,X,Y,Z", ("nan", 6, 4)),
+    ("r,g,b,y_measured,x_measured,y_measured_2", (6, "inf", 0.3)),
+    ("r,g,b,y,x,y2", (6, 0.3, "-inf")),
+])
+def test_nonfinite_header_measurement_leaves_session_readable(client, session_id, columns, values):
+    _advance_to_pre_grayscale(client, session_id)
+    csv = _headered_csv([(128, 128, 128, *values)], columns)
+    response = _upload_generic(client, session_id, csv.encode())
+    assert response.status_code == 400
+    assert "non-finite" in response.json()["detail"]
+    assert client.get(f"/api/session/{session_id}").status_code == 200

@@ -37,6 +37,7 @@ from __future__ import annotations
 
 import csv
 import io
+import math
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import List, Optional, Tuple
@@ -406,6 +407,8 @@ def parse_zro_csv(source: str | bytes | io.IOBase) -> ZROImportResult:
             Y = float(vals[4])
             x = float(vals[5])
             y_chroma = float(vals[6])
+            if not all(map(math.isfinite, (Y, x, y_chroma))):
+                raise ValueError("non-finite Y, x or y measurement")
         except (IndexError, ValueError, TypeError, AttributeError) as exc:
             result.unknown_rows += 1
             if len(result.row_errors) < 20:

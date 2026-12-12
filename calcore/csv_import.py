@@ -12,7 +12,11 @@ from .models import Patch
 
 
 def parse_float(s: str) -> float:
-    return float(s.strip().replace("ms", ""))
+    """Reject non-finite measurements before conversion or session storage."""
+    value = float(s.strip().replace("ms", ""))
+    if not _is_finite(value):
+        raise ValueError(f"Row contains non-finite value: {value}")
+    return value
 
 
 def parse_int(s: str) -> int:
