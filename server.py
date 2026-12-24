@@ -23,12 +23,13 @@ import threading
 from contextlib import asynccontextmanager, suppress as context_suppress
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Literal, Optional, Tuple, Union
+from typing import Any, Callable, Dict, List, Literal, Optional, Tuple, Union
 from urllib.parse import urlparse
 
+import anyio
 import httpx
 
-from fastapi import Body, FastAPI, File, HTTPException, Query, UploadFile
+from fastapi import Body, FastAPI, File, HTTPException, Query, Request, UploadFile
 from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
 
@@ -2257,13 +2258,73 @@ def get_predicted_settings(sid: str, phase: Optional[str] = None):
     return {"predicted": predicted.to_dict()}
 
 
+# The bridge measures a sequence patch by patch and only replies at the end, so
+# patches are sent in small batches: a failure keeps what was already measured.
+_ZRO_SEQUENCE_BATCH = 5
+# Read-timeout allowance per patch; above the bridge's 20 s argyll_timeout_s default.
+_ZRO_PATCH_ALLOWANCE_S = 25.0
+_ZRO_CONNECT_TIMEOUT_S = 5.0
+
+
+def _send_patch_sequence(
+    url: str,
+    patches: List[Dict[str, Any]],
+    cancelled: Optional[Callable[[], bool]] = None,
+) -> Tuple[List[Dict[str, Any]], Optional[Exception]]:
+    """Measure ``patches`` on the ZRO bridge batch by batch.
+
+    Returns the results gathered so far (``index`` relative to the whole
+    sequence) and the exception that stopped the run, or None.  ``cancelled``
+    is polled before each batch.
+    """
+    results: List[Dict[str, Any]] = []
+    # An empty sequence is still sent once so the bridge can reject it.
+    for start in range(0, max(len(patches), 1), _ZRO_SEQUENCE_BATCH):
+        if cancelled and cancelled():
+            break
+        batch = patches[start:start + _ZRO_SEQUENCE_BATCH]
+        timeout = httpx.Timeout(
+            _ZRO_PATCH_ALLOWANCE_S * max(len(batch), 1),
+            connect=_ZRO_CONNECT_TIMEOUT_S,
+        )
+        try:
+            resp = httpx.post(
+                f"{url}/measure/sequence", json={"patches": batch}, timeout=timeout,
+            )
+            resp.raise_for_status()
+            batch_results = [
+                {**r, "index": start + r.get("index", i)}
+                for i, r in enumerate(resp.json()["results"])
+            ]
+        except Exception as exc:
+            return results, exc
+        results.extend(batch_results)
+    return results, None
+
+
+def _patch_sequence_error(url: str, exc: Exception) -> Tuple[int, str]:
+    """HTTP status and message for a failed bridge sequence batch."""
+    if isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout)):
+        return 502, f"Cannot reach ZRO Bridge at {url} — is start.bat running on the Windows PC?"
+    if isinstance(exc, httpx.TimeoutException):
+        return 504, "ZRO Bridge timed out while measuring — check the meter connection."
+    if isinstance(exc, httpx.HTTPStatusError):
+        return 502, f"ZRO Bridge error: {exc.response.text}"
+    return 500, f"ZRO Bridge proxy error: {exc}"
+
+
 @app.post("/api/session/{sid}/suggested-patches/run")
-def run_suggested_patches(sid: str, body: RunPatchesReq):
+def run_suggested_patches(sid: str, body: RunPatchesReq, request: Request):
     """Forward a patch sequence to the ZRO bridge for measurement.
 
     Body: {"patches": [{nits, r, g, b, priority, label}, ...]}
-    Sends a POST to {_zro_bridge_url}/measure/sequence with the patch list.
+    Sends the patches to {_zro_bridge_url}/measure/sequence in small batches.
     The ZRO bridge must support arbitrary patch sequences (not just fixed grids).
+
+    Returns {"accepted", "succeeded", "results", "complete", "error"}.  When a
+    later batch fails, ``complete`` is false, ``error`` says why and ``results``
+    holds the patches measured before it.  A failure with nothing measured is
+    an HTTP error (502, 504 on timeout, or 500).
     """
     url = _zro_bridge.get()
     if not url:
@@ -2275,23 +2336,25 @@ def run_suggested_patches(sid: str, body: RunPatchesReq):
         raise HTTPException(400, "Patch sequence too long (max 200).")
 
     patches_dict = [p.model_dump() for p in body.patches]
-    try:
-        resp = httpx.post(
-            f"{url}/measure/sequence",
-            json={"patches": patches_dict},
-            timeout=30.0,
+    # Stop sending batches once the caller has gone, so the meter is freed.
+    results, failure = _send_patch_sequence(
+        url, patches_dict, cancelled=lambda: anyio.from_thread.run(request.is_disconnected),
+    )
+    error = None
+    if failure is not None:
+        status, error = _patch_sequence_error(url, failure)
+        if not results:
+            raise HTTPException(status, error)
+        logger.warning(
+            "Patch sequence stopped after %d of %d: %s", len(results), len(patches_dict), error,
         )
-        resp.raise_for_status()
-        return resp.json()
-    except httpx.ConnectError:
-        raise HTTPException(
-            502,
-            f"Cannot reach ZRO Bridge at {url} — is start.bat running on the Windows PC?",
-        )
-    except httpx.HTTPStatusError as exc:
-        raise HTTPException(502, f"ZRO Bridge error: {exc.response.text}")
-    except Exception as exc:
-        raise HTTPException(500, f"ZRO Bridge proxy error: {exc}")
+    return {
+        "accepted": len(patches_dict),
+        "succeeded": sum(1 for r in results if r.get("ok")),
+        "results": results,
+        "complete": len(results) == len(patches_dict),
+        "error": error,
+    }
 
 
 # ── Adaptive repass endpoint (#166) ────────────────────────────────────────────
@@ -2381,16 +2444,11 @@ def post_repass(sid: str, req: RepassReq):
             })
         bridge_url = _zro_bridge.get()
         if patches_for_bridge and bridge_url:
-            try:
-                resp = httpx.post(
-                    f"{bridge_url}/measure/sequence",
-                    json={"patches": patches_for_bridge},
-                    timeout=30.0,
-                )
-                resp.raise_for_status()
+            _, failure = _send_patch_sequence(bridge_url, patches_for_bridge)
+            if failure is None:
                 dogegen_dispatched = True
-            except Exception as exc:
-                logger.warning("Failed to dispatch repatch patches to ZRO Bridge: %s", exc)
+            else:
+                logger.warning("Failed to dispatch repatch patches to ZRO Bridge: %s", failure)
 
     return {
         "session": _session_view(session),

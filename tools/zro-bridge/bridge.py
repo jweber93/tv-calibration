@@ -25,7 +25,7 @@ from pathlib import Path
 from typing import Optional
 
 import uvicorn
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
 
@@ -311,7 +311,7 @@ async def trigger_measure():
 
 
 @app.post("/measure/sequence")
-async def trigger_measure_sequence(body: dict):
+async def trigger_measure_sequence(body: dict, request: Request):
     """
     Trigger a sequence of arbitrary patch measurements in ZRO.
 
@@ -322,6 +322,8 @@ async def trigger_measure_sequence(body: dict):
     patches are not from a fixed grid.
 
     Returns: {"accepted": int, "results": [...]}
+
+    Stops before the next patch if the client has disconnected.
     """
     patches = body.get("patches", [])
     if not patches or not isinstance(patches, list):
@@ -338,6 +340,12 @@ async def trigger_measure_sequence(body: dict):
 
     results = []
     for i, patch in enumerate(patches):
+        if await request.is_disconnected():
+            logger.warning(
+                "Client disconnected; stopping sequence after %d of %d patches", i, len(patches),
+            )
+            break
+
         r = int(patch.get("r", 0))
         g = int(patch.get("g", 0))
         b = int(patch.get("b", 0))
