@@ -1152,8 +1152,8 @@ def reference_peak_nits(
 
     1. *ramp*, the grayscale pass being scored, if it includes a 100% white.
        The brightest gray in that pass is used, matching ``analyze()``, so an
-       ABL-dimmed 100% patch cannot sit below the 90% one. A ramp without a
-       100% patch says nothing about peak and is skipped.
+       ABL-dimmed 100% patch cannot sit below the 90% one. A ramp whose 100%
+       patch is missing or implausible says nothing about peak and is skipped.
     2. The luminance step's reading, unless *use_luminance_step* is False.
        Pre-calibration ramps opt out: they were measured before the backlight
        was adjusted.
@@ -1179,6 +1179,7 @@ def reference_peak_nits(
     ]
     if any(
         stimulus_pct_from_code_value(m.stimulus_rgb[0], decode_range) >= 99.5
+        and validate_peak_luminance(m.Y, target)["valid"]
         for m in grays
     ):
         candidates.append(max(m.Y for m in grays))
@@ -1205,6 +1206,28 @@ def scoring_target(
     if peak == target.peak_luminance_nits:
         return target
     return dc_replace(target, peak_luminance_nits=peak)
+
+
+def scoring_target_for_step(
+    session: Dict[str, Any], target: CalibrationTarget, step: str
+) -> CalibrationTarget:
+    """The target that measurements taken in workflow *step* are scored against.
+
+    Grayscale steps use their own ramp's white. The luminance step keeps the
+    configured target, since absolute level is what that step judges.
+    """
+    if step == "luminance":
+        return target
+    if step not in ("pre_grayscale", "post_grayscale"):
+        return scoring_target(session, target)
+    is_pre = step == "pre_grayscale"
+    ramp = latest_grayscale_pass(
+        session["pre_measurements" if is_pre else "post_measurements"],
+        max_count=len(grayscale_levels_for_ramp(session.get("grayscale_ramp_steps", 11))),
+        signal_range=session.get("signal_range", "auto"),
+        code_scale=session.get("code_scale", "8bit"),
+    )
+    return scoring_target(session, target, ramp=ramp, use_luminance_step=not is_pre)
 
 
 def bucket_map_for_session_step(
@@ -1521,16 +1544,10 @@ def session_view(s: Dict[str, Any]) -> Dict[str, Any]:
             signal_range=signal_range,
             code_scale=code_scale,
         )
-        ramp_target = (
-            scoring_target(
-                s, target, ramp=meas, use_luminance_step=step == "post_grayscale"
-            )
-            if target
-            else None
-        )
+        ramp_target = scoring_target_for_step(s, target, step) if target else None
         measurement_dicts = (
             [m_to_dict(m, ramp_target, signal_range, code_scale) for m in meas]
-            if target
+            if ramp_target
             else []
         )
         view["grayscale_data"] = {
@@ -1581,7 +1598,7 @@ def session_view(s: Dict[str, Any]) -> Dict[str, Any]:
         )
         last_wb_de = (
             m_to_dict(wb[-1], score_target, signal_range, code_scale)["delta_e"]
-            if wb and target
+            if wb and score_target
             else None
         )
         view["wb_data"] = {
@@ -1592,15 +1609,15 @@ def session_view(s: Dict[str, Any]) -> Dict[str, Any]:
             "measurements": [
                 m_to_dict(m, score_target, signal_range, code_scale) for m in wb[-4:]
             ]
-            if target
+            if score_target
             else [],
             "gain_measurement": m_to_dict(latest_gain, score_target, signal_range, code_scale)
-            if latest_gain and target
+            if latest_gain and score_target
             else None,
             "offset_measurement": m_to_dict(
                 latest_offset, score_target, signal_range, code_scale
             )
-            if latest_offset and target
+            if latest_offset and score_target
             else None,
             "has_gain_measurement": latest_gain is not None,
             "has_offset_measurement": latest_offset is not None,
@@ -1642,13 +1659,13 @@ def session_view(s: Dict[str, Any]) -> Dict[str, Any]:
             "measurements": [
                 m_to_dict(m, score_target, signal_range, code_scale) for m in latest_pass
             ]
-            if target
+            if score_target
             else [],
             "recommendations": gamma_recommendations(
                 latest_pass,
                 target.gamma if target else 2.2,
                 score_target.peak_luminance_nits
-                if target
+                if score_target
                 else SDR_TARGET.peak_luminance_nits,
                 s["tv_key"],
                 gamma_workflow,
@@ -1662,7 +1679,7 @@ def session_view(s: Dict[str, Any]) -> Dict[str, Any]:
                     latest_pass,
                     target.gamma if target else 2.2,
                     score_target.peak_luminance_nits
-                    if target
+                    if score_target
                     else SDR_TARGET.peak_luminance_nits,
                     signal_range,
                     code_scale,
@@ -1674,7 +1691,7 @@ def session_view(s: Dict[str, Any]) -> Dict[str, Any]:
                     latest_pass,
                     target.gamma if target else 2.2,
                     score_target.peak_luminance_nits
-                    if target
+                    if score_target
                     else SDR_TARGET.peak_luminance_nits,
                     signal_range,
                     code_scale,
@@ -1696,7 +1713,7 @@ def session_view(s: Dict[str, Any]) -> Dict[str, Any]:
         latest_colour = cms[-1].label.replace(" 100%", "") if cms else None
         latest_hint = (
             cms_hints(cms[-1], score_target, latest_colour)
-            if cms and target and latest_colour
+            if cms and score_target and latest_colour
             else None
         )
         patch_map = cms_patches(signal_range, code_scale)
@@ -1711,7 +1728,7 @@ def session_view(s: Dict[str, Any]) -> Dict[str, Any]:
             "measurements": [
                 m_to_dict(m, score_target, signal_range, code_scale) for m in cms
             ]
-            if target
+            if score_target
             else [],
             "latest_hint": latest_hint,
             "control_plan": cms_control_plan(

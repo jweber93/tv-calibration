@@ -64,7 +64,7 @@ def step_quality(session: Dict[str, Any], tv: Optional[TVProfile]) -> Dict[str, 
     score_target = scoring_target(session, target) if target else None
 
     wb = session.get("wb_measurements", [])
-    if wb and target:
+    if wb and score_target:
         latest_wb = latest_wb_measurements(wb)
         gain_m = latest_wb.get("gain")
         offset_m = latest_wb.get("offset")
@@ -89,12 +89,12 @@ def step_quality(session: Dict[str, Any], tv: Optional[TVProfile]) -> Dict[str, 
             }
 
     g_meas = session.get("gamma_measurements", [])
-    if g_meas and target and target.gamma > 0:
+    if g_meas and score_target and score_target.gamma > 0:
         gamma_levels = gamma_levels_for_session(session)
         latest_pass = latest_gamma_pass(g_meas, gamma_levels, signal_range, code_scale)
         if latest_pass:
             peak_nits = score_target.peak_luminance_nits
-            target_gamma = target.gamma
+            target_gamma = score_target.gamma
             black_nits = measured_black_nits(session)
             deltas = []
             for measurement in latest_pass:
@@ -116,7 +116,7 @@ def step_quality(session: Dict[str, Any], tv: Optional[TVProfile]) -> Dict[str, 
                 }
 
     cms = session.get("cms_measurements", [])
-    if cms and target and tv:
+    if cms and score_target and tv:
         expected_colours = set(tv.CMS_COLOURS)
         latest_per_colour = {}
         for measurement in cms:

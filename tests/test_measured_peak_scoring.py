@@ -237,3 +237,62 @@ def test_autocal_run_uses_measured_peak():
     finally:
         server_module._autocal_loops.pop(sid, None)
         client.delete(f"/api/session/{sid}")
+
+
+@pytest.mark.parametrize("bad_white", [0.0, -1.0, 0.5])
+def test_ramp_with_invalid_white_is_not_trusted(bad_white):
+    ramp = _ramp(_sdr_gray, 120.0)
+    ramp[-1].Y = bad_white
+    assert reference_peak_nits(_session("SDR", peak_luminance=118.0), SDR_TARGET, ramp) == 118.0
+    assert reference_peak_nits(_session("SDR"), SDR_TARGET, ramp) == 120.0
+
+
+def test_report_scores_each_ramp_against_its_own_peak():
+    session = _session(
+        "SDR", step="report", peak_luminance=120.0,
+        pre_measurements=_ramp(_sdr_gray, 150.0),
+        post_measurements=_ramp(_sdr_gray, 120.0),
+    )
+    report = report_payload(session)
+    assert report["pre_cal"]["max_de"] < 0.1
+    assert report["post_cal"]["max_de"] < 0.1
+
+
+def test_hdr_gamma_knee_uses_measured_peak():
+    """75% PQ is ~983 nits: reachable at 1000, inside tone mapping at 700."""
+    session = _session(
+        "HDR10", peak_luminance=700.0, gamma_workflow="fine",
+        gamma_measurements=[_hdr_gray(75, 700.0)],
+    )
+    (point,) = session_view(session)["gamma_data"]["control_plan"]
+    assert point["direction"] == "hold"
+    assert "tone-mapping region" in point["summary"]
+
+
+@pytest.mark.parametrize(
+    "step,expected",
+    [
+        ("pre_grayscale", 650.0),
+        ("luminance", 1000.0),
+        ("gamma", 700.0),
+        ("color_tuner", 700.0),
+        ("post_grayscale", 680.0),
+    ],
+)
+def test_pass_decision_sends_the_peak_used_for_scoring(step, expected):
+    client = TestClient(server_module.app)
+    sid = client.post("/api/session", json={"tv_key": "u8g"}).json()["id"]
+    try:
+        client.post(f"/api/session/{sid}/mode", json={"mode": "HDR10"})
+        server_module.store.get(sid).update(
+            step=step, signal_range="full", code_scale="10bit", peak_luminance=700.0,
+            pre_measurements=_ramp(_hdr_gray, 650.0),
+            post_measurements=_ramp(_hdr_gray, 680.0),
+            llm_config={"endpoint": "http://llm.invalid", "model": "m"},
+        )
+        with patch("server._query_pass_decision", return_value=None) as query:
+            resp = client.post(f"/api/session/{sid}/pass-decision", json={"measurements": []})
+        assert resp.status_code == 200
+        assert query.call_args.kwargs["target_peak_nits"] == expected
+    finally:
+        client.delete(f"/api/session/{sid}")

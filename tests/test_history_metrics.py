@@ -41,14 +41,14 @@ def session_id(client):
 
 def _make_target():
     """Create a mock calibration target."""
-    return CalibrationTarget(**{
-        "mode": CalMode.SDR,
-        "gamut": "bt709",
-        "eotf": "bt1886",
-        "peak_luminance_nits": 500,
-        "white_point_xy": (0.3127, 0.3290),
-        "gamma": 2.4,
-    })
+    return CalibrationTarget(
+        mode=CalMode.SDR,
+        gamut="bt709",
+        eotf="bt1886",
+        peak_luminance_nits=500,
+        white_point_xy=(0.3127, 0.3290),
+        gamma=2.4,
+    )
 
 
 def _make_measurement(x=0.3127, y=0.3290, Y=50.0, label="Test"):
