@@ -408,7 +408,7 @@ jobs:
             if curl -sf http://localhost:8000/api/profiles > /dev/null 2>&1; then
               API_OK=true
             fi
-            if curl -sf http://localhost:8000/ | grep -q '<!DOCTYPE\|<html'; then
+            if grep -q '<!DOCTYPE\|<html' <<< "$(curl -sf http://localhost:8000/)"; then
               FRONTEND_OK=true
             fi
             if $API_OK && $FRONTEND_OK; then
