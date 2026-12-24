@@ -457,12 +457,11 @@ class TestGenericImportHeaderlessFormat:
         assert resp.json()["import_summary"]["total_rows"] == 1
 
 
-
-
 @pytest.mark.parametrize(("columns", "values"), [
     ("r,g,b,X,Y,Z", ("nan", 6, 4)),
     ("r,g,b,y_measured,x_measured,y_measured_2", (6, "inf", 0.3)),
     ("r,g,b,y,x,y2", (6, 0.3, "-inf")),
+    ("r,g,b,y,x,y2", (1e308, 0.5, 1e-10)),
 ])
 def test_nonfinite_header_measurement_leaves_session_readable(client, session_id, columns, values):
     _advance_to_pre_grayscale(client, session_id)
