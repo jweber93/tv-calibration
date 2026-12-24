@@ -526,7 +526,8 @@ def _load_prefs() -> None:
 def _save_prefs() -> None:
     """Snapshot current globals into _prefs and write atomically."""
     _prefs["dogegen"] = dict(_dogegen_config)
-    _prefs["bridge_url"] = _zro_bridge.get()
+    # bridge_url is only written by POST /api/bridge/url: snapshotting the live
+    # value here would pin ZRO_BRIDGE_URL into prefs on any unrelated save.
     _prefs["dogegen_agent_url"] = _dogegen_agent.get()
     payload = json.dumps(_prefs, indent=2)
     try:
@@ -2725,6 +2726,7 @@ def zro_bridge_config(body: ZroBridgeConfigBody):
     if not stripped:
         if raw == "":
             _zro_bridge.set("")
+            _prefs["bridge_url"] = ""
             _save_prefs()
             return {"ok": True, "url": ""}
         raise HTTPException(400, "bridge_url must be a valid http(s) URL, e.g. http://192.168.1.50:7070")
@@ -2733,6 +2735,7 @@ def zro_bridge_config(body: ZroBridgeConfigBody):
     if parsed.scheme not in ("http", "https") or not parsed.netloc:
         raise HTTPException(400, "bridge_url must be a valid http(s) URL, e.g. http://192.168.1.50:7070")
     _zro_bridge.set(url)
+    _prefs["bridge_url"] = url
     _save_prefs()
     return {"ok": True, "url": _zro_bridge.get()}
 
@@ -2799,7 +2802,8 @@ def zro_bridge_select_instrument(body: ZroBridgeInstrumentBody):
 
 @app.get("/api/prefs")
 def get_prefs():
-    return _prefs
+    # The URL in use, which may come from ZRO_BRIDGE_URL rather than a saved pref.
+    return {**_prefs, "bridge_url": _zro_bridge.get()}
 
 
 @app.post("/api/prefs")
@@ -2845,7 +2849,7 @@ def save_prefs_endpoint(req: PrefsReq):
             raise HTTPException(400, "autocal_bridge_poll_interval must be between 0.05 and 5 seconds")
         autocal_prefs["bridge_poll_interval"] = req.autocal_bridge_poll_interval
     _save_prefs()
-    return {"ok": True, **_prefs}
+    return {"ok": True, **get_prefs()}
 
 
 def _trigger_bridge_measure(url: Optional[str] = None) -> Dict[str, Any]:

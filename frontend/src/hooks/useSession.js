@@ -173,9 +173,8 @@ export function useSession() {
         setSession(sess);
         setProfiles(profs);
         if (sess?.id) startSSE(sess.id);
-        const url = prefs?.bridge_url || 'http://localhost:7070';
-        setBridgeUrl(url);
-        api.saveBridgeUrl(url).catch(() => { /* best-effort sync */ });
+        // The server owns the URL (saved pref, else ZRO_BRIDGE_URL); never write it back.
+        setBridgeUrl(prefs?.bridge_url || '');
         setWatchDefaultPath(prefs?.watch_folder || '');
         setArgyllPrefs(prefs?.argyll || null);
       })
