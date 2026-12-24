@@ -36,6 +36,16 @@ def _is_finite(v: float) -> bool:
     return math.isfinite(v)
 
 
+def _xyY_to_finite_xyz(x: float, y: float, Y: float) -> tuple[float, float, float]:
+    """Convert xyY to XYZ and reject overflow into non-finite values."""
+    X, out_Y, Z = xyY_to_xyz(x, y, Y)
+    if not (_is_finite(X) and _is_finite(out_Y) and _is_finite(Z)):
+        raise ValueError(
+            f"Row contains non-finite XYZ derived from (Y={Y}, x={x}, y={y})"
+        )
+    return (X, out_Y, Z)
+
+
 def _classify_headerless_row(
     v4: float, v5: float, v6: float, explicit_format: Literal["xyY", "XYZ"],
 ) -> tuple[tuple[float, float, float], tuple[float, float, float] | None]:
@@ -65,7 +75,7 @@ def _classify_headerless_row(
             "Did you mean to use format=XYZ (query parameter)? "
             f"Allowed format values: xyY, XYZ."
         )
-    return xyY_to_xyz(x, y, Y), (Y, x, y)
+    return _xyY_to_finite_xyz(x, y, Y), (Y, x, y)
 
 
 def parse_measurement_csv(
@@ -126,13 +136,13 @@ def parse_measurement_csv(
                 Y = parse_float(keys["y_measured"])
                 x = parse_float(keys["x_measured"])
                 y = parse_float(keys["y_measured_2"])
-                meas_xyz = xyY_to_xyz(x, y, Y)
+                meas_xyz = _xyY_to_finite_xyz(x, y, Y)
                 meas_yxy = (Y, x, y)
             elif all(k in keys for k in ("y", "x", "y2")):
                 Y = parse_float(keys["y"])
                 x = parse_float(keys["x"])
                 y = parse_float(keys["y2"])
-                meas_xyz = xyY_to_xyz(x, y, Y)
+                meas_xyz = _xyY_to_finite_xyz(x, y, Y)
                 meas_yxy = (Y, x, y)
             else:
                 continue

@@ -892,3 +892,29 @@ def test_nonfinite_zro_row_is_reported_and_skipped(bad):
     assert result.unknown_rows == 1
     assert "non-finite" in result.row_errors[0]
     assert len(result.raw_rows) == len(parse_zro_csv(FULL_CSV).raw_rows) - 1
+
+
+def test_overflowing_zro_xyy_row_is_reported_and_skipped():
+    bad_csv = FULL_CSV.replace(
+        b"36.726107\t0.3079\t0.3265",
+        b"1e308\t0.5\t1e-10",
+        1,
+    )
+    assert bad_csv != FULL_CSV
+    baseline = parse_zro_csv(FULL_CSV)
+    result = parse_zro_csv(bad_csv)
+    assert result.unknown_rows == 1
+    assert "non-finite" in result.row_errors[0]
+    assert len(result.raw_rows) == len(baseline.raw_rows) - 1
+
+
+@pytest.mark.parametrize("replacement", [
+    b"nan\t0.3079\t0.3265",
+    b"1e308\t0.5\t1e-10",
+])
+def test_nonfinite_zro_upload_keeps_session_readable(client, session_id, replacement):
+    bad_csv = FULL_CSV.replace(b"36.726107\t0.3079\t0.3265", replacement, 1)
+    assert bad_csv != FULL_CSV
+    resp = _upload(client, session_id, bad_csv)
+    assert resp.status_code == 200
+    assert client.get(f"/api/session/{session_id}").status_code == 200
