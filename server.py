@@ -2266,15 +2266,21 @@ _ZRO_CONNECT_TIMEOUT_S = 5.0
 
 
 def _checked_reading(result: Dict[str, Any]) -> Dict[str, Any]:
-    """Fail a result whose XYZ reading is incomplete or not finite."""
+    """Fail a result whose XYZ reading is incomplete or not finite.
+
+    A result that already failed keeps the bridge's error and loses any reading.
+    """
     keys = ("X", "Y", "Z", "x", "y")
     if not any(k in result for k in keys):
         return result
+    stripped = {k: v for k, v in result.items() if k not in keys}
+    if not result.get("ok"):
+        return stripped
     values = [result.get(k) for k in keys]
     if all(type(v) in (int, float) and math.isfinite(v) for v in values):
         return result
     return {
-        **{k: v for k, v in result.items() if k not in keys},
+        **stripped,
         "ok": False,
         "error": "Meter returned an invalid reading",
     }
@@ -2308,7 +2314,9 @@ def _send_patch_sequence(
             )
             resp.raise_for_status()
             batch_results = [
-                _checked_reading({**r, "index": start + r.get("index", i)})
+                _checked_reading({
+                    **r, "index": start + (r["index"] if isinstance(r.get("index"), int) else i),
+                })
                 for i, r in enumerate(resp.json()["results"])
             ]
         except Exception as exc:
@@ -2463,14 +2471,17 @@ def post_repass(sid: str, req: RepassReq):
             })
         bridge_url = _zro_bridge.get()
         if patches_for_bridge and bridge_url:
-            _, failure = _send_patch_sequence(
+            sent, failure = _send_patch_sequence(
                 bridge_url, patches_for_bridge,
                 on_batch=lambda batch: store.add_sequence_readings(sid, batch),
             )
             if failure is None:
                 dogegen_dispatched = True
             else:
-                logger.warning("Failed to dispatch repatch patches to ZRO Bridge: %s", failure)
+                logger.warning(
+                    "Failed to dispatch repatch patches to ZRO Bridge after %d of %d: %s",
+                    len(sent), len(patches_for_bridge), failure,
+                )
 
     return {
         "session": _session_view(session),

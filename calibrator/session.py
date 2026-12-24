@@ -1789,7 +1789,7 @@ class SessionStore:
                 **{k: r[k] for k in ("X", "Y", "Z", "x", "y")},
             }
             for r in results
-            if r.get("ok") and "Y" in r
+            if r.get("ok") and all(k in r for k in ("X", "Y", "Z", "x", "y"))
         ]
         if not readings:
             return

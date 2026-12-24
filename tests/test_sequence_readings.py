@@ -106,6 +106,24 @@ def test_invalid_reading_is_failed_and_not_saved(client, bad):
     assert client.get(f"/api/session/{sid}").json()["sequence_reading_count"] == 0
 
 
+def test_failed_result_keeps_the_bridge_error(client):
+    sid = _new_session(client)
+    result = {"index": 0, "ok": False, "error": "no meter", **_XYZ}
+
+    def post(url, json, timeout):
+        return httpx.Response(200, json={"results": [result]}, request=httpx.Request("POST", url))
+
+    with patch("server.httpx.post", side_effect=post):
+        out = _run(client, sid, 1).json()["results"][0]
+    assert (out["error"], "Y" in out) == ("no meter", False)
+
+
+def test_partial_reading_is_not_stored(client):
+    sid = _new_session(client)
+    srv.store.add_sequence_readings(sid, [{"ok": True, "Y": 1.0}])
+    assert srv.store.get(sid)["sequence_readings"] == []
+
+
 def test_trigger_only_backend_saves_nothing(client):
     sid = _new_session(client)
 
