@@ -1,4 +1,5 @@
 const DEFAULT_TIMEOUT_MS = 30000;
+const PATCH_ALLOWANCE_MS = 25000;
 
 async function request(method, path, body, timeout = DEFAULT_TIMEOUT_MS) {
   const opts = { method, headers: { 'Content-Type': 'application/json' } };
@@ -142,7 +143,9 @@ export const api = {
     return api.get(url.toString());
   },
   runSuggestedPatches: (sid, patches) =>
-    api.post(`/api/session/${sid}/suggested-patches/run`, { patches }),
+    // Measuring takes time per patch; allow as long as the server does.
+    request('POST', `/api/session/${sid}/suggested-patches/run`, { patches },
+      DEFAULT_TIMEOUT_MS + patches.length * PATCH_ALLOWANCE_MS),
 
   // Predicted starting settings (#336)
   getPredictedSettings: (sid, phase) => {
