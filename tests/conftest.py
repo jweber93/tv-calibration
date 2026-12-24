@@ -12,6 +12,8 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from calibrator.session import SessionStore
+
 
 # ── Real-state guard (#741) ───────────────────────────────────────────────────
 
@@ -21,13 +23,13 @@ _STATE_DIRS = (".sessions", ".prefs", ".calibration-history")
 def _snapshot_state() -> dict:
     """Fingerprint every file under the checkout's real state directories.
 
-    Roots: next to server.py (where SESSION_STORE_DIR / _PREFS_DIR live) and
-    the working directory (where .calibration-history defaults).
+    Roots: the repo root (where SESSION_STORE_DIR / _PREFS_DIR live) and the
+    working directory (where .calibration-history defaults).  Deliberately
+    does not import server: the import below must not be able to delete real
+    state before "before" is recorded.
     """
-    import server
-
     snap: dict = {}
-    for root in {Path(server.__file__).resolve().parent, Path.cwd().resolve()}:
+    for root in {Path(__file__).resolve().parents[1], Path.cwd().resolve()}:
         for name in _STATE_DIRS:
             base = root / name
             if not base.is_dir():
@@ -39,24 +41,46 @@ def _snapshot_state() -> dict:
     return snap
 
 
+# Snapshot BEFORE importing server: the import runs store.load_sessions()
+# against the real .sessions/, which deletes TTL-expired session files.
+_BEFORE_STATE = _snapshot_state()
+
+
+def _noop_load_sessions(self) -> None:
+    return None
+
+
+# Importing server calls store.load_sessions(), which deletes expired files
+# (#741).  Stub the load for the duration of the first import; server is then
+# cached in sys.modules and tests never trigger it against real state.
+_real_load_sessions = SessionStore.load_sessions
+SessionStore.load_sessions = _noop_load_sessions
+try:
+    import server  # noqa: F401
+finally:
+    SessionStore.load_sessions = _real_load_sessions
+
+
 @pytest.fixture(scope="session", autouse=True)
 def guard_real_state():
-    """Fail the suite if any test wrote to the real state directories.
+    """Fail the suite if anything touched the real state directories.
 
     #741: pytest run from a calibration checkout overwrites saved
-    preferences, fills .sessions/ and appends to .calibration-history/.
-    isolate_persistent_state keeps tests off real state; this guard fails
+    preferences, fills .sessions/, appends to .calibration-history/, and the
+    server import deletes TTL-expired session files.  The import stub above
+    and isolate_persistent_state keep tests off real state; this guard fails
     loudly if that ever regresses.
     """
-    before = _snapshot_state()
     yield
     after = _snapshot_state()
     touched = sorted(
-        k for k in set(before) | set(after) if before.get(k) != after.get(k)
+        k
+        for k in set(_BEFORE_STATE) | set(after)
+        if _BEFORE_STATE.get(k) != after.get(k)
     )
     if touched:
         pytest.fail(
-            "pytest wrote to real calibration state (see #741):\n"
+            "pytest touched real calibration state (see #741):\n"
             + "\n".join(touched)
         )
 
@@ -183,21 +207,3 @@ def zro_bridge_down(monkeypatch):
 
     monkeypatch.setattr("httpx.get", _raise)
     monkeypatch.setattr("httpx.post", _raise)
-
-
-# ── FastAPI test client ────────────────────────────────────────────────────────
-
-@pytest.fixture(scope="session")
-def api_client():
-    """Session-scoped FastAPI test client.
-
-    Named api_client (not client) to avoid shadowing the function-scoped
-    client fixtures defined in test_server_api.py and test_adb_control.py.
-    Use this fixture in new test files; prefer the existing client fixture
-    in files that already define one.
-    """
-    from fastapi.testclient import TestClient
-    from server import app
-
-    with TestClient(app) as client:
-        yield client
