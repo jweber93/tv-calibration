@@ -644,19 +644,25 @@ class TestDebounce:
                 if time.monotonic() > deadline:
                     pytest.fail("Timed out waiting for _importing flag")
 
-            # _schedule_timer should be a no-op while _importing is set.
+            # _schedule_timer should not create a timer while _importing is set;
+            # instead it records the path as dirty for a deferred re-check (#736).
             handler._schedule_timer(str(csv_file), fw.DEBOUNCE_SECONDS)
+            assert str(csv_file) not in handler._timers, (
+                "_schedule_timer should not create a timer while _importing is set"
+            )
 
             gate.set()
             t1.join(timeout=5.0)
 
-        # No timer should have been created (was skipped because _importing).
-        assert str(csv_file) not in handler._timers, (
-            "_schedule_timer should not create a timer while _importing is set"
-        )
-        assert str(csv_file) not in handler._importing, (
-            "_importing flag should be cleared after import completes"
-        )
+        try:
+            assert str(csv_file) not in handler._importing, (
+                "_importing flag should be cleared after import completes"
+            )
+            assert str(csv_file) in handler._timers, (
+                "deferred debounce timer should be scheduled after in-flight import completes"
+            )
+        finally:
+            handler.stop()
 
     def test_schedule_timer_works_after_guard_clears(self, tmp_path):
         """_schedule_timer creates a timer once _importing is cleared."""
@@ -690,6 +696,167 @@ class TestDebounce:
         assert str(csv_file) in handler._timers, (
             "_schedule_timer should create a timer once _importing is cleared"
         )
+
+
+class TestInFlightWriteRecheck:
+    """Writes arriving while an import is in-flight must not be dropped (#736)."""
+
+    def test_write_during_inflight_import_is_picked_up_after_completion(self, tmp_path):
+        """Appending rows after the in-flight read completes triggers a deferred re-import."""
+        import threading
+
+        lines = MINIMAL_ZRO_CSV.splitlines(keepends=True)
+        partial_csv = "".join(lines[:7])  # header + 6 patches
+
+        session = _make_session()
+        csv_file = tmp_path / "growing.csv"
+        csv_file.write_text(partial_csv)
+
+        read_started = threading.Event()
+        release_read = threading.Event()
+        second_import_done = threading.Event()
+        read_calls = [0]
+
+        def on_save():
+            if len(session["pre_measurements"]) == 11:
+                second_import_done.set()
+
+        handler = fw._ZROHandler(lambda: session, on_save)
+        real_read = fw._read_bytes_with_retry
+
+        def gated_read(path):
+            read_calls[0] += 1
+            data = real_read(path)
+            if read_calls[0] == 1:
+                read_started.set()
+                assert release_read.wait(timeout=5.0), "Timed out waiting to release first read"
+            return data
+
+        try:
+            with patch.object(fw, "DEBOUNCE_SECONDS", 0.01), patch.object(
+                fw, "_read_bytes_with_retry", side_effect=gated_read
+            ):
+                t1 = threading.Thread(target=handler._import_file, args=(str(csv_file),))
+                t1.start()
+
+                assert read_started.wait(timeout=5.0), "First read never started"
+
+                # Append the remaining rows while the first import is still in-flight,
+                # bumping mtime explicitly so coarse filesystem clocks still change.
+                old_mtime = os.path.getmtime(csv_file)
+                csv_file.write_text(MINIMAL_ZRO_CSV)
+                os.utime(csv_file, (old_mtime + 2.0, old_mtime + 2.0))
+
+                handler.on_modified(fw.FileSystemEvent(str(csv_file)))
+                assert str(csv_file) not in handler._timers, (
+                    "No concurrent timer should be created while import is in-flight (#267)"
+                )
+
+                release_read.set()
+                t1.join(timeout=5.0)
+
+                assert second_import_done.wait(timeout=5.0), (
+                    f"Deferred re-import did not pick up appended rows "
+                    f"(imported {len(session['pre_measurements'])} of 11)"
+                )
+        finally:
+            handler.stop()
+
+        assert len(session["pre_measurements"]) == 11
+        assert len(session["zro_imports"]) == 2
+        assert read_calls[0] == 2
+
+    def test_event_during_inflight_import_with_unchanged_mtime_does_not_reimport(self, tmp_path):
+        """A redundant event while importing with unchanged mtime is suppressed by dedup."""
+        import threading
+
+        session = _make_session()
+        csv_file = tmp_path / "unchanged.csv"
+        csv_file.write_text(MINIMAL_ZRO_CSV)
+
+        read_started = threading.Event()
+        release_read = threading.Event()
+        second_attempt_done = threading.Event()
+        read_calls = [0]
+        do_import_calls = [0]
+
+        handler = fw._ZROHandler(lambda: session, lambda: None)
+        real_read = fw._read_bytes_with_retry
+        real_do_import = handler._do_import_file
+
+        def gated_read(path):
+            read_calls[0] += 1
+            data = real_read(path)
+            if read_calls[0] == 1:
+                read_started.set()
+                assert release_read.wait(timeout=5.0), "Timed out waiting to release first read"
+            return data
+
+        def tracking_do_import(path):
+            do_import_calls[0] += 1
+            try:
+                return real_do_import(path)
+            finally:
+                if do_import_calls[0] >= 2:
+                    second_attempt_done.set()
+
+        try:
+            with patch.object(fw, "DEBOUNCE_SECONDS", 0.01), patch.object(
+                fw, "_read_bytes_with_retry", side_effect=gated_read
+            ), patch.object(handler, "_do_import_file", side_effect=tracking_do_import):
+                t1 = threading.Thread(target=handler._import_file, args=(str(csv_file),))
+                t1.start()
+
+                assert read_started.wait(timeout=5.0), "First read never started"
+
+                # Fire an event without modifying the file (mtime unchanged).
+                handler.on_modified(fw.FileSystemEvent(str(csv_file)))
+                assert str(csv_file) not in handler._timers
+
+                release_read.set()
+                t1.join(timeout=5.0)
+
+                assert second_attempt_done.wait(timeout=5.0), (
+                    "Deferred re-check timer never fired"
+                )
+        finally:
+            handler.stop()
+
+        assert read_calls[0] == 1, "Unchanged mtime must not re-read or re-import the file"
+        assert len(session["zro_imports"]) == 1
+        assert fw._last_attempt is not None
+        assert fw._last_attempt["status"] == "skipped"
+
+    def test_stop_during_inflight_import_suppresses_dirty_reschedule(self, tmp_path):
+        """Calling stop() while an import is in-flight prevents scheduling a dirty retry."""
+        import threading
+
+        session = _make_session()
+        handler = fw._ZROHandler(lambda: session, lambda: None)
+        csv_file = tmp_path / "stop-during-import.csv"
+        csv_file.write_text(MINIMAL_ZRO_CSV)
+
+        entered = threading.Event()
+        release = threading.Event()
+
+        def slow_import(src_path):
+            entered.set()
+            release.wait(timeout=5.0)
+
+        with patch.object(handler, "_do_import_file", side_effect=slow_import):
+            t1 = threading.Thread(target=handler._import_file, args=(str(csv_file),))
+            t1.start()
+
+            assert entered.wait(timeout=5.0)
+            handler._schedule_timer(str(csv_file), 0.01)
+            handler.stop()
+
+            release.set()
+            t1.join(timeout=5.0)
+
+        assert str(csv_file) not in handler._timers
+        assert str(csv_file) not in handler._importing
+        assert str(csv_file) not in handler._dirty
 
 
 class TestDuplicateSuppression:
