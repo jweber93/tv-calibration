@@ -710,7 +710,7 @@ POST /api/session/{sid}/suggested-patches/run
 }
 ```
 
-Patches with `auto_apply: true` (confidence ≥ 0.7) can be forwarded directly to the ZRO Bridge via `POST suggested-patches/run`, which sends them to `{bridge_url}/measure/sequence` for immediate measurement. They go in batches of 5, each allowed 25 s per patch. If a later batch fails, the response keeps the earlier results with `complete: false` and an `error` message; a timeout with nothing measured returns 504.
+Patches with `auto_apply: true` (confidence ≥ 0.7) can be forwarded directly to the ZRO Bridge via `POST suggested-patches/run`, which sends them to `{bridge_url}/measure/sequence` for immediate measurement. They go in batches of 5, each allowed 25 s per patch. If a later batch fails, the response keeps the earlier results with `complete: false` and an `error` message; a timeout with nothing measured returns 504. XYZ readings (argyll backend) are saved in the session file as `sequence_readings` but not analysed, because the requested patch is not yet put on screen.
 
 The patch count is capped by the `budget` query parameter (default 30, maximum 200).
 

@@ -147,6 +147,12 @@ export function SuggestedPatches({ session, getSuggestedPatches, runSuggestedPat
                 <div style={{ fontWeight: 600, marginBottom: 4 }}>
                   {runResult.succeeded}/{runResult.accepted} patches measured successfully
                 </div>
+                {runResult.results?.some(r => r.Y != null) && (
+                  <div className="muted" style={{ fontSize: '0.8rem', marginTop: 4 }}>
+                    XYZ readings saved to the session. They are not used in analysis, because the
+                    patches are not yet sent to the pattern generator.
+                  </div>
+                )}
                 {runResult.complete === false && (
                   <div className="red" style={{ fontSize: '0.8rem', marginTop: 4 }}>
                     Stopped after {runResult.results.length} of {runResult.accepted} patches
