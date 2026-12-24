@@ -15,6 +15,7 @@ from .session import (
     m_to_dict,
     gamma_levels_for_session,
     measured_black_nits,
+    scoring_target,
     validate_peak_luminance,
 )
 from .utils import gamma_from_luminance
@@ -58,13 +59,17 @@ def step_quality(session: Dict[str, Any], tv: Optional[TVProfile]) -> Dict[str, 
                 "detail": f"{peak:.0f} nits measured (panel-limited HDR peak)",
             }
 
+    # Only the luminance gate above judges absolute level. The gates below score
+    # against the measured white so its error isn't counted twice (#723).
+    score_target = scoring_target(session, target) if target else None
+
     wb = session.get("wb_measurements", [])
     if wb and target:
         latest_wb = latest_wb_measurements(wb)
         gain_m = latest_wb.get("gain")
         offset_m = latest_wb.get("offset")
-        gain_de = m_to_dict(gain_m, target, signal_range, code_scale)["delta_e"] if gain_m else None
-        offset_de = m_to_dict(offset_m, target, signal_range, code_scale)["delta_e"] if offset_m else None
+        gain_de = m_to_dict(gain_m, score_target, signal_range, code_scale)["delta_e"] if gain_m else None
+        offset_de = m_to_dict(offset_m, score_target, signal_range, code_scale)["delta_e"] if offset_m else None
         scores = [x for x in (gain_de, offset_de) if x is not None]
         if scores:
             worst = max(scores)
@@ -88,7 +93,7 @@ def step_quality(session: Dict[str, Any], tv: Optional[TVProfile]) -> Dict[str, 
         gamma_levels = gamma_levels_for_session(session)
         latest_pass = latest_gamma_pass(g_meas, gamma_levels, signal_range, code_scale)
         if latest_pass:
-            peak_nits = target.peak_luminance_nits
+            peak_nits = score_target.peak_luminance_nits
             target_gamma = target.gamma
             black_nits = measured_black_nits(session)
             deltas = []
@@ -119,7 +124,7 @@ def step_quality(session: Dict[str, Any], tv: Optional[TVProfile]) -> Dict[str, 
             if colour in expected_colours:
                 latest_per_colour[colour] = measurement
         if latest_per_colour:
-            de_map = {c: m_to_dict(m, target, signal_range, code_scale)["delta_e"] for c, m in latest_per_colour.items()}
+            de_map = {c: m_to_dict(m, score_target, signal_range, code_scale)["delta_e"] for c, m in latest_per_colour.items()}
             # Drop colours whose latest reading was invalid (ΔE is None) before
             # aggregating; comparing None against floats raises TypeError in
             # max() and would 500 the whole session view (cf. WB gate above).

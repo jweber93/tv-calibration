@@ -96,6 +96,7 @@ from calibrator.session import (
     grayscale_levels_for_ramp as _grayscale_levels_for_ramp,
     now as _now,
     repass_phase_used as _repass_phase_used,
+    scoring_target as _scoring_target,
     session_view as _session_view,
 )
 from calibrator.utils import (
@@ -3089,7 +3090,7 @@ def autocal_run(sid: str, req: AutocalRunReq):
         loop = AutocalLoop(
             measurement_source,
             apply_target,
-            target,
+            _scoring_target(session, target),
             list(tv.CMS_CONTROLS),
             signal_range=session.get("signal_range", "auto"),
             code_scale=session.get("code_scale", "8bit"),

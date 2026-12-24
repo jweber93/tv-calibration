@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
+from calcore.models import CalibrationTarget, CalMode
 from calibrator import Measurement
 import server as server_module
 from calibrator.session import latest_grayscale_pass
@@ -2388,11 +2389,12 @@ class TestImprovementPercentZeroDeltaE:
         from calibrator.reports import report_payload
 
         _sessions[session_id]["step"] = "report"
-        _sessions[session_id]["target"] = type("T", (), {
+        _sessions[session_id]["target"] = CalibrationTarget(**{
+            "mode": CalMode.SDR,
             "gamut": "bt709", "eotf": "bt1886",
             "peak_luminance_nits": 500, "white_point_xy": (0.3127, 0.3290),
             "gamma": 2.4,
-        })()
+        })
         _sessions[session_id]["pre_measurements"] = [
             Measurement(x=0.35, y=0.35, Y=50.0, X=48.0, Z=56.0,
                         stimulus_rgb=(255, 0, 0), label="Red 100%",
@@ -2417,11 +2419,12 @@ class TestImprovementPercentZeroDeltaE:
         from calibrator.reports import report_payload
 
         _sessions[session_id]["step"] = "report"
-        _sessions[session_id]["target"] = type("T", (), {
+        _sessions[session_id]["target"] = CalibrationTarget(**{
+            "mode": CalMode.SDR,
             "gamut": "bt709", "eotf": "bt1886",
             "peak_luminance_nits": 500, "white_point_xy": (0.3127, 0.3290),
             "gamma": 2.4,
-        })()
+        })
         _sessions[session_id]["pre_measurements"] = [
             Measurement(x=0.40, y=0.40, Y=50.0, X=40.0, Z=48.0,
                         stimulus_rgb=(255, 0, 0), label="Red 100%",
@@ -2468,11 +2471,12 @@ class TestHistoryGuardedByCompletion:
         monkeypatch.setattr(server_module, "_record_session", mock_record)
 
         _sessions[session_id]["step"] = "report"
-        _sessions[session_id]["target"] = type("T", (), {
+        _sessions[session_id]["target"] = CalibrationTarget(**{
+            "mode": CalMode.SDR,
             "gamut": "bt709", "eotf": "bt1886",
             "peak_luminance_nits": 500, "white_point_xy": (0.3127, 0.3290),
             "gamma": 2.4,
-        })()
+        })
         _sessions[session_id]["pre_measurements"] = []
         _sessions[session_id]["post_measurements"] = []
         _sessions[session_id]["wb_measurements"] = []
@@ -2493,11 +2497,12 @@ class TestHistoryGuardedByCompletion:
         monkeypatch.setattr(server_module, "_record_session", mock_record)
 
         _sessions[session_id]["step"] = "report"
-        _sessions[session_id]["target"] = type("T", (), {
+        _sessions[session_id]["target"] = CalibrationTarget(**{
+            "mode": CalMode.SDR,
             "gamut": "bt709", "eotf": "bt1886",
             "peak_luminance_nits": 500, "white_point_xy": (0.3127, 0.3290),
             "gamma": 2.4,
-        })()
+        })
         _sessions[session_id]["pre_measurements"] = [
             Measurement(x=0.3127, y=0.3290, Y=50.0, X=48.3, Z=55.1,
                         stimulus_rgb=(128, 128, 128), label="50% Gray"),
@@ -2525,11 +2530,12 @@ class TestHistoryGuardedByCompletion:
         monkeypatch.setattr(server_module, "_record_session", mock_record)
 
         _sessions[session_id]["step"] = "report"
-        _sessions[session_id]["target"] = type("T", (), {
+        _sessions[session_id]["target"] = CalibrationTarget(**{
+            "mode": CalMode.SDR,
             "gamut": "bt709", "eotf": "bt1886",
             "peak_luminance_nits": 500, "white_point_xy": (0.3127, 0.3290),
             "gamma": 2.4,
-        })()
+        })
         _sessions[session_id]["pre_measurements"] = [
             Measurement(x=0.3127, y=0.3290, Y=50.0, X=48.3, Z=55.1,
                         stimulus_rgb=(128, 128, 128), label="50% Gray"),
@@ -2556,11 +2562,12 @@ class TestHistoryGuardedByCompletion:
         monkeypatch.setattr(server_module, "_record_session", mock_record)
 
         _sessions[session_id]["step"] = "report"
-        _sessions[session_id]["target"] = type("T", (), {
+        _sessions[session_id]["target"] = CalibrationTarget(**{
+            "mode": CalMode.SDR,
             "gamut": "bt709", "eotf": "bt1886",
             "peak_luminance_nits": 500, "white_point_xy": (0.3127, 0.3290),
             "gamma": 2.4,
-        })()
+        })
         _sessions[session_id]["pre_measurements"] = [
             Measurement(x=0.3127, y=0.3290, Y=50.0, X=48.3, Z=55.1,
                         stimulus_rgb=(128, 128, 128), label="50% Gray"),
@@ -2681,11 +2688,12 @@ class TestReportPayloadInvalidMeasurements:
         from calibrator.reports import report_payload
 
         _sessions[session_id]["step"] = "report"
-        _sessions[session_id]["target"] = type("T", (), {
+        _sessions[session_id]["target"] = CalibrationTarget(**{
+            "mode": CalMode.SDR,
             "gamut": "bt709", "eotf": "bt1886",
             "peak_luminance_nits": 500, "white_point_xy": (0.3127, 0.3290),
             "gamma": 2.4,
-        })()
+        })
         _sessions[session_id]["pre_measurements"] = [
             Measurement(x=0.35, y=0.35, Y=50.0, X=48.0, Z=56.0,
                         stimulus_rgb=(128, 128, 128), label="50% Gray",
@@ -2724,11 +2732,12 @@ class TestReportPayloadInvalidMeasurements:
         from calibrator.reports import report_payload
 
         _sessions[session_id]["step"] = "report"
-        _sessions[session_id]["target"] = type("T", (), {
+        _sessions[session_id]["target"] = CalibrationTarget(**{
+            "mode": CalMode.SDR,
             "gamut": "bt709", "eotf": "bt1886",
             "peak_luminance_nits": 500, "white_point_xy": (0.3127, 0.3290),
             "gamma": 2.4,
-        })()
+        })
         _sessions[session_id]["pre_measurements"] = [
             Measurement(x=-1.0, y=-1.0, Y=-1.0, X=48.0, Z=56.0,
                         stimulus_rgb=(128, 128, 128), label="Bad Gray 1",
@@ -2755,11 +2764,12 @@ class TestReportPayloadInvalidMeasurements:
     def test_report_api_does_not_crash_with_invalid_measurements(self, client, session_id):
         """#217: the /report endpoint should return 200 even with invalid measurements."""
         _sessions[session_id]["step"] = "report"
-        _sessions[session_id]["target"] = type("T", (), {
+        _sessions[session_id]["target"] = CalibrationTarget(**{
+            "mode": CalMode.SDR,
             "gamut": "bt709", "eotf": "bt1886",
             "peak_luminance_nits": 500, "white_point_xy": (0.3127, 0.3290),
             "gamma": 2.4,
-        })()
+        })
         _sessions[session_id]["pre_measurements"] = [
             Measurement(x=-1.0, y=-1.0, Y=-1.0, X=48.0, Z=56.0,
                         stimulus_rgb=(128, 128, 128), label="Bad Gray"),

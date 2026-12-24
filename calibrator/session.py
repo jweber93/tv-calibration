@@ -55,6 +55,7 @@ from .utils import (
     atomic_write_text,
     delta_xy,
     eotf_from_luminance,
+    is_pq_eotf,
     stimulus_pct_from_code_value,
 )
 
@@ -992,6 +993,11 @@ def m_to_dict(
     signal_range: str = "auto",
     code_scale: str = "8bit",
 ) -> Dict[str, Any]:
+    """Score one measurement against *target*.
+
+    ``target.peak_luminance_nits`` is the reference white, so session callers
+    should pass ``scoring_target(...)``, not the configured target (#723).
+    """
     stim_pct = 100.0
     if m.stimulus_rgb:
         decode_range = (
@@ -1127,6 +1133,78 @@ def validate_peak_luminance(
         "bounds": {"min": lower_bound, "max": upper_bound},
         "mode": mode,
     }
+
+
+def reference_peak_nits(
+    session: Dict[str, Any],
+    target: CalibrationTarget,
+    ramp: Optional[List[Measurement]] = None,
+    use_luminance_step: bool = True,
+) -> float:
+    """Peak luminance (nits) that measurements should be scored against.
+
+    Whether the panel hits the *configured* peak is the luminance gate's
+    question. Everything else (ΔE, gamma, CMS) is relative to the white the
+    panel actually produces, as in ``calcore.analysis.analyze``; otherwise a
+    permitted luminance error reappears as a gamma or colour error (#723).
+
+    Sources, in order:
+
+    1. *ramp*, the grayscale pass being scored, if it includes a 100% white.
+       The brightest gray in that pass is used, matching ``analyze()``, so an
+       ABL-dimmed 100% patch cannot sit below the 90% one. A ramp without a
+       100% patch says nothing about peak and is skipped.
+    2. The luminance step's reading, unless *use_luminance_step* is False.
+       Pre-calibration ramps opt out: they were measured before the backlight
+       was adjusted.
+    3. The configured target peak.
+
+    Implausible readings (see ``validate_peak_luminance``) are skipped. PQ is
+    absolute, so a panel brighter than the configured peak is still clipped at
+    the configured peak: ``min(measured, configured)``.
+    """
+    configured = target.peak_luminance_nits
+    signal_range = session.get("signal_range", "auto")
+    code_scale = session.get("code_scale", "8bit")
+    decode_range = (
+        "full10" if signal_range == "full" and code_scale == "10bit" else signal_range
+    )
+    candidates: List[float] = []
+    grays = [
+        m
+        for m in ramp or []
+        if m.stimulus_rgb
+        and m.stimulus_rgb[0] == m.stimulus_rgb[1] == m.stimulus_rgb[2]
+        and math.isfinite(m.Y)
+    ]
+    if any(
+        stimulus_pct_from_code_value(m.stimulus_rgb[0], decode_range) >= 99.5
+        for m in grays
+    ):
+        candidates.append(max(m.Y for m in grays))
+    if use_luminance_step:
+        candidates.append(session.get("peak_luminance") or 0.0)
+    for measured in candidates:
+        if validate_peak_luminance(measured, target)["valid"]:
+            return min(measured, configured) if is_pq_eotf(target.eotf) else measured
+    return configured
+
+
+def scoring_target(
+    session: Dict[str, Any],
+    target: CalibrationTarget,
+    ramp: Optional[List[Measurement]] = None,
+    use_luminance_step: bool = True,
+) -> CalibrationTarget:
+    """*target* with its peak replaced by ``reference_peak_nits``.
+
+    Pass the result to ``m_to_dict``, ``cms_hints`` and the gamma plans. Keep
+    using the original target for the luminance gate and for display.
+    """
+    peak = reference_peak_nits(session, target, ramp, use_luminance_step)
+    if peak == target.peak_luminance_nits:
+        return target
+    return dc_replace(target, peak_luminance_nits=peak)
 
 
 def bucket_map_for_session_step(
@@ -1364,6 +1442,10 @@ def session_view(s: Dict[str, Any]) -> Dict[str, Any]:
         },
     }
 
+    # Configured `target` is for display and the luminance step; `score_target`
+    # carries the measured reference peak for ΔE, gamma and CMS scoring (#723).
+    score_target = scoring_target(s, target) if target else None
+
     if target:
         view["target"] = {
             "gamut": target.gamut,
@@ -1439,8 +1521,15 @@ def session_view(s: Dict[str, Any]) -> Dict[str, Any]:
             signal_range=signal_range,
             code_scale=code_scale,
         )
+        ramp_target = (
+            scoring_target(
+                s, target, ramp=meas, use_luminance_step=step == "post_grayscale"
+            )
+            if target
+            else None
+        )
         measurement_dicts = (
-            [m_to_dict(m, target, signal_range, code_scale) for m in meas]
+            [m_to_dict(m, ramp_target, signal_range, code_scale) for m in meas]
             if target
             else []
         )
@@ -1491,7 +1580,7 @@ def session_view(s: Dict[str, Any]) -> Dict[str, Any]:
             wb_hints(wb[-1], target.white_point_xy) if wb and target else None
         )
         last_wb_de = (
-            m_to_dict(wb[-1], target, signal_range, code_scale)["delta_e"]
+            m_to_dict(wb[-1], score_target, signal_range, code_scale)["delta_e"]
             if wb and target
             else None
         )
@@ -1501,15 +1590,15 @@ def session_view(s: Dict[str, Any]) -> Dict[str, Any]:
             "notes": list(tv.WB_NOTES),
             "iterations": len(wb),
             "measurements": [
-                m_to_dict(m, target, signal_range, code_scale) for m in wb[-4:]
+                m_to_dict(m, score_target, signal_range, code_scale) for m in wb[-4:]
             ]
             if target
             else [],
-            "gain_measurement": m_to_dict(latest_gain, target, signal_range, code_scale)
+            "gain_measurement": m_to_dict(latest_gain, score_target, signal_range, code_scale)
             if latest_gain and target
             else None,
             "offset_measurement": m_to_dict(
-                latest_offset, target, signal_range, code_scale
+                latest_offset, score_target, signal_range, code_scale
             )
             if latest_offset and target
             else None,
@@ -1551,14 +1640,14 @@ def session_view(s: Dict[str, Any]) -> Dict[str, Any]:
                 g_meas, gamma_levels, signal_range, code_scale
             ),
             "measurements": [
-                m_to_dict(m, target, signal_range, code_scale) for m in latest_pass
+                m_to_dict(m, score_target, signal_range, code_scale) for m in latest_pass
             ]
             if target
             else [],
             "recommendations": gamma_recommendations(
                 latest_pass,
                 target.gamma if target else 2.2,
-                target.peak_luminance_nits
+                score_target.peak_luminance_nits
                 if target
                 else SDR_TARGET.peak_luminance_nits,
                 s["tv_key"],
@@ -1572,7 +1661,7 @@ def session_view(s: Dict[str, Any]) -> Dict[str, Any]:
                 u8g_gamma_control_plan(
                     latest_pass,
                     target.gamma if target else 2.2,
-                    target.peak_luminance_nits
+                    score_target.peak_luminance_nits
                     if target
                     else SDR_TARGET.peak_luminance_nits,
                     signal_range,
@@ -1584,7 +1673,7 @@ def session_view(s: Dict[str, Any]) -> Dict[str, Any]:
                 else preset_gamma_control_plan(
                     latest_pass,
                     target.gamma if target else 2.2,
-                    target.peak_luminance_nits
+                    score_target.peak_luminance_nits
                     if target
                     else SDR_TARGET.peak_luminance_nits,
                     signal_range,
@@ -1606,7 +1695,7 @@ def session_view(s: Dict[str, Any]) -> Dict[str, Any]:
         cms = s["cms_measurements"]
         latest_colour = cms[-1].label.replace(" 100%", "") if cms else None
         latest_hint = (
-            cms_hints(cms[-1], target, latest_colour)
+            cms_hints(cms[-1], score_target, latest_colour)
             if cms and target and latest_colour
             else None
         )
@@ -1620,7 +1709,7 @@ def session_view(s: Dict[str, Any]) -> Dict[str, Any]:
             ],
             "notes": list(tv.CMS_NOTES),
             "measurements": [
-                m_to_dict(m, target, signal_range, code_scale) for m in cms
+                m_to_dict(m, score_target, signal_range, code_scale) for m in cms
             ]
             if target
             else [],
