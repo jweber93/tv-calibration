@@ -375,11 +375,11 @@ class TestDogegenAgentState:
             srv._load_prefs()
         assert srv._dogegen_agent.get() == "http://saved-host:7071"
 
-    def test_save_prefs_writes_agent_url(self, tmp_path):
+    def test_config_endpoint_writes_agent_url(self, tmp_path):
         prefs_path = tmp_path / ".prefs.json"
-        srv._dogegen_agent.set("http://save-me:7071")
-        with patch("server._PREFS_PATH", prefs_path):
-            srv._save_prefs()
+        with patch("server._PREFS_PATH", prefs_path), \
+             patch("httpx.get", return_value=_mock_httpx_get({"running": False})):
+            client.post("/api/dogegen/config", json={"agent_url": "http://save-me:7071"})
         import json
         data = json.loads(prefs_path.read_text())
         assert data["dogegen_agent_url"] == "http://save-me:7071"
