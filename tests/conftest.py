@@ -7,9 +7,77 @@ are stubbed here so individual test files don't duplicate mock setup.
 from __future__ import annotations
 
 import subprocess
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
+
+
+# ── Real-state guard (#741) ───────────────────────────────────────────────────
+
+_STATE_DIRS = (".sessions", ".prefs", ".calibration-history")
+
+
+def _snapshot_state() -> dict:
+    """Fingerprint every file under the checkout's real state directories.
+
+    Roots: next to server.py (where SESSION_STORE_DIR / _PREFS_DIR live) and
+    the working directory (where .calibration-history defaults).
+    """
+    import server
+
+    snap: dict = {}
+    for root in {Path(server.__file__).resolve().parent, Path.cwd().resolve()}:
+        for name in _STATE_DIRS:
+            base = root / name
+            if not base.is_dir():
+                continue
+            for p in sorted(base.rglob("*")):
+                if p.is_file():
+                    st = p.stat()
+                    snap[str(p)] = (st.st_size, st.st_mtime_ns)
+    return snap
+
+
+@pytest.fixture(scope="session", autouse=True)
+def guard_real_state():
+    """Fail the suite if any test wrote to the real state directories.
+
+    #741: pytest run from a calibration checkout overwrites saved
+    preferences, fills .sessions/ and appends to .calibration-history/.
+    isolate_persistent_state keeps tests off real state; this guard fails
+    loudly if that ever regresses.
+    """
+    before = _snapshot_state()
+    yield
+    after = _snapshot_state()
+    touched = sorted(
+        k for k in set(before) | set(after) if before.get(k) != after.get(k)
+    )
+    if touched:
+        pytest.fail(
+            "pytest wrote to real calibration state (see #741):\n"
+            + "\n".join(touched)
+        )
+
+
+@pytest.fixture(autouse=True)
+def isolate_persistent_state(tmp_path, monkeypatch):
+    """Point all persistent state at a per-test temp directory (#741).
+
+    server.SESSION_STORE_DIR / _PREFS_DIR / _PREFS_PATH are fixed paths
+    next to server.py and history defaults to .calibration-history in the
+    CWD.  Every read site resolves the module attribute at call time
+    (session_dir_getter lambda included), so patching is enough; existing
+    per-test patches stack on top.
+    """
+    import server
+
+    root = tmp_path / "state"
+    monkeypatch.setattr(server, "SESSION_STORE_DIR", root / ".sessions")
+    monkeypatch.setattr(server, "_PREFS_DIR", root / ".prefs")
+    monkeypatch.setattr(server, "_PREFS_PATH", root / ".prefs" / ".prefs.json")
+    monkeypatch.setenv("TVCAL_HISTORY_DIR", str(root / ".calibration-history"))
 
 
 # ── File watcher singleton reset ──────────────────────────────────────────────
