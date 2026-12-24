@@ -149,7 +149,7 @@ export function SuggestedPatches({ session, getSuggestedPatches, runSuggestedPat
                 </div>
                 {runResult.complete === false && (
                   <div className="red" style={{ fontSize: '0.8rem', marginTop: 4 }}>
-                    Stopped after {runResult.results.length} of {runResult.accepted} patches
+                    Stopped after {runResult.results?.length ?? 0} of {runResult.accepted} patches
                     {runResult.error ? `: ${runResult.error}` : ''}
                   </div>
                 )}

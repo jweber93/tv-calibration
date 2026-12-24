@@ -106,6 +106,17 @@ def test_junk_bridge_reply_is_a_500(client, payload):
     assert _run(client, 3, junk).status_code == 500
 
 
+@pytest.mark.parametrize("index", [None, "3"])
+def test_unusable_bridge_index_falls_back_to_position(client, index):
+    def post(url, json, timeout):
+        results = [{"index": index, "ok": True} for _ in json["patches"]]
+        return httpx.Response(200, json={"results": results}, request=httpx.Request("POST", url))
+
+    r = _run(client, 7, post)
+    assert r.status_code == 200
+    assert [x["index"] for x in r.json()["results"]] == list(range(7))
+
+
 def test_repass_batches_and_reports_partial_dispatch(client):
     sid = client.post("/api/session", json={"tv_key": "u8g"}).json()["id"]
     client.post(f"/api/session/{sid}/mode", json={"mode": "SDR"})
