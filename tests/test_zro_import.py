@@ -884,3 +884,11 @@ class TestToMeasurementXYZ:
     def test_zero_luminance_is_zero_xyz(self):
         m = _to_measurement(self._row(0.0, 0.0, 0.0), "k")
         assert (m["X"], m["Z"]) == (0.0, 0.0)
+
+
+@pytest.mark.parametrize("bad", [b"nan", b"inf", b"-inf"])
+def test_nonfinite_zro_row_is_reported_and_skipped(bad):
+    result = parse_zro_csv(FULL_CSV.replace(b"36.726107", bad, 1))
+    assert result.unknown_rows == 1
+    assert "non-finite" in result.row_errors[0]
+    assert len(result.raw_rows) == len(parse_zro_csv(FULL_CSV).raw_rows) - 1
