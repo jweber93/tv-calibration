@@ -96,6 +96,8 @@ from calibrator.session import (
     grayscale_levels_for_ramp as _grayscale_levels_for_ramp,
     now as _now,
     repass_phase_used as _repass_phase_used,
+    scoring_target as _scoring_target,
+    scoring_target_for_step as _scoring_target_for_step,
     session_view as _session_view,
 )
 from calibrator.utils import (
@@ -2432,7 +2434,12 @@ def post_pass_decision(sid: str, req: PassDecisionReq):
 
     target = session.get("target")
     target_gamma = target.gamma if target else 2.2
-    target_peak = target.peak_luminance_nits if target else 120.0
+    # Same reference peak the submitted ΔE/gamma values were scored against (#723).
+    target_peak = (
+        _scoring_target_for_step(session, target, phase_step).peak_luminance_nits
+        if target
+        else 120.0
+    )
     target_wp = list(target.white_point_xy) if target else [0.3127, 0.3290]
     target_gamut = target.gamut if target else "bt709"
 
@@ -3089,7 +3096,7 @@ def autocal_run(sid: str, req: AutocalRunReq):
         loop = AutocalLoop(
             measurement_source,
             apply_target,
-            target,
+            _scoring_target(session, target),
             list(tv.CMS_CONTROLS),
             signal_range=session.get("signal_range", "auto"),
             code_scale=session.get("code_scale", "8bit"),

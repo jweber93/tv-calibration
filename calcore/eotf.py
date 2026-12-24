@@ -34,9 +34,11 @@ def pq_target_nits(n: float, peak_nits: float) -> float:
     *peak_nits* rather than continuing to rise with pq_eotf(n).
 
     *peak_nits* is whatever peak the caller considers authoritative for this
-    comparison — the display's measured peak luminance in `analyze()` and
-    `target_xyz_for_patch()`, or the session's configured
-    `CalibrationTarget.peak_luminance_nits` in `m_to_dict()`. This is a hard
+    comparison: the display's measured peak luminance in `analyze()` and
+    `target_xyz_for_patch()`, or, for session scoring in `m_to_dict()`,
+    `calibrator.session.reference_peak_nits()` (the measured peak capped at the
+    session's configured peak, or the configured peak when no plausible white
+    has been measured). This is a hard
     clip at that single value, not a soft-rolloff tone-map curve; it doesn't
     model a display's actual (often gradual) knee behaviour below peak.
     """
