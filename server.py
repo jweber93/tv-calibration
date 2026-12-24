@@ -2293,7 +2293,7 @@ def _send_patch_sequence(
             )
             resp.raise_for_status()
             batch_results = [
-                {**r, "index": start + r.get("index", i)}
+                {**r, "index": start + (r["index"] if isinstance(r.get("index"), int) else i)}
                 for i, r in enumerate(resp.json()["results"])
             ]
         except Exception as exc:
@@ -2444,11 +2444,14 @@ def post_repass(sid: str, req: RepassReq):
             })
         bridge_url = _zro_bridge.get()
         if patches_for_bridge and bridge_url:
-            _, failure = _send_patch_sequence(bridge_url, patches_for_bridge)
+            sent, failure = _send_patch_sequence(bridge_url, patches_for_bridge)
             if failure is None:
                 dogegen_dispatched = True
             else:
-                logger.warning("Failed to dispatch repatch patches to ZRO Bridge: %s", failure)
+                logger.warning(
+                    "Failed to dispatch repatch patches to ZRO Bridge after %d of %d: %s",
+                    len(sent), len(patches_for_bridge), failure,
+                )
 
     return {
         "session": _session_view(session),
