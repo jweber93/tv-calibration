@@ -50,6 +50,18 @@ Run these before claiming work is done; CI (`.github/workflows/ci.yml`) enforces
 - Frontend (from `frontend/`): `npm run lint`, `npm run test:unit` (Vitest), `npm run build`, `npm run test:e2e` (Playwright). Commit rebuilt `static/` when frontend source changes.
 - Security gates: `bandit -r calcore calibrator server.py cli.py -c pyproject.toml` (HIGH severity fails the build) and `bash scripts/check-repo-hygiene.sh` (rejects tracked-but-gitignored files and developer home paths like `/Users/<name>/` or `C:\Users\<name>\`). Never commit machine-local absolute paths or `.claude/settings.local.json`.
 
+## Verify the Running App
+
+Passing tests are not enough for a change to what the server or UI does. Run the app and try to break the change. Skip this for docs-only or tests-only changes.
+
+1. Work in a scratch `git worktree`, not the maintainer's checkout. `.sessions/` and `.prefs/` are written next to `server.py`, so a test run would mix with real calibration data.
+2. Start it with hardware and LLM stubbed: `DOGEGEN_PATH= ZRO_BRIDGE_URL= LLM_ENDPOINT= TVCAL_HISTORY_DIR=<scratch dir> uvicorn server:app --host 127.0.0.1 --port <free port>`
+3. Drive the normal flow over HTTP: `POST /api/session` → `/mode` (`SDR` or `HDR10`) → `/prepared` → `/import/zro` → `GET /report`. `FULL_CSV` in `tests/test_zro_import.py` is a usable export. For a UI change, also click through it in a browser.
+4. Try to break what you changed: empty, junk and truncated files, `nan`/`inf` values, the same request twice, steps out of order, an unknown session id.
+5. After every bad input, `GET /api/session/{sid}` must still return 200. Then restart the server and check it again; bad data saved to disk survives a restart.
+6. For a bug fix, run the same steps on `main` first and confirm they fail. A check that passes on both sides proves nothing.
+7. In the PR, list what you ran and the status codes you got. If the app did not start, paste the error.
+
 ## Calibration Invariants — validate before changing analysis or color math
 
 `calcore/analysis.py` output is a protected contract. Any change to ΔE, gamma, EOTF, gamut, or target math must be verified against reference behaviour, not eyeballed.
@@ -97,6 +109,7 @@ When I say **"audit QE"**, execute the QE Audit Protocol:
 
 When I say **"give PR feedback"**, **"review this PR"**, or **"PR feedback for [number/URL]"**, execute the PR Feedback Protocol:
 - Read the full PR description and diff before commenting — no partial reviews
+- If the PR changes server or UI behaviour, follow **Verify the Running App** on both `main` and the PR head, and report both results. Read the diff before running code from an outside contributor
 - **Actionable** means the finding identifies a defect worth delaying merge over. Prioritize: 1) incorrect behavior, 2) security, 3) data loss, 4) races/concurrency, 5) missing/incorrect tests, 6) CI failures, 7) violations of documented conventions in this file
 - **No speculation.** Only report issues you can explain from the diff or repo context. If unsure, ask a question instead of reporting a bug
 - Ignore pure style; treat style that impacts correctness/maintainability (swallowed exceptions, ignored return values, inconsistent locking, unsafe optional handling) as actionable
