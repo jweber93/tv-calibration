@@ -249,6 +249,8 @@ class _ZROHandler(FileSystemEventHandler):
         self._imported: Dict[str, float] = {}
         # paths currently being imported (prevents concurrent timers)
         self._importing: Set[str] = set()
+        # paths that received a write event while an import was in-flight
+        self._dirty: Set[str] = set()
         self._timer_lock = threading.Lock()
         self._stopped = False
 
@@ -282,25 +284,32 @@ class _ZROHandler(FileSystemEventHandler):
 
         self._schedule_timer(src_path, DEBOUNCE_SECONDS)
 
+    def _start_timer_locked(self, src_path: str, delay_seconds: float) -> None:
+        """Cancel any pending timer for *src_path* and start a new one.
+
+        Caller must hold ``self._timer_lock``.
+        """
+        existing = self._timers.get(src_path)
+        if existing is not None:
+            existing.cancel()
+
+        timer = threading.Timer(delay_seconds, self._import_file, args=(src_path,))
+        timer.daemon = True
+        self._timers[src_path] = timer
+        timer.start()
+
     def _schedule_timer(self, src_path: str, delay_seconds: float) -> None:
         """(Re-)schedule an import timer for *src_path* after *delay_seconds*."""
         with self._timer_lock:
             if self._stopped:
                 return
-            # Skip scheduling if an import is already in-flight for this path.
-            # The in-flight import will handle the file; a new write event after
-            # it completes will trigger a fresh timer with an updated mtime.
+            # Defer scheduling if an import is already in-flight for this path
+            # (prevents concurrent timers, #267), but mark it dirty so a
+            # debounced re-check runs once the in-flight import finishes (#736).
             if src_path in self._importing:
+                self._dirty.add(src_path)
                 return
-            # Cancel any pending timer for this path.
-            existing = self._timers.get(src_path)
-            if existing is not None:
-                existing.cancel()
-
-            timer = threading.Timer(delay_seconds, self._import_file, args=(src_path,))
-            timer.daemon = True
-            self._timers[src_path] = timer
-            timer.start()
+            self._start_timer_locked(src_path, delay_seconds)
 
     def stop(self) -> None:
         """Cancel any pending import timers."""
@@ -308,30 +317,40 @@ class _ZROHandler(FileSystemEventHandler):
             self._stopped = True
             timers = list(self._timers.values())
             self._timers.clear()
+            self._dirty.clear()
         for timer in timers:
             timer.cancel()
 
     def _import_file(self, src_path: str) -> None:
         """Called by the debounce timer — run the actual import."""
-        if self._stopped:
-            return
-
         with self._timer_lock:
+            if self._stopped:
+                return
             self._timers.pop(src_path, None)
             self._importing.add(src_path)
 
+        retry_delay: Optional[float] = None
         try:
-            self._do_import_file(src_path)
+            retry_delay = self._do_import_file(src_path)
         finally:
-            self._importing.discard(src_path)
+            with self._timer_lock:
+                self._importing.discard(src_path)
+                was_dirty = src_path in self._dirty
+                self._dirty.discard(src_path)
+                if not self._stopped:
+                    if retry_delay is not None:
+                        self._start_timer_locked(src_path, retry_delay)
+                    elif was_dirty:
+                        self._start_timer_locked(src_path, DEBOUNCE_SECONDS)
 
-    def _do_import_file(self, src_path: str) -> None:
+    def _do_import_file(self, src_path: str) -> Optional[float]:
         """Inner import logic — called from ``_import_file`` under the ``_importing`` guard.
 
         Split out so ``_import_file`` can wrap this in ``try/finally`` and
-        guarantee ``_importing.discard(src_path)`` on every exit path (success,
-        error, or PermissionError retry).  Calling this directly would bypass
-        the cleanup.
+        guarantee ``_importing.discard(src_path)`` and any dirty/retry
+        rescheduling under ``_timer_lock`` on every exit path. Returns a retry
+        delay in seconds when the file is locked and should be retried quickly,
+        or ``None`` otherwise. Calling this directly would bypass the cleanup.
         """
         global _last_import, _watcher_error, _last_attempt
 
@@ -345,10 +364,7 @@ class _ZROHandler(FileSystemEventHandler):
                 with _lock:
                     _watcher_error = msg
                     _last_attempt = _attempt(src_path, "locked", str(exc))
-                with self._timer_lock:
-                    self._importing.discard(src_path)
-                self._schedule_timer(src_path, LOCKED_FILE_RETRY_SECONDS)
-                return
+                return LOCKED_FILE_RETRY_SECONDS
             logger.warning("OSError accessing mtime for %s: %s", src_path, exc)
             with _lock:
                 _last_attempt = _attempt(src_path, "error", str(exc))
@@ -389,9 +405,7 @@ class _ZROHandler(FileSystemEventHandler):
             # Release the optimistic claim so the retry timer can proceed.
             with self._timer_lock:
                 self._imported.pop(src_path, None)
-                self._importing.discard(src_path)
-            self._schedule_timer(src_path, LOCKED_FILE_RETRY_SECONDS)
-            return
+            return LOCKED_FILE_RETRY_SECONDS
         except Exception as exc:
             msg = f"ZRO parse error for {src_path}: {exc}"
             logger.warning(msg)
