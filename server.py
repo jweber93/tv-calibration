@@ -530,7 +530,8 @@ def _load_prefs() -> None:
 
 def _save_prefs() -> None:
     """Snapshot current globals into _prefs and write atomically."""
-    _prefs["bridge_url"] = _zro_bridge.get()
+    # bridge_url is only written by POST /api/bridge/url: snapshotting the live
+    # value here would pin ZRO_BRIDGE_URL into prefs on any unrelated save.
     # Dogegen settings are only written by POST /api/dogegen/config: snapshotting
     # the live values here would pin DOGEGEN_* into prefs on any unrelated save.
     payload = json.dumps(_prefs, indent=2)
@@ -2833,6 +2834,7 @@ def zro_bridge_config(body: ZroBridgeConfigBody):
     if not stripped:
         if raw == "":
             _zro_bridge.set("")
+            _prefs["bridge_url"] = ""
             _save_prefs()
             return {"ok": True, "url": ""}
         raise HTTPException(400, "bridge_url must be a valid http(s) URL, e.g. http://192.168.1.50:7070")
@@ -2841,6 +2843,7 @@ def zro_bridge_config(body: ZroBridgeConfigBody):
     if parsed.scheme not in ("http", "https") or not parsed.netloc:
         raise HTTPException(400, "bridge_url must be a valid http(s) URL, e.g. http://192.168.1.50:7070")
     _zro_bridge.set(url)
+    _prefs["bridge_url"] = url
     _save_prefs()
     return {"ok": True, "url": _zro_bridge.get()}
 
@@ -2907,9 +2910,11 @@ def zro_bridge_select_instrument(body: ZroBridgeInstrumentBody):
 
 @app.get("/api/prefs")
 def get_prefs():
-    # The Dogegen values in use, which may come from env vars rather than saved prefs.
+    # Report the URL and Dogegen values in use, which may come from env vars
+    # rather than saved prefs.
     return {
         **_prefs,
+        "bridge_url": _zro_bridge.get(),
         "dogegen": dict(_dogegen_config),
         "dogegen_agent_url": _dogegen_agent.get(),
     }
