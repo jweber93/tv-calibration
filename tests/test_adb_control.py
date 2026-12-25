@@ -87,6 +87,33 @@ class TestAdbTimeoutHandling:
         assert isinstance(result.stdout, str)
 
 
+class TestAdbMissingBinary:
+    """#701: missing/unexecutable adb must degrade to rc=127, not raise."""
+
+    def test_adb_returns_rc_127_on_file_not_found(self):
+        exc = FileNotFoundError(2, "No such file or directory", "adb")
+        with patch("subprocess.run", side_effect=exc):
+            result = adb_mod._adb("devices")
+        assert result.returncode == 127
+        assert result.stdout == ""
+        assert result.stderr == "adb not found on PATH"
+
+    def test_adb_returns_rc_127_on_os_error(self):
+        exc = PermissionError(13, "Permission denied", "adb")
+        with patch("subprocess.run", side_effect=exc):
+            result = adb_mod._adb("devices")
+        assert result.returncode == 127
+        assert result.stdout == ""
+        assert "Permission denied" in result.stderr
+
+    def test_set_cms_value_returns_ok_false_when_adb_missing(self):
+        exc = FileNotFoundError(2, "No such file or directory", "adb")
+        with patch("subprocess.run", side_effect=exc):
+            result = adb_mod.set_cms_value("Red", "Hue", 3)
+        assert result["ok"] is False
+        assert result["stderr"] == "adb not found on PATH"
+
+
 class TestGetConnectedDevices:
     def test_parses_device_list(self):
         output = "List of devices attached\n192.168.1.100:5555\tdevice\n"
