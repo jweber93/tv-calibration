@@ -95,6 +95,7 @@ class MixedModeTrendThroughEndpointTests(unittest.TestCase):
                 "date": f"2026-01-{i + 1:02d}T00:00:00+00:00",
                 "mode": mode,
                 "peak_luminance": peak,
+                "wb_final": {"two_point": {"R_gain": -2}},
             })
             for i, (mode, peak) in enumerate(rounds)
         ]
@@ -103,6 +104,7 @@ class MixedModeTrendThroughEndpointTests(unittest.TestCase):
         )
 
         sid = self.client.post("/api/session", json={"tv_key": "u8g"}).json()["id"]
+        self.client.post(f"/api/session/{sid}/mode", json={"mode": "HDR10"})
         self.client.post(
             f"/api/session/{sid}/llm/configure",
             json={"endpoint": "http://localhost:4000", "model": "test-model"},

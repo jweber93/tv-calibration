@@ -23,7 +23,7 @@ from calcore.models import (
     SDR_TARGET,
 )
 from calcore.eotf import pq_target_nits
-from .file_watcher import _measurement_signature
+from .file_watcher import _merge_measurement, _measurement_signature
 from .profiles import TV_PROFILES, TVProfile
 from .guidance import (
     FINE_GAMMA_TRACKING_LEVELS,
@@ -723,7 +723,7 @@ def serialize_session(s: Dict[str, Any]) -> Dict[str, Any]:
         "repass_phase_counts": s.get("repass_phase_counts", {}),
         "llm_adjustment_rounds": s.get("llm_adjustment_rounds", []),
         "tv_settings": s.get("tv_settings", {}),
-        "_history_recorded": s.get("_history_recorded", False),
+        "_history_fingerprint": s.get("_history_fingerprint"),
         "repass_decision": s.get("repass_decision", {}),
         "session_warnings": list(s.get("session_warnings", [])),
     }
@@ -798,7 +798,7 @@ def deserialize_session(data: Dict[str, Any]) -> Dict[str, Any]:
         "repass_phase_counts": data.get("repass_phase_counts", {}),
         "llm_adjustment_rounds": data.get("llm_adjustment_rounds", []),
         "tv_settings": data.get("tv_settings", {}),
-        "_history_recorded": data.get("_history_recorded", False),
+        "_history_fingerprint": data.get("_history_fingerprint"),
         "repass_decision": data.get("repass_decision", {}),
         "session_warnings": list(data.get("session_warnings", [])),
     }
@@ -2063,7 +2063,6 @@ class SessionStore:
                 session["repass_phase_counts"] = {}
                 session["llm_adjustment_rounds"] = []
                 session["repass_decision"] = {}
-                session["_history_recorded"] = False
             if not session.get("code_scale_explicit"):
                 session["code_scale"] = recommended_code_scale(
                     session.get("pattern_generator", "lightspace_connect"),
@@ -2460,6 +2459,7 @@ class SessionStore:
         filename: Optional[str],
         bucket_map: Dict[str, List[dict]],
         step_warnings: List[str],
+        import_warnings: List[str],
         total_rows: int,
         sessions_detected: int,
         colour_sessions: int,
@@ -2467,6 +2467,7 @@ class SessionStore:
         session_breaks: int,
         unknown_rows: int,
         raw_rows: List,
+        date_order_settled: bool = False,
     ) -> Tuple[Dict[str, Any], Dict[str, Any]]:
         """Merge *bucket_map* into the session atomically under the store RLock.
 
@@ -2495,19 +2496,23 @@ class SessionStore:
                 if key == target_gray_bucket and meas_dicts:
                     session[key] = []
                 if key in append_mode_buckets:
+                    measurements = session.setdefault(key, [])
                     existing_signatures = {
-                        _measurement_signature(m) for m in session.setdefault(key, [])
+                        _measurement_signature(m) for m in measurements
                     }
                     appended = 0
                     for item in meas_dicts:
                         measurement = deserialize_measurement(item)
-                        signature = _measurement_signature(measurement)
-                        if signature in existing_signatures:
+                        was_appended, duplicate, _ = _merge_measurement(
+                            measurements,
+                            measurement,
+                            existing_signatures,
+                            date_order_settled=date_order_settled,
+                        )
+                        if duplicate:
                             duplicates_skipped += 1
-                            continue
-                        session[key].append(measurement)
-                        existing_signatures.add(signature)
-                        appended += 1
+                        if was_appended:
+                            appended += 1
                     if appended:
                         counts[key] = appended
                 else:
@@ -2536,6 +2541,7 @@ class SessionStore:
                 "grayscale_sessions": grayscale_sessions,
                 "session_breaks": session_breaks,
                 "abl_warnings": step_warnings,
+                "import_warnings": import_warnings,
                 "unknown_rows": unknown_rows,
                 "duplicates_skipped": duplicates_skipped,
                 "buckets_populated": counts,
@@ -2581,6 +2587,7 @@ class SessionStore:
             filename=filename,
             bucket_map=bucket_map,
             step_warnings=step_warnings,
+            import_warnings=result.import_warnings,
             total_rows=result.total_rows,
             sessions_detected=result.sessions_detected,
             colour_sessions=result.colour_sessions,
@@ -2588,6 +2595,7 @@ class SessionStore:
             session_breaks=result.session_breaks,
             unknown_rows=result.unknown_rows,
             raw_rows=result.raw_rows,
+            date_order_settled=result.date_order_settled,
         )
 
     def import_generic_bytes(
@@ -2637,6 +2645,7 @@ class SessionStore:
             filename=filename,
             bucket_map=bucket_map,
             step_warnings=[],
+            import_warnings=[],
             total_rows=len(patches),
             sessions_detected=1,
             colour_sessions=sum(1 for p in patches if not p.is_grayscale),

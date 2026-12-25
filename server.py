@@ -13,6 +13,7 @@ import asyncio
 import collections
 import concurrent.futures
 import errno
+import hashlib
 import json
 import logging
 import math
@@ -1889,38 +1890,53 @@ async def import_generic_csv(
     return {"session": _session_view(session), "import_summary": import_meta}
 
 
+def _history_fingerprint(mode: str, report: Dict[str, Any], wb_final: Dict[str, Any], cms_final: Dict[str, Any]) -> str:
+    """Stable hash of everything record_session() stores (#725).
+
+    Repeated GETs of an unchanged report produce the same fingerprint, so
+    history is not rewritten; any change in the recorded content does.
+    """
+    payload = {"mode": mode, "report": report, "wb_final": wb_final, "cms_final": cms_final}
+    return hashlib.sha256(json.dumps(payload, sort_keys=True, default=str).encode()).hexdigest()
+
+
 @app.get("/api/session/{sid}/report")
 def get_report(sid: str):
     session = store.get(sid)
     report = _report_payload(session)
-    # Record to per-TV calibration history on first fetch (idempotent via session flag).
-    # Only record completed sessions — skip sessions that are still in-flight or have
-    # no meaningful measurements (they pollute history with null entries).
+    # Record to per-TV calibration history when the report content changes
+    # (idempotent via a fingerprint of what was recorded, #725). A boolean
+    # flag blocked corrections: after a re-import the history kept the first
+    # result. Only record completed sessions — skip sessions that are still
+    # in-flight or have no meaningful measurements (they pollute history with
+    # null entries).
     completed_steps = {"luminance", "white_balance", "gamma", "report"}
     has_measurements = (
         session.get("post_measurements") and len(session["post_measurements"]) > 0
     )
-    if not session.get("_history_recorded") and session.get("step") in completed_steps and has_measurements:
-        try:
-            tv_settings = session.get("tv_settings") or {}
-            wb_final = {
-                "two_point": tv_settings.get("two_point_wb") or {},
-                "multipoint": tv_settings.get("multipoint_wb") or {},
-            }
-            cms_final = tv_settings.get("cms_sliders") or {}
-            _record_session(
-                tv_key=session.get("tv_key", "unknown"),
-                session_id=sid,
-                mode=session.get("mode", ""),
-                report=report,
-                wb_final=wb_final,
-                cms_final=cms_final,
-            )
-            session["_history_recorded"] = True
-            store.save_session(sid)
-        except Exception:
-            logger.warning("Failed to record calibration history for sid=%s", sid, exc_info=True)
-            pass  # history recording is non-critical
+    if session.get("step") in completed_steps and has_measurements:
+        tv_settings = session.get("tv_settings") or {}
+        wb_final = {
+            "two_point": tv_settings.get("two_point_wb") or {},
+            "multipoint": tv_settings.get("multipoint_wb") or {},
+        }
+        cms_final = tv_settings.get("cms_sliders") or {}
+        fingerprint = _history_fingerprint(session.get("mode", ""), report, wb_final, cms_final)
+        if session.get("_history_fingerprint") != fingerprint:
+            try:
+                _record_session(
+                    tv_key=session.get("tv_key", "unknown"),
+                    session_id=sid,
+                    mode=session.get("mode", ""),
+                    report=report,
+                    wb_final=wb_final,
+                    cms_final=cms_final,
+                )
+                session["_history_fingerprint"] = fingerprint
+                store.save_session(sid)
+            except Exception:
+                logger.warning("Failed to record calibration history for sid=%s", sid, exc_info=True)
+                pass  # history recording is non-critical
     return report
 
 
@@ -2269,6 +2285,7 @@ def get_predicted_settings(sid: str, phase: Optional[str] = None):
         baseline=baseline,
         tv_schema=tv_schema,
         llm=llm_cfg,
+        mode=session.get("mode"),
     )
 
     if predicted is None:

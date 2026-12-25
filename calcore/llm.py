@@ -406,17 +406,49 @@ def hash_summary(summary: Summary) -> str:
     return str(abs(hash(blob)))
 
 
+def _has_settings(value: Any) -> bool:
+    """Return True if *value* holds at least one recorded slider value."""
+    if isinstance(value, dict):
+        return any(_has_settings(v) for v in value.values())
+    if isinstance(value, (list, tuple)):
+        return any(_has_settings(v) for v in value)
+    if isinstance(value, str):
+        return bool(value.strip())
+    return value is not None
+
+
+def _entry_has_settings(entry: Optional[Dict[str, Any]]) -> bool:
+    """Return True if a history entry contains non-empty wb_final or cms_final."""
+    if not entry:
+        return False
+    return _has_settings(entry.get("wb_final")) or _has_settings(entry.get("cms_final"))
+
+
+def _append_settings_lines(lines: List[str], entry: Dict[str, Any]) -> None:
+    wb_final = entry.get("wb_final")
+    if _has_settings(wb_final):
+        lines.append(f"  wb_final: {json.dumps(wb_final, sort_keys=True, default=str)}")
+    cms_final = entry.get("cms_final")
+    if _has_settings(cms_final):
+        lines.append(f"  cms_final: {json.dumps(cms_final, sort_keys=True, default=str)}")
+
+
 def build_history_block(
     history: List[Dict[str, Any]],
     baseline: Optional[Dict[str, Any]] = None,
+    include_settings: bool = False,
 ) -> str:
     """Format per-TV calibration history as a compact text block for LLM context.
 
     Limits to 3 most-recent sessions + baseline to stay within ~800 tokens.
     *history* is expected newest-first, as returned by
     :func:`calibrator.history.load_history`.
+
+    When *include_settings* is True, appends non-empty ``wb_final`` and
+    ``cms_final`` slider dictionaries for each rendered entry so warm-start
+    prompts receive the actual prior values.
     """
-    if not history:
+    if not history and not baseline:
         return ""
 
     lines: List[str] = []
@@ -442,28 +474,31 @@ def build_history_block(
         if mode:
             parts.append(f"[{mode}]")
 
-        lines.append(f"{date}: {'. '.join(parts)}.")
+        lines.append(f"{date}: {'. '.join(parts)}." if parts else f"{date}:")
 
         compromises = entry.get("accepted_compromises") or []
         if compromises:
             lines.append(f"  Accepted compromises: {', '.join(compromises)}.")
+        if include_settings:
+            _append_settings_lines(lines, entry)
 
     # Peak-luminance trend within the newest session's mode only, so SDR and
     # HDR peaks are never compared against each other (#729). `history` is
     # newest-first, so peaks[0] is the newest measurement.
-    newest_mode = history[0].get("mode", "")
-    peaks = [
-        e["peak_luminance"]
-        for e in history
-        if e.get("peak_luminance") and e.get("mode", "") == newest_mode
-    ]
-    if len(peaks) >= 2:
-        avg_drop_per_session = (peaks[0] - peaks[-1]) / (len(peaks) - 1)
-        if avg_drop_per_session < -2:
-            lines.append(
-                f"TREND: Peak luminance declining ~{abs(avg_drop_per_session):.1f} nit/session "
-                "(expected panel aging)."
-            )
+    if history:
+        newest_mode = history[0].get("mode", "")
+        peaks = [
+            e["peak_luminance"]
+            for e in history
+            if e.get("peak_luminance") and e.get("mode", "") == newest_mode
+        ]
+        if len(peaks) >= 2:
+            avg_drop_per_session = (peaks[0] - peaks[-1]) / (len(peaks) - 1)
+            if avg_drop_per_session < -2:
+                lines.append(
+                    f"TREND: Peak luminance declining ~{abs(avg_drop_per_session):.1f} nit/session "
+                    "(expected panel aging)."
+                )
 
     if baseline:
         b_date = (baseline.get("date") or "")[:10]
@@ -476,6 +511,11 @@ def build_history_block(
             b_parts.append(f"Peak={b_peak:.0f} nit")
         if b_parts:
             lines.append(f"BASELINE ({b_date}): {'. '.join(b_parts)}.")
+            if include_settings:
+                _append_settings_lines(lines, baseline)
+        elif include_settings and _entry_has_settings(baseline):
+            lines.append(f"BASELINE ({b_date}):")
+            _append_settings_lines(lines, baseline)
 
     return "\n".join(lines)
 
@@ -1206,24 +1246,41 @@ def predict_initial_settings(
     baseline: Optional[Dict[str, Any]],
     tv_schema: Optional[Dict[str, Any]],
     llm: LLMConfig,
+    mode: Optional[str] = None,
 ) -> Optional[PredictedSettings]:
     """Ask the LLM to predict good starting hardware settings for a calibration step.
 
     Uses prior-session history (wb_final/cms_final) and the TV settings schema to
     produce a warm-start recommendation so the user begins close to optimal.
 
+    When *mode* is provided (e.g. ``"SDR"``, ``"HDR10"``), only prior sessions
+    and baseline matching that mode are sent since SDR and HDR sliders are not
+    interchangeable.
+
     Returns None if LLM is not configured or the response cannot be parsed.
-    Returns PredictedSettings with source="cold_start" when history is empty and
-    baseline is None (no network call).
+    Returns PredictedSettings with source="cold_start" when no qualifying prior
+    entry has recorded ``wb_final`` or ``cms_final`` settings (no network call).
     """
     if not llm.endpoint or not llm.model:
         return None
 
-    # Cold start — no prior data, no network call needed
-    if not history and baseline is None:
+    scoped_history = (
+        [e for e in history if e.get("mode") == mode] if mode else list(history)
+    )
+    scoped_baseline = (
+        baseline if (baseline and (not mode or baseline.get("mode") == mode)) else None
+    )
+
+    # Cold start — no prior slider values to send, no network call needed
+    rendered_entries = scoped_history[:3] + (
+        [scoped_baseline] if scoped_baseline else []
+    )
+    if not any(_entry_has_settings(e) for e in rendered_entries):
         return PredictedSettings(settings=[], confidence=0.0, source="cold_start")
 
-    history_block = build_history_block(history, baseline)
+    history_block = build_history_block(
+        scoped_history, scoped_baseline, include_settings=True
+    )
     schema_str = json.dumps(tv_schema, indent=2, default=str) if tv_schema else "(none)"
 
     prompt = (
