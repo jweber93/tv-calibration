@@ -848,6 +848,53 @@ class TestRepassEndpointValidation:
         assert "repass_decision" not in srv._sessions[sid]
 
 
+class TestRepassBudgetCeilingDispatch:
+    """#734: once a phase's repass budget is spent, the endpoint must report
+    the ceiling decision and must not dispatch patches to the bridge."""
+
+    @staticmethod
+    def _client():
+        import server as srv
+        from fastapi.testclient import TestClient
+
+        srv._sessions.clear()
+        srv._watched_session.set(None)
+        srv._zro_bridge.set("")
+        return TestClient(srv.app)
+
+    def test_fourth_repass_reports_ceiling_and_skips_dispatch(self, monkeypatch):
+        import server as srv
+
+        client = self._client()
+        sid = client.post("/api/session", json={"tv_key": "u8g"}).json()["id"]
+        srv._sessions[sid]["step"] = "post_grayscale"
+        srv._zro_bridge.set("http://bridge.invalid")
+        dispatched = []
+
+        def fake_send(url, patches, on_batch=None):
+            dispatched.extend(p["label"] for p in patches)
+            return len(patches), None
+
+        monkeypatch.setattr(srv, "_send_patch_sequence", fake_send)
+
+        body = {"action": "repatch", "patches": ["White"], "reason": "trim"}
+        decisions = []
+        for _ in range(4):
+            r = client.post(f"/api/session/{sid}/repass", json=body)
+            assert r.status_code == 200
+            decisions.append(r.json()["decision"])
+
+        # The first three repasses spend the budget and dispatch; the fourth
+        # must report the ceiling and leave the bridge untouched.
+        assert len(dispatched) == 3
+        assert all(
+            d["action"] == "repatch" and d["dogegen_dispatched"] for d in decisions[:3]
+        )
+        assert decisions[3]["action"] == "ceiling"
+        assert decisions[3]["dogegen_dispatched"] is False
+        assert srv._sessions[sid]["step"] == "report"
+
+
 class TestLabelToRgb:
     """_label_to_rgb helper function (imported from server.py)."""
 
