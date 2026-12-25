@@ -452,12 +452,21 @@ class TestSerializeDeserializeRoundTrip:
         deserialized = deserialize_session(serialized)
         assert deserialized["tv_settings"] == session["tv_settings"]
 
-    def test_round_trip_preserves_history_recorded(self):
+    def test_round_trip_preserves_history_fingerprint(self):
+        session = self._minimal_session()
+        session["_history_fingerprint"] = "abc123"
+        serialized = serialize_session(session)
+        deserialized = deserialize_session(serialized)
+        assert deserialized["_history_fingerprint"] == "abc123"
+
+    def test_legacy_history_recorded_boolean_does_not_leak(self):
+        # Pre-#725 sessions stored a boolean _history_recorded; it must not
+        # resurrect as a fingerprint (which would suppress the one refresh).
         session = self._minimal_session()
         session["_history_recorded"] = True
         serialized = serialize_session(session)
         deserialized = deserialize_session(serialized)
-        assert deserialized["_history_recorded"] is True
+        assert deserialized.get("_history_fingerprint") is None
 
     def test_round_trip_preserves_repass_decision(self):
         session = self._minimal_session()
@@ -475,7 +484,7 @@ class TestSerializeDeserializeRoundTrip:
         serialized = serialize_session(session)
         deserialized = deserialize_session(serialized)
         assert deserialized["tv_settings"] == {}
-        assert deserialized["_history_recorded"] is False
+        assert deserialized["_history_fingerprint"] is None
         assert deserialized["repass_decision"] == {}
 
 
@@ -553,7 +562,6 @@ class TestModeChangeDiscardsStaleMeasurements:
         store.sessions[sid]["repass_phase_counts"] = {"pre_grayscale": 1}
         store.sessions[sid]["llm_adjustment_rounds"] = [{"round": 1}]
         store.sessions[sid]["repass_decision"] = {"action": "ceiling"}
-        store.sessions[sid]["_history_recorded"] = True
         return sid
 
     def test_mode_change_clears_old_mode_data(self, store):
@@ -576,7 +584,6 @@ class TestModeChangeDiscardsStaleMeasurements:
         assert s["repass_phase_counts"] == {}
         assert s["llm_adjustment_rounds"] == []
         assert s["repass_decision"] == {}
-        assert s["_history_recorded"] is False
         # the gate must now refuse to advance without fresh HDR readings
         store.confirm_prepared(sid)
         with pytest.raises(HTTPException) as exc:
@@ -592,7 +599,6 @@ class TestModeChangeDiscardsStaleMeasurements:
         assert len(s["pre_measurements"]) == len(grayscale_levels_for_ramp(11))
         assert s["peak_luminance"] == 100.0
         assert s["repass_count"] == 1
-        assert s["_history_recorded"] is True
 
     def test_rejected_peak_leaves_mode_unchanged(self, store):
         # #722 review: the SDR peak range check must run before the new mode
