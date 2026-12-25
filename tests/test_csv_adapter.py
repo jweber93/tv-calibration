@@ -415,13 +415,24 @@ class TestMidWorkflowGrayscaleNotRoutedToLum:
         result = patches_to_session_buckets(patches, SDR_TARGET, "white_balance")
         assert len(result["lum_measurements"]) == 1
 
-    def test_generic_rows_use_naive_local_timestamps_like_zro(self):
-        """#721: generic rows must use naive local ISO timestamps, matching ZRO."""
+    def test_generic_rows_use_offset_aware_local_timestamps(self):
+        """#721: generic rows carry offset-aware local ISO timestamps that
+        normalize to local wall-clock time via parse_measurement_timestamp."""
         from datetime import datetime
+        from calibrator.session import parse_measurement_timestamp
 
         patches = [_gray_patch("50% Gray", 128), _color_patch("Red", 255, 0, 0)]
+        before = datetime.now()
         result = patches_to_session_buckets(patches, SDR_TARGET, "gamma")
+        after = datetime.now()
         for bucket in ("gamma_measurements", "cms_measurements"):
             ts = result[bucket][0]["timestamp"]
             parsed = datetime.fromisoformat(ts)
-            assert parsed.tzinfo is None, f"{bucket} timestamp {ts!r} must be naive local"
+            assert parsed.tzinfo is not None and parsed.utcoffset() is not None, (
+                f"{bucket} timestamp {ts!r} must include a UTC offset"
+            )
+            normalized = parse_measurement_timestamp(ts)
+            assert normalized is not None
+            assert normalized.tzinfo is None
+            assert parsed.replace(tzinfo=None) == normalized
+            assert before <= normalized <= after

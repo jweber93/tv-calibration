@@ -107,8 +107,10 @@ def patches_to_session_buckets(
         "post_measurements": [],
     }
 
-    # Match ZRO's naive local wall-clock timestamp convention (#721).
-    now_iso = datetime.now().isoformat()
+    # Stamp with offset-aware local time so browsers convert to their own
+    # timezone even on UTC servers; parse_measurement_timestamp normalizes
+    # aware values when comparing against naive ZRO rows (#721).
+    now_iso = datetime.now().astimezone().isoformat()
     decode_range = "full10" if (signal_range == "full" and code_scale == "10bit") else signal_range
 
     for patch in patches:
