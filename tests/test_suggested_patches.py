@@ -11,43 +11,11 @@ import server as server_module
 from server import app as server_app
 
 
-def _reset_server_globals():
-    server_module._sessions.clear()
-    server_module._watched_session.set(None)
-    server_module._dogegen_state.proc = None
-    server_module._dogegen_state.started_at = None
-    server_module._dogegen_state.launch_cmd = []
-    server_module._dogegen_state.last_error = None
-    server_module._dogegen_config = {
-        "path": "",
-        "resolve_host": "",
-        "window_pct": 10,
-        "maxcll": 1000,
-    }
-    server_module._prefs = {
-        "dogegen": {},
-        "bridge_url": "",
-        "watch_folder": "",
-        "llm": {"endpoint": "", "model": ""},
-        "session_defaults": {
-            "signal_range": "full",
-            "code_scale": "8bit",
-            "pattern_generator": "dogegen",
-        },
-    }
-    server_module._llm_queues.clear()
-    server_module._zro_bridge.set("")
-
-
 class TestSuggestedPatchesAPI(unittest.TestCase):
     """Integration tests for GET/POST /api/session/{sid}/suggested-patches."""
 
     def setUp(self):
-        _reset_server_globals()
         self.client = TestClient(server_app)
-
-    def tearDown(self):
-        _reset_server_globals()
 
     def _create_session(self):
         resp = self.client.post("/api/session", json={"tv_key": "u8g"})
@@ -151,10 +119,6 @@ class TestSuggestedPatchesAPI(unittest.TestCase):
 
     def test_run_suggested_patches_requires_bridge_url(self):
         sid = self._create_session()
-        _reset_server_globals()
-        self.client = TestClient(server_app)
-        self._create_session = lambda: sid  # reuse session
-
         resp = self.client.post(
             f"/api/session/{sid}/suggested-patches/run",
             json={"patches": [{"nits": 120, "r": 235, "g": 16, "b": 16, "priority": "high"}]},
@@ -163,8 +127,6 @@ class TestSuggestedPatchesAPI(unittest.TestCase):
         self.assertIn("ZRO Bridge URL not configured", resp.json()["detail"])
 
     def test_run_suggested_patches_validates_patch_body(self):
-        _reset_server_globals()
-        self.client = TestClient(server_app)
         sid = self._create_session()
         server_module._zro_bridge.set("http://localhost:7070")
 
@@ -199,8 +161,6 @@ class TestSuggestedPatchesAPI(unittest.TestCase):
         self.assertEqual(resp.status_code, 422)
 
     def test_run_suggested_patches_validates_patch_fields(self):
-        _reset_server_globals()
-        self.client = TestClient(server_app)
         sid = self._create_session()
 
         resp = self.client.post(
@@ -210,8 +170,6 @@ class TestSuggestedPatchesAPI(unittest.TestCase):
         self.assertEqual(resp.status_code, 422)
 
     def test_run_suggested_patches_rejects_too_many_patches(self):
-        _reset_server_globals()
-        self.client = TestClient(server_app)
         sid = self._create_session()
         server_module._zro_bridge.set("http://localhost:7070")
 

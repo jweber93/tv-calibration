@@ -13,34 +13,6 @@ from calcore.models import LLMConfig
 from server import app as server_app
 
 
-def _reset_server_globals():
-    server_module._sessions.clear()
-    server_module._watched_session.set(None)
-    server_module._dogegen_state.proc = None
-    server_module._dogegen_state.started_at = None
-    server_module._dogegen_state.launch_cmd = []
-    server_module._dogegen_state.last_error = None
-    server_module._dogegen_config = {
-        "path": "",
-        "resolve_host": "",
-        "window_pct": 10,
-        "maxcll": 1000,
-    }
-    server_module._prefs = {
-        "dogegen": {},
-        "bridge_url": "",
-        "watch_folder": "",
-        "llm": {"endpoint": "", "model": ""},
-        "session_defaults": {
-            "signal_range": "full",
-            "code_scale": "8bit",
-            "pattern_generator": "dogegen",
-        },
-    }
-    server_module._llm_queues.clear()
-    server_module._zro_bridge.set("")
-
-
 # ── Unit tests for predict_initial_settings ────────────────────────────────────
 
 
@@ -340,11 +312,7 @@ class TestPredictedSettingsEndpoint(unittest.TestCase):
     """Integration tests for GET /api/session/{sid}/predicted-settings."""
 
     def setUp(self):
-        _reset_server_globals()
         self.client = TestClient(server_app)
-
-    def tearDown(self):
-        _reset_server_globals()
 
     def _create_session(self):
         resp = self.client.post("/api/session", json={"tv_key": "u8g"})

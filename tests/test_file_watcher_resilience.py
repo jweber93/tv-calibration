@@ -28,21 +28,6 @@ MINIMAL_ZRO_CSV = (
 )
 
 
-def _reset_watcher():
-    fw.stop_watching()
-    with fw._sub_lock:
-        fw._subscribers.clear()
-    fw._last_import = None
-    fw._watcher_error = None
-
-
-@pytest.fixture(autouse=True)
-def clean_watcher():
-    _reset_watcher()
-    yield
-    _reset_watcher()
-
-
 # ── Inline polling Observer (mirrors file_watcher.py fallback) ──────────────
 # Uses `os.scandir` directly (imported at module level) so patches on
 # "os.scandir" apply correctly.
@@ -161,13 +146,13 @@ class TestPollLoopResilience:
 # ── Integration test — full watcher lifecycle with transient error ──────────
 
 
-@pytest.mark.flaky(reruns=2, reruns_delay=1)
 class TestFullWatcherResilience:
     """End-to-end test: watcher survives a transient directory disappearance."""
 
-    def test_polling_survives_transient_missing_dir(self):
+    def test_polling_survives_transient_missing_dir(self, monkeypatch):
         """tmp directory, start watcher, rmtree, recreate, drop a CSV,
         assert it is imported."""
+        monkeypatch.setattr(fw, "DEBOUNCE_SECONDS", 0.1)
         tmp_base = tempfile.mkdtemp()
         watch_dir = Path(tmp_base) / "watch"
         watch_dir.mkdir()
@@ -202,11 +187,11 @@ class TestFullWatcherResilience:
             shutil.rmtree(watch_dir)
 
             # Wait for the error to surface.
-            deadline = time.monotonic() + 2.0
+            deadline = time.monotonic() + 10.0
             while time.monotonic() < deadline:
                 if fw._watcher_error is not None:
                     break
-                time.sleep(0.1)
+                time.sleep(0.01)
 
             assert "temporarily unavailable" in (fw._watcher_error or "").lower(), (
                 f"Expected transient error, got: {fw._watcher_error!r}"
@@ -220,11 +205,11 @@ class TestFullWatcherResilience:
             csv_file.write_text(MINIMAL_ZRO_CSV)
 
             # Wait for import.
-            deadline = time.monotonic() + 5.0
+            deadline = time.monotonic() + 10.0
             while time.monotonic() < deadline:
                 if session.get("pre_measurements"):
                     break
-                time.sleep(0.1)
+                time.sleep(0.01)
 
             assert len(session["pre_measurements"]) > 0, (
                 "CSV written after directory recovery should be imported"
