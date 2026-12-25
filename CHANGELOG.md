@@ -33,6 +33,12 @@ changes.
 
 ### Fixed
 
+- **The file watcher stopped for good when its folder went away (#775).** If the
+  watched folder was deleted, renamed or remounted, imports ended while status
+  still said `watching: true`. The watch now recovers by itself and imports
+  CSVs written in the meantime. During the outage, status reports
+  `watching: false` with an error.
+
 - **A fresh `docker compose up` never started the app (#770).** The LiteLLM image
   name did not exist, both health checks called a missing `curl`, and the app
   waited on the optional proxy. LiteLLM now uses the pinned

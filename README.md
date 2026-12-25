@@ -410,7 +410,7 @@ The Watch Folder monitors a directory for new ColourSpace ZRO `.csv` files. When
 
 You can also drag-and-drop a CSV onto the upload zone or use the **Measure** button with the ZRO Bridge to trigger a measurement from within the app.
 
-Configure the watch path on the Prepare page. The path persists across sessions.
+Configure the watch path on the Prepare page. The path persists across sessions. If the folder disappears (a dropped share, say), the watch card shows an error and watching resumes on its own once the folder is back.
 
 ### ZRO Bridge
 

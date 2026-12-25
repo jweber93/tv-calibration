@@ -30,7 +30,7 @@ import time
 from datetime import datetime, timezone
 from typing import Callable, Dict, List, Optional, Set
 
-from watchdog.events import FileSystemEvent, FileSystemEventHandler
+from watchdog.events import FileModifiedEvent, FileSystemEvent, FileSystemEventHandler
 from watchdog.observers import Observer
 
 from .zro_import import ZROImportResult, parse_zro_csv
@@ -72,6 +72,9 @@ FILE_READ_RETRY_DELAY: float = 0.5
 LOCKED_FILE_RETRY_SECONDS: float = 1.0
 """Retry this quickly when the CSV is still exclusively locked by ZRO."""
 
+WATCH_CHECK_SECONDS: float = 1.0
+"""How often to check that the watched directory is still the one being watched."""
+
 _DEFAULT_GRAYSCALE_LEVELS = list(range(0, 101, 10))  # 11 levels: 0–100 in steps of 10
 
 # ---------------------------------------------------------------------------
@@ -85,7 +88,7 @@ _sub_lock = threading.Lock()
 # Lock protecting the mutable singleton fields below.
 _lock = threading.Lock()
 
-_observer: Optional[Observer] = None
+_observer: Optional["_SupervisedObserver"] = None
 _handler: Optional["_ZROHandler"] = None
 _watching_path: Optional[str] = None
 _last_import: Optional[Dict] = None
@@ -146,6 +149,18 @@ class _ZROHandler(FileSystemEventHandler):
     def on_modified(self, event: FileSystemEvent) -> None:
         if not event.is_directory:
             self._schedule(event.src_path)
+
+    def catch_up(self, current: Dict[str, float], baseline: Dict[str, float]) -> None:
+        """Schedule CSVs in *current* that are neither in *baseline* nor imported.
+
+        Both map path to mtime. Used after the watch was down, when no events
+        were delivered for files written in the meantime.
+        """
+        with self._timer_lock:
+            imported = dict(self._imported)
+        for path, mtime in current.items():
+            if mtime not in (baseline.get(path), imported.get(path)):
+                self.on_modified(FileModifiedEvent(path))
 
     # ── internal helpers ─────────────────────────────────────────────────
 
@@ -295,6 +310,11 @@ class _ZROHandler(FileSystemEventHandler):
             with _lock:
                 _watcher_error = msg
                 _last_attempt = _attempt(src_path, "error", str(exc))
+            if isinstance(exc, OSError):
+                # The file was never read (the share dropped, say), so release
+                # the claim: catch_up() must be able to import it later.
+                with self._timer_lock:
+                    self._imported.pop(src_path, None)
             return
 
         if result.total_rows == 0:
@@ -492,6 +512,114 @@ class _ZROHandler(FileSystemEventHandler):
                 logger.warning("post_import_hook raised: %s", exc)
 
 
+def _scan_csvs(directory: str) -> Dict[str, float]:
+    """Return path → mtime for every CSV file directly inside *directory*."""
+    found: Dict[str, float] = {}
+    with os.scandir(directory) as entries:
+        for entry in entries:
+            # A file can vanish or be locked between listing and stat.
+            with contextlib.suppress(OSError):
+                if entry.name.lower().endswith(".csv") and entry.is_file():
+                    found[entry.path] = entry.stat().st_mtime
+    return found
+
+
+class _SupervisedObserver:
+    """A watchdog observer that survives its directory going away.
+
+    The OS watch belongs to the directory, not to its path. Once the directory
+    is deleted, renamed or remounted, no more events arrive, yet the watchdog
+    ``Observer`` thread stays alive. A supervisor thread therefore compares the
+    path with the directory being watched and starts a new observer when they
+    no longer match.
+    """
+
+    def __init__(self, handler: _ZROHandler, path: str) -> None:
+        self._handler = handler
+        self._path = path
+        self._stop_event = threading.Event()
+        self._thread = threading.Thread(target=self._supervise, daemon=True)
+        self._observer: Optional[Observer] = None
+        self._identity: Optional[tuple] = None
+        self._baseline: Dict[str, float] = {}
+        self.error: Optional[str] = None
+        """Why the directory is not being watched right now, or ``None``."""
+
+    def start(self) -> None:
+        """Start watching. Raises ``OSError`` if the directory cannot be watched."""
+        self._baseline = _scan_csvs(self._path)
+        self._attach()
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop_event.set()
+
+    def join(self, timeout: Optional[float] = None) -> None:
+        self._thread.join(timeout=timeout)
+
+    def is_alive(self) -> bool:
+        return self._thread.is_alive()
+
+    def _directory_identity(self) -> tuple:
+        stat = os.stat(self._path)
+        return (stat.st_dev, stat.st_ino)
+
+    def _attach(self) -> None:
+        # Read the identity first: if the directory is swapped before the
+        # observer starts, the next check sees a mismatch and attaches again.
+        identity = self._directory_identity()
+        observer = Observer()
+        observer.daemon = True
+        observer.schedule(self._handler, self._path, recursive=False)
+        observer.start()
+        self._observer = observer
+        self._identity = identity
+
+    def _detach(self) -> None:
+        observer, self._observer = self._observer, None
+        if observer is not None:
+            observer.stop()
+            observer.join(timeout=5.0)
+
+    def _is_attached(self) -> bool:
+        """Whether events still arrive for the directory at the watched path."""
+        observer = self._observer
+        # The identity alone is not enough: a recreated directory can get the
+        # inode number of the deleted one. Its emitter thread has exited, though.
+        return (
+            self._directory_identity() == self._identity
+            and observer is not None
+            and observer.is_alive()
+            and any(emitter.is_alive() for emitter in observer.emitters)
+        )
+
+    def _check(self) -> None:
+        """Attach again if the watch was lost, and import what was missed."""
+        try:
+            if self._is_attached():
+                return
+            self._detach()
+            self._attach()
+            self._handler.catch_up(_scan_csvs(self._path), self._baseline)
+        except Exception as exc:
+            # Also covers non-OSErrors from watchdog: this thread must outlive
+            # any single failure, or the watch is silently dead again.
+            self._detach()
+            if self.error is None:
+                logger.warning("Watch on %s lost, will retry: %s", self._path, exc)
+            self.error = f"Watched directory unavailable, retrying: {self._path}"
+        else:
+            self.error = None
+            logger.info("Watch on %s restored", self._path)
+
+    def _supervise(self) -> None:
+        try:
+            while not self._stop_event.wait(WATCH_CHECK_SECONDS):
+                self._check()
+        finally:
+            self._detach()
+
+
 def _attempt(src_path: str, status: str, detail: str, timestamp: Optional[str] = None) -> Dict:
     """Build a ``_last_attempt`` record.  Caller assigns it while holding ``_lock``."""
     return {
@@ -602,9 +730,7 @@ def start_watching(
         post_import_hook=post_import_hook,
         session_lock=session_lock,
     )
-    observer = Observer()
-    observer.schedule(handler, watch_dir, recursive=False)
-    observer.daemon = True
+    observer = _SupervisedObserver(handler, watch_dir)
     observer.start()
 
     with _lock:
@@ -647,6 +773,9 @@ def get_status() -> Dict:
     dict with keys:
         ``watching`` (bool), ``path`` (str | None),
         ``last_import`` (dict | None), ``error`` (str | None)
+
+    While the watched directory is unavailable, ``watching`` is false and
+    ``error`` says so. ``path`` stays set, because watching resumes by itself.
     """
     diagnostics: Dict[str, Optional[object]] = {
         "watched_file": None,
@@ -676,11 +805,12 @@ def get_status() -> Dict:
                     pass
 
     with _lock:
+        lost = _observer.error if _observer is not None else None
         return {
-            "watching": _observer is not None and _observer.is_alive(),
+            "watching": _observer is not None and _observer.is_alive() and lost is None,
             "path": str(_watching_path) if _watching_path is not None else None,
             "last_import": _last_import,
-            "error": _watcher_error,
+            "error": lost or _watcher_error,
             "diagnostics": {
                 **diagnostics,
                 "last_event": _last_watch_event,
