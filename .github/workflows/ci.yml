@@ -153,7 +153,7 @@ jobs:
         run: python -m compileall calcore calibrator server.py cli.py
 
       - name: Run test suite (hardware marker excluded)
-        run: pytest -m "not hardware"
+        run: pytest -m "not hardware" -n auto --dist worksteal
 
       - name: Upload coverage to Codecov
         if: always()

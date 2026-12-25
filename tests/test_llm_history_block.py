@@ -13,37 +13,8 @@ from unittest.mock import MagicMock, patch
 
 from fastapi.testclient import TestClient
 
-import server as server_module
 from calcore.llm import build_history_block
 from server import app as server_app
-
-
-def _reset_server_globals():
-    server_module._sessions.clear()
-    server_module._watched_session.set(None)
-    server_module._dogegen_state.proc = None
-    server_module._dogegen_state.started_at = None
-    server_module._dogegen_state.launch_cmd = []
-    server_module._dogegen_state.last_error = None
-    server_module._dogegen_config = {
-        "path": "",
-        "resolve_host": "",
-        "window_pct": 10,
-        "maxcll": 1000,
-    }
-    server_module._prefs = {
-        "dogegen": {},
-        "bridge_url": "",
-        "watch_folder": "",
-        "llm": {"endpoint": "", "model": ""},
-        "session_defaults": {
-            "signal_range": "full",
-            "code_scale": "8bit",
-            "pattern_generator": "dogegen",
-        },
-    }
-    server_module._llm_queues.clear()
-    server_module._zro_bridge.set("")
 
 
 def _entry(mode: str, peak: float, date: str = "2026-01-01T00:00:00+00:00") -> dict:
@@ -103,13 +74,9 @@ class MixedModeTrendThroughEndpointTests(unittest.TestCase):
     """
 
     def setUp(self):
-        _reset_server_globals()
         self.client = TestClient(server_app)
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
-
-    def tearDown(self):
-        _reset_server_globals()
 
     def test_trend_visible_when_same_mode_sessions_beyond_third(self):
         # Three rounds of SDR / Dolby Vision / HDR10 with HDR peaks falling

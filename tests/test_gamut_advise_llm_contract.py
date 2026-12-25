@@ -8,35 +8,12 @@ import unittest
 
 from fastapi.testclient import TestClient
 
-import server as server_module
 from server import app as server_app
-
-
-def _reset_server_globals():
-    server_module._sessions.clear()
-    server_module._watched_session.set(None)
-    server_module._prefs = {
-        "dogegen": {},
-        "bridge_url": "",
-        "watch_folder": "",
-        "llm": {"endpoint": "", "model": ""},
-        "session_defaults": {
-            "signal_range": "full",
-            "code_scale": "8bit",
-            "pattern_generator": "dogegen",
-        },
-    }
-    server_module._llm_queues.clear()
-    server_module._zro_bridge.set("")
 
 
 class TestGamutAdviseLlmContract(unittest.TestCase):
     def setUp(self):
-        _reset_server_globals()
         self.client = TestClient(server_app)
-
-    def tearDown(self):
-        _reset_server_globals()
 
     def _create_session(self):
         resp = self.client.post("/api/session", json={"tv_key": "u8g"})
