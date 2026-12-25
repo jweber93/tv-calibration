@@ -67,16 +67,33 @@ def gamma_from_luminance(measured_nits, peak_nits, stimulus_pct, black_nits=0.0)
     so a perfectly-tracking SDR panel with a realistic black level reports
     its true gamma instead of a biased low one (issue #637).
     """
-    if stimulus_pct <= 0 or stimulus_pct >= 100 or peak_nits <= 0:
+    if (
+        not math.isfinite(measured_nits)
+        or not math.isfinite(peak_nits)
+        or not math.isfinite(stimulus_pct)
+        or stimulus_pct <= 0
+        or stimulus_pct >= 100
+        or peak_nits <= 0
+    ):
         return None
     normalised_in = stimulus_pct / 100.0
-    return bt1886_gamma_from_luminance(measured_nits, peak_nits, normalised_in, black_nits)
+    floor = (
+        black_nits
+        if black_nits is not None and math.isfinite(black_nits) and black_nits > 0
+        else 0.0
+    )
+    return bt1886_gamma_from_luminance(measured_nits, peak_nits, normalised_in, floor)
 
 
 def is_pq_eotf(eotf: str) -> bool:
     """True when the EOTF label denotes PQ / SMPTE ST.2084."""
     e = (eotf or "").lower()
     return "pq" in e or "2084" in e
+
+
+def is_bt1886_eotf(eotf: str) -> bool:
+    """True when the EOTF label denotes ITU-R BT.1886."""
+    return "1886" in (eotf or "").lower()
 
 
 # A PQ stimulus point is "above the knee" — inside the firmware tone-mapping
@@ -142,7 +159,14 @@ def eotf_from_luminance(measured_nits, peak_nits, stimulus_pct, eotf="gamma", bl
             1.21
     """
     # stimulus_pct is in (0, 100) past this guard, so normalised_in is in (0, 1).
-    if stimulus_pct <= 0 or stimulus_pct >= 100 or peak_nits <= 0:
+    if (
+        not math.isfinite(measured_nits)
+        or not math.isfinite(peak_nits)
+        or not math.isfinite(stimulus_pct)
+        or stimulus_pct <= 0
+        or stimulus_pct >= 100
+        or peak_nits <= 0
+    ):
         return None
     normalised_in = stimulus_pct / 100.0
     if is_pq_eotf(eotf):
