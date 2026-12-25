@@ -110,6 +110,17 @@ class TestFallbackApplyTarget:
         assert "falling back to manual" in result.message.lower()
         assert "Raise Hue to 5" in result.message
 
+    def test_falls_back_to_manual_when_adb_binary_missing(self):
+        exc = FileNotFoundError(2, "No such file or directory", "adb")
+        with patch("subprocess.run", side_effect=exc):
+            target = FallbackApplyTarget(AdbApplyTarget(), ManualApplyTarget())
+            result = target.apply(_correction(step=2, new_value=5), colour="Red")
+        assert result.ok is True
+        assert result.requires_user_action is True
+        assert "adb not found on PATH" in result.message
+        assert "falling back to manual" in result.message.lower()
+        assert "Raise Hue to 5" in result.message
+
     def test_no_change_needed_never_touches_primary(self):
         with patch("calibrator.adb_control.set_cms_value") as set_mock:
             target = FallbackApplyTarget(AdbApplyTarget(), ManualApplyTarget())

@@ -109,6 +109,20 @@ def _adb(*args: str, device: Optional[str] = None) -> subprocess.CompletedProces
             stdout=_timeout_stdout(exc),
             stderr=f"adb timed out after {ADB_TIMEOUT}s: {' '.join(cmd)}",
         )
+    except FileNotFoundError:
+        return subprocess.CompletedProcess(
+            args=cmd,
+            returncode=127,
+            stdout="",
+            stderr="adb not found on PATH",
+        )
+    except OSError as exc:
+        return subprocess.CompletedProcess(
+            args=cmd,
+            returncode=127,
+            stdout="",
+            stderr=f"adb failed to execute: {exc}",
+        )
 
 
 def _cms_tool(*args: str, device: Optional[str] = None) -> subprocess.CompletedProcess:
