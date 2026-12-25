@@ -480,6 +480,7 @@ class _ZROHandler(FileSystemEventHandler):
             "timestamp": now,
             "buckets": counts,
             "abl_warnings": step_warnings,
+            "import_warnings": result.import_warnings,
             "total_rows": result.total_rows,
             "measurement_start": import_meta["measurement_start"],
             "measurement_end": import_meta["measurement_end"],
@@ -491,6 +492,7 @@ class _ZROHandler(FileSystemEventHandler):
                 "timestamp": now,
                 "buckets": counts,
                 "abl_warnings": step_warnings,
+                "import_warnings": result.import_warnings,
                 "measurement_start": import_meta["measurement_start"],
                 "measurement_end": import_meta["measurement_end"],
             }
