@@ -7,6 +7,7 @@ are stubbed here so individual test files don't duplicate mock setup.
 from __future__ import annotations
 
 import subprocess
+import time
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -104,32 +105,112 @@ def isolate_persistent_state(tmp_path, monkeypatch):
     monkeypatch.setenv("TVCAL_HISTORY_DIR", str(root / ".calibration-history"))
 
 
+# ── server.py module-global reset ─────────────────────────────────────────────
+
+def reset_server_globals() -> None:
+    """Return every mutable module global in server.py to its unconfigured state.
+
+    This is the only definition: when server.py gains a new piece of
+    module-level state, reset it here so no test file drifts out of date.
+    """
+    import server
+
+    server._sessions.clear()
+    server._watched_session.set(None)
+    server._dogegen_state.proc = None
+    server._dogegen_state.started_at = None
+    server._dogegen_state.launch_cmd = []
+    server._dogegen_state.last_error = None
+    server._dogegen_config = {
+        "path": "",
+        "resolve_host": "",
+        "window_pct": server._DOGEGEN_DEFAULT_WINDOW_PCT,
+        "maxcll": server._DOGEGEN_DEFAULT_MAXCLL,
+    }
+    server._dogegen_agent.set("")
+    server._zro_bridge.set("")
+    server._prefs = {
+        "dogegen": {},
+        "bridge_url": "",
+        "dogegen_agent_url": "",
+        "watch_folder": "",
+        "llm": {"endpoint": "", "model": ""},
+        "session_defaults": {
+            "signal_range": "full",
+            "code_scale": "8bit",
+            "pattern_generator": "dogegen",
+        },
+        "autocal": dict(server._AUTOCAL_DEFAULTS),
+        "argyll": {
+            "port": "",
+            "instrument_name": "",
+            "correction_path": "",
+            "refresh_mode": "",
+            "refresh_rate_hz": None,
+            "integration_mode": "",
+        },
+    }
+    server._llm_queues.clear()
+    server._autocal_loops.clear()
+    server._autocal_queues.clear()
+    server._autocal_last_run.clear()
+    server._autocal_confirm_events.clear()
+
+
+@pytest.fixture(autouse=True)
+def isolate_server_globals(isolate_persistent_state, monkeypatch):
+    """Reset server.py globals around every test, in every file.
+
+    Also hides the host's process list: _external_dogegen_pid() runs a real
+    ``pgrep -f "[Dd]ogegen"``, so a running Dogegen, or any shell command that
+    mentions it, would fail the Dogegen tests.
+    """
+    import server
+
+    monkeypatch.setattr(server, "_external_dogegen_pid", lambda: None)
+    reset_server_globals()
+    yield
+    reset_server_globals()
+
+
 # ── File watcher singleton reset ──────────────────────────────────────────────
+
+def _stop_watcher_and_drain(fw) -> None:
+    """Stop the watcher and wait for an import that is already running.
+
+    stop_watching() cancels pending timers but does not wait for an in-flight
+    import, which would then write _last_import into the next test.
+    """
+    handler = fw._handler
+    fw.stop_watching()
+    deadline = time.monotonic() + 5.0
+    while handler is not None and handler._importing and time.monotonic() < deadline:
+        time.sleep(0.01)
+
 
 @pytest.fixture(autouse=True)
 def reset_file_watcher():
     """Reset file watcher singleton state before and after every test.
 
     calibrator/file_watcher.py holds module-level singleton state (_observer,
-    _subscribers, _last_import, _watcher_error).  Any test that calls a
+    _subscribers, _last_import, _last_attempt, _watcher_error, ...).  Any test that calls a
     /api/watch/* endpoint or start_watching() directly leaves residual state
     that affects subsequent tests regardless of ordering.  Making this autouse
     ensures isolation without requiring each test file to remember to clean up.
-
-    test_file_watcher.py has its own clean_watcher autouse fixture — running
-    both is harmless because stop_watching() and list.clear() are idempotent.
     """
     import calibrator.file_watcher as fw
 
-    fw.stop_watching()
+    _stop_watcher_and_drain(fw)
     with fw._sub_lock:
         fw._subscribers.clear()
     fw._last_import = None
+    fw._last_attempt = None
+    fw._last_watch_event = None
     fw._watcher_error = None
 
     yield
 
-    fw.stop_watching()
+    _stop_watcher_and_drain(fw)
     with fw._sub_lock:
         fw._subscribers.clear()
 

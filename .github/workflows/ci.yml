@@ -97,7 +97,7 @@ jobs:
         run: python -m compileall calcore calibrator server.py cli.py
 
       - name: Run test suite (hardware marker excluded)
-        run: pytest -m "not hardware"
+        run: pytest -m "not hardware" -n auto --dist worksteal
 
       - name: Add coverage to the job summary
         if: always()
