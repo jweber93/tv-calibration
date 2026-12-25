@@ -22,6 +22,9 @@ export function ImportLog({ imports }) {
               {(imp.abl_warnings || []).map((w, j) => (
                 <div className="abl-warn" key={j}>⚠ {w}</div>
               ))}
+              {(imp.import_warnings || []).map((w, j) => (
+                <div className="abl-warn" key={`import-${j}`}>⚠ {w}</div>
+              ))}
             </div>
             <div className="import-meta" style={{ whiteSpace: 'nowrap' }}>
               {imp.auto_import ? '⚡ auto' : 'manual'}

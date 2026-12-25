@@ -130,3 +130,67 @@ def test_manual_and_watcher_imports_agree(client, tmp_path, step, scenario):
         populated = populated or any(_signatures(manual).values())
 
     assert populated, f"{scenario}/{step} routed nothing; the comparison proved nothing"
+
+
+def test_growing_us_log_replaces_swapped_duplicate_date(client, tmp_path):
+    manual = _new_session(client, "color_tuner")
+    watched = _new_session(client, "color_tuner")
+    handler = fw._ZROHandler(
+        lambda: _sessions[watched],
+        lambda: None,
+        measurement_deserializer=deserialize_measurement,
+    )
+    first = HEADER + "11/12/2026 10:00:00\t235\t16\t16\t32.0\t0.640\t0.330\t 360ms\n"
+    second = first + "11/13/2026 10:01:00\t235\t16\t16\t33.0\t0.640\t0.330\t 360ms\n"
+
+    for i, text in enumerate((first, second)):
+        client.post(
+            f"/api/session/{manual}/import/zro",
+            files={"file": ("log.csv", io.BytesIO(text.encode()), "text/csv")},
+        )
+        path = tmp_path / "log.csv"
+        path.write_text(text)
+        os.utime(path, (1_000_000 + i, 1_000_000 + i))
+        handler._do_import_file(str(path))
+
+    expected = ["2026-11-12T10:00:00", "2026-11-13T10:01:00"]
+    for sid in (manual, watched):
+        rows = _sessions[sid]["cms_measurements"]
+        assert len(rows) == 2
+        assert [row.timestamp for row in rows] == expected
+    assert _signatures(manual) == _signatures(watched)
+
+
+def test_older_ambiguous_reimport_keeps_correct_dates(client, tmp_path):
+    manual = _new_session(client, "color_tuner")
+    watched = _new_session(client, "color_tuner")
+    handler = fw._ZROHandler(
+        lambda: _sessions[watched],
+        lambda: None,
+        measurement_deserializer=deserialize_measurement,
+    )
+    full = HEADER + (
+        "11/12/2026 10:00:00\t235\t16\t16\t32.0\t0.640\t0.330\t 360ms\n"
+        "11/13/2026 10:01:00\t235\t16\t16\t33.0\t0.640\t0.330\t 360ms\n"
+    )
+    older = HEADER + (
+        "11/12/2026 10:00:00\t235\t16\t16\t32.0\t0.640\t0.330\t 360ms\n"
+    )
+
+    for i, text in enumerate((full, older)):
+        client.post(
+            f"/api/session/{manual}/import/zro",
+            files={"file": ("log.csv", io.BytesIO(text.encode()), "text/csv")},
+        )
+        path = tmp_path / "log.csv"
+        path.write_text(text)
+        os.utime(path, (1_000_000 + i, 1_000_000 + i))
+        handler._do_import_file(str(path))
+
+    expected = ["2026-11-12T10:00:00", "2026-11-13T10:01:00"]
+    for sid in (manual, watched):
+        rows = _sessions[sid]["cms_measurements"]
+        assert len(rows) == 2
+        assert [row.timestamp for row in rows] == expected
+    assert _sessions[manual]["zro_imports"][-1]["duplicates_skipped"] == 1
+    assert _signatures(manual) == _signatures(watched)
