@@ -1047,9 +1047,19 @@ def m_to_dict(
         m.stimulus_rgb is not None
         and m.stimulus_rgb[0] == m.stimulus_rgb[1] == m.stimulus_rgb[2]
     )
+    label_parts = (m.label or "").split(",")
+    is_numeric_colour_patch = (
+        not is_grayscale_patch
+        and len(label_parts) == 3
+        and all(part.strip().isdigit() for part in label_parts)
+    )
     if colour_name and target:
         ref_xy = target_xy_for_colour(target, colour_name)
         ref_Y = target_nits_for_colour(target, colour_name)
+    elif is_numeric_colour_patch:
+        # Generic CSV numeric labels have no canonical colour target.
+        ref_xy = None
+        ref_Y = None
     elif is_grayscale_patch and target.gamma > 0 and target.peak_luminance_nits > 0:
         ref_xy = target.white_point_xy
         ref_Y = target.peak_luminance_nits * (stim_pct / 100.0) ** target.gamma
@@ -1075,7 +1085,7 @@ def m_to_dict(
 
     de = (
         None
-        if invalid
+        if invalid or ref_xy is None
         else delta_e_ciede2000_xyY(
             m.x,
             m.y,
@@ -1085,7 +1095,7 @@ def m_to_dict(
             ref_Y,
         )
     )
-    dxy = None if invalid else delta_xy((m.x, m.y), ref_xy)
+    dxy = None if invalid or ref_xy is None else delta_xy((m.x, m.y), ref_xy)
     eff_gamma: Optional[float] = None
     if (
         not invalid
@@ -1098,6 +1108,8 @@ def m_to_dict(
     rating = (
         "invalid"
         if invalid
+        else "unscored"
+        if de is None
         else "excellent"
         if de <= 1.0
         else "good"
@@ -1778,7 +1790,7 @@ def session_view(s: Dict[str, Any]) -> Dict[str, Any]:
         latest_colour = cms[-1].label.replace(" 100%", "") if cms else None
         latest_hint = (
             cms_hints(cms[-1], score_target, latest_colour)
-            if cms and score_target and latest_colour
+            if cms and score_target and latest_colour in tv.CMS_COLOURS
             else None
         )
         patch_map = cms_patches(signal_range, code_scale)

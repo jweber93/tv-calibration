@@ -10,6 +10,7 @@ from calibrator.zro_import import (
     WB_GAIN_TARGET_PCT,
     WB_OFFSET_TARGET_PCT,
     _nearest_target_pct,
+    _rgb_to_colour_name,
 )
 from calibrator.utils import stimulus_pct_from_code_value
 
@@ -115,8 +116,11 @@ def patches_to_session_buckets(
 
     for patch in patches:
         if not patch.is_grayscale:
+            label = _rgb_to_colour_name(
+                patch.r_target, patch.g_target, patch.b_target, signal_range, code_scale
+            )
             buckets["cms_measurements"].append(
-                _build_measurement_dict(patch, now_iso)
+                _build_measurement_dict(patch, now_iso, label)
             )
         else:
             stim_pct = _stimulus_pct_from_patch(patch, decode_range)
@@ -135,7 +139,9 @@ def patches_to_session_buckets(
     return buckets
 
 
-def _build_measurement_dict(patch: Patch, now_iso: str) -> Dict[str, Any]:
+def _build_measurement_dict(
+    patch: Patch, now_iso: str, label: Optional[str] = None
+) -> Dict[str, Any]:
     """Build a measurement dict from a Patch object."""
     X, Y, Z = patch.meas_xyz
     if patch.meas_yxy is not None:
@@ -156,6 +162,6 @@ def _build_measurement_dict(patch: Patch, now_iso: str) -> Dict[str, Any]:
         "x": x,
         "y": y,
         "timestamp": now_iso,
-        "label": patch.label,
+        "label": patch.label if label is None else label,
         "stimulus_rgb": [patch.r_target, patch.g_target, patch.b_target],
     }

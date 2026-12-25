@@ -436,3 +436,126 @@ class TestMidWorkflowGrayscaleNotRoutedToLum:
             assert normalized.tzinfo is None
             assert parsed.replace(tzinfo=None) == normalized
             assert before <= normalized <= after
+
+
+class TestGenericColourLabels:
+    @pytest.mark.parametrize(
+        "signal_range,code_scale",
+        [("limited", "8bit"), ("full", "8bit"), ("full", "10bit")],
+    )
+    def test_perfect_primaries_are_canonical_and_scored(
+        self, signal_range, code_scale
+    ):
+        from calcore.csv_import import parse_measurement_csv
+        from calibrator.guidance import target_nits_for_colour, target_xy_for_colour
+        from calibrator.profiles import TV_PROFILES
+        from calibrator.quality import step_quality
+        from calibrator.session import cms_patches, deserialize_measurement, m_to_dict
+
+        patch_map = cms_patches(signal_range, code_scale)
+        rows = []
+        for name, rgb in patch_map.items():
+            x, y = target_xy_for_colour(SDR_TARGET, name)
+            Y = target_nits_for_colour(SDR_TARGET, name)
+            rows.append(f"{rgb[0]},{rgb[1]},{rgb[2]},{Y},{x},{y}")
+        csv_text = "r_target,g_target,b_target,Y,x,y\n" + "\n".join(rows)
+
+        patches = parse_measurement_csv(csv_text, format="xyY")
+        buckets = patches_to_session_buckets(
+            patches,
+            SDR_TARGET,
+            "color_tuner",
+            signal_range=signal_range,
+            code_scale=code_scale,
+        )
+        measurements = [deserialize_measurement(m) for m in buckets["cms_measurements"]]
+
+        assert {m.label for m in measurements} == set(patch_map)
+        scored = [
+            m_to_dict(m, SDR_TARGET, signal_range, code_scale) for m in measurements
+        ]
+        assert all(
+            item["delta_e"] is not None and item["delta_e"] < 0.5
+            for item in scored
+        )
+
+        session = {
+            "target": SDR_TARGET,
+            "peak_luminance": SDR_TARGET.peak_luminance_nits,
+            "signal_range": signal_range,
+            "code_scale": code_scale,
+            "cms_measurements": measurements,
+            "pre_measurements": [],
+            "post_measurements": [],
+            "wb_measurements": [],
+            "gamma_measurements": [],
+            "grayscale_ramp_steps": 11,
+            "gamma_workflow": "quick",
+        }
+        gate = step_quality(session, TV_PROFILES["u8g"])["color_tuner"]
+        assert gate["passed"] is True
+        assert gate["score"] < 0.5
+
+    def test_unmatched_numeric_colour_is_not_scored_against_white(self):
+        from calcore.models import Measurement
+        from calibrator.session import m_to_dict
+
+        measurement = Measurement(
+            x=0.640,
+            y=0.330,
+            Y=40.0,
+            label="235,16,16",
+            stimulus_rgb=(235, 16, 16),
+        )
+        result = m_to_dict(measurement, SDR_TARGET, "limited", "8bit")
+        assert result["delta_e"] is None
+        assert result["delta_xy"] is None
+
+    def test_unmatched_latest_colour_has_no_hint_or_control_plan(self):
+        from calcore.csv_import import parse_measurement_csv
+        from calibrator.session import deserialize_measurement, session_view
+
+        csv_text = (
+            "r_target,g_target,b_target,Y,x,y\n"
+            "255,0,0,40,0.64,0.33\n"
+            "180,16,16,40,0.55,0.34\n"
+        )
+        patches = parse_measurement_csv(csv_text, format="xyY")
+        buckets = patches_to_session_buckets(
+            patches,
+            SDR_TARGET,
+            "color_tuner",
+            signal_range="full",
+            code_scale="8bit",
+        )
+        session = {
+            "id": "generic-colours",
+            "tv_key": "u8g",
+            "tv_name": "Hisense U8G",
+            "step": "color_tuner",
+            "mode": "SDR",
+            "target": SDR_TARGET,
+            "peak_luminance": SDR_TARGET.peak_luminance_nits,
+            "signal_range": "full",
+            "code_scale": "8bit",
+            "cms_measurements": [
+                deserialize_measurement(m) for m in buckets["cms_measurements"]
+            ],
+            "pre_measurements": [],
+            "post_measurements": [],
+            "wb_measurements": [],
+            "gamma_measurements": [],
+            "lum_measurements": [],
+            "created_at": "2026-01-01T00:00:00+00:00",
+            "zro_imports": [],
+        }
+
+        cms = session_view(session)["cms_data"]
+        assert cms["measurements"][-1]["label"] == "180,16,16"
+        assert cms["latest_hint"] is None
+        assert cms["control_plan"] == []
+
+    def test_rgb_mapping_is_shared_with_zro_importer(self):
+        from calibrator import csv_adapter, zro_import
+
+        assert csv_adapter._rgb_to_colour_name is zro_import._rgb_to_colour_name
