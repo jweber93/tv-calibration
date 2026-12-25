@@ -175,8 +175,8 @@ def _parse_datetime(raw: str, day_first: bool = True) -> datetime:
 def _infer_date_convention(rows: List[dict]) -> Tuple[bool, Optional[str]]:
     """Return the file-wide slash-date convention and any import warning."""
     saw_slash = False
-    day_evidence = False
-    month_evidence = False
+    day_evidence = 0
+    month_evidence = 0
     for raw_row in rows:
         vals = [v if isinstance(v, str) else "" for v in raw_row.values()]
         if not vals or not vals[0].strip():
@@ -190,16 +190,19 @@ def _infer_date_convention(rows: List[dict]) -> Tuple[bool, Optional[str]]:
         except ValueError:
             continue
         saw_slash = True
-        day_evidence = day_evidence or first > 12
-        month_evidence = month_evidence or second > 12
+        day_evidence += first > 12
+        month_evidence += second > 12
 
     if not saw_slash:
         return True, None
     if day_evidence and month_evidence:
-        return True, (
+        warning = (
             "Conflicting ZRO date conventions; rows using the other convention "
             "were skipped."
         )
+        if month_evidence > day_evidence:
+            return False, warning
+        return True, warning
     if not day_evidence and not month_evidence:
         return True, "Ambiguous ZRO date convention; assumed day-first (DD/MM/YYYY)."
     if month_evidence:

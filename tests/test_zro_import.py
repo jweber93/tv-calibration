@@ -517,12 +517,22 @@ def _two_day_csv(first_date, second_date):
     )
 
 
+def _dates_csv(*dates):
+    row = b"128\t128\t128\t20\t0.313\t0.329\t360ms"
+    return b"Date and time\tR\tG\tB\tY\tx\ty\tmsec\n" + b"".join(
+        date.encode() + b" 10:00:00\t" + row + b"\n" for date in dates
+    )
+
+
 US_AMBIGUOUS_CSV = _two_day_csv("11/12/2026", "11/13/2026")
 US_UNAMBIGUOUS_CSV = _two_day_csv("11/13/2026", "11/14/2026")
 DAY_FIRST_CSV = _two_day_csv("12/11/2026", "13/11/2026")
 AMBIGUOUS_CSV = _two_day_csv("11/12/2026", "12/12/2026")
 MIXED_CONVENTION_CSV = _two_day_csv("13/11/2026", "11/13/2026")
 BACKWARD_US_CSV = _two_day_csv("01/12/2026", "02/01/2026")
+MIXED_MAJORITY_US_CSV = _dates_csv(
+    "11/12/2026", "11/13/2026", "11/14/2026", "11/15/2026", "16/11/2026"
+)
 
 
 class TestZroDateConvention:
@@ -540,6 +550,24 @@ class TestZroDateConvention:
         assert [row["timestamp"] for row in result.raw_rows] == [
             "2026-12-01T10:00:00",
             "2026-01-02T10:01:00",
+        ]
+
+    def test_mixed_file_uses_majority_date_order(self):
+        result = parse_zro_csv(MIXED_MAJORITY_US_CSV)
+        assert result.unknown_rows == 1
+        assert [row["timestamp"] for row in result.raw_rows] == [
+            "2026-11-12T10:00:00",
+            "2026-11-13T10:00:00",
+            "2026-11-14T10:00:00",
+            "2026-11-15T10:00:00",
+        ]
+        assert any("conflict" in warning.lower() for warning in result.import_warnings)
+
+    def test_mixed_file_tie_defaults_day_first(self):
+        result = parse_zro_csv(MIXED_CONVENTION_CSV)
+        assert result.unknown_rows == 1
+        assert [row["timestamp"] for row in result.raw_rows] == [
+            "2026-11-13T10:00:00",
         ]
 
     def test_us_unambiguous_dates_use_month_first(self):
