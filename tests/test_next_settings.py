@@ -306,7 +306,7 @@ class TestNextSettingsPerPhaseRounds(unittest.TestCase):
         cfg = server_module._session_to_analysis_config(session)
         patches = [
             server_module._measurement_to_patch(m)
-            for m in server_module._get_all_measurements(session)
+            for m in server_module._get_phase_measurements(session)
         ]
         target = session.get("target")
         summary = server_module._calcore_analyze(

@@ -49,7 +49,7 @@ def _wb_measurement(pct: int, meas_xyz=(50.0, 50.0, 50.0)) -> Measurement:
 def _session(white_point_xy):
     return {
         "id": "test-sid",
-        "step": "baseline",
+        "step": "white_balance",
         "llm_config": {"endpoint": "http://localhost:1234", "model": "test-model"},
         "target": CalibrationTarget(mode=CalMode.SDR, white_point_xy=white_point_xy),
         "wb_measurements": [_wb_measurement(50)],

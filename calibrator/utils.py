@@ -240,6 +240,83 @@ def get_all_measurements(session: dict) -> list:
     return result
 
 
+# Workflow step -> the bucket holding that step's readings. The pre and post
+# ramps are separate calibration states; the four steps between them adjust the
+# panel and are anchored to the luminance step's white.
+_PHASE_BUCKETS = {
+    "select_mode": "pre_measurements",
+    "prepare": "pre_measurements",
+    "pre_grayscale": "pre_measurements",
+    "luminance": "lum_measurements",
+    "white_balance": "wb_measurements",
+    "gamma": "gamma_measurements",
+    "color_tuner": "cms_measurements",
+    "post_grayscale": "post_measurements",
+    "suggested_patches": "post_measurements",
+    "report": "post_measurements",
+}
+
+
+def get_phase_measurements(session: dict) -> list:
+    """Return the readings to analyse for the session's current step (#726).
+
+    The latest contiguous pass of the step's bucket, plus the white (and, for
+    the pre/post ramps, black) reference ``analyze()`` normalises against,
+    taken from the same calibration state.  The latest reading of each patch
+    wins.  Empty when the current step has nothing measured.
+    """
+    # Imported here because calibrator.session imports this module.
+    from .session import _latest_contiguous, validate_peak_luminance
+
+    step = session.get("step")
+    key = _PHASE_BUCKETS.get(step)
+    if key is None:
+        return []
+    bucket = session.get(key) or []
+    # Before the first luminance reading nothing has been adjusted, so the
+    # pre-cal ramp still describes the panel.
+    if step == "luminance" and not bucket:
+        key, bucket = "pre_measurements", session.get("pre_measurements") or []
+    if not bucket:
+        return []
+
+    ramp = key in ("pre_measurements", "post_measurements")
+    # Append-only buckets can receive an older export after a newer one.
+    run = _latest_contiguous(bucket, stop_on_out_of_order=not ramp) or list(bucket)
+
+    signal_range = session.get("signal_range", "auto")
+    if signal_range == "full" and session.get("code_scale") == "10bit":
+        signal_range = "full10"
+
+    def level(m):
+        rgb = m.stimulus_rgb
+        if not rgb or not rgb[0] == rgb[1] == rgb[2]:
+            return None
+        return stimulus_pct_from_code_value(rgb[0], signal_range)
+
+    refs: list = []
+    if ramp:
+        # A short re-measure of a few patches still needs its ramp's ends.
+        for is_reference in (lambda pct: pct <= 0.5, lambda pct: pct >= 99.5):
+            found = [m for m in bucket if level(m) is not None and is_reference(level(m))]
+            refs.extend(found[-1:])
+    elif key != "lum_measurements":
+        target = session.get("target")
+        whites = [
+            m
+            for m in session.get("lum_measurements") or []
+            if target is None or validate_peak_luminance(m.Y, target)["valid"]
+        ]
+        refs.extend(whites[-1:])
+
+    def patch_key(m):
+        return tuple(m.stimulus_rgb) if m.stimulus_rgb else id(m)
+
+    in_run = {patch_key(m) for m in run}
+    refs = [m for m in refs if patch_key(m) not in in_run]
+    return list({patch_key(m): m for m in refs + run}.values())
+
+
 def atomic_write_text(path: Path, text: str) -> None:
     """Atomically write *text* to *path* via tmp + os.replace.
 

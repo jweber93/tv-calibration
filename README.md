@@ -534,6 +534,8 @@ The assistant system has four integrated capabilities:
 | **Predictive patch density** | `GET /api/session/{sid}/suggested-patches` analyzes per-patch ΔE residuals and returns an optimized patch list — denser where error is highest, sparser where results are within tolerance. Capped at a configurable budget (default 30). |
 | **Delta summary** | `POST /api/report/compare/delta_summary` compares two sessions and asks the LLM to write a plain-English paragraph describing what improved, what regressed, and likely causes. |
 
+The LLM paths (step guidance, `llm/run`, `suggested-patches`, `next-settings`) analyse only the current step's latest pass, plus the white reference (and, for the pre/post ramps, black) it is normalised against. Pre- and post-calibration readings are never mixed; a step with nothing measured yet returns `400` (the luminance step falls back to the pre-cal ramp).
+
 Configure under the **AI Assistant** section on the Prepare page. All AI features are non-blocking — the workflow runs fully without an LLM endpoint configured.
 
 The **Test Connection** button on the Prepare page calls `probe_llm()` to verify that the configured endpoint is reachable and returns a valid chat response before any measurement is triggered. Errors from the LLM (HTTP errors, malformed JSON, timeouts) are logged to the server log stream and surfaced in the UI without interrupting the calibration flow.

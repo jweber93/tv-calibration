@@ -103,7 +103,7 @@ from calibrator.session import (
 )
 from calibrator.utils import (
     atomic_write_text as _atomic_write_text,
-    get_all_measurements as _get_all_measurements,
+    get_phase_measurements as _get_phase_measurements,
 )
 import calibrator.adb_control as _adb
 from calibrator.autocal import ControllerConfig
@@ -1285,12 +1285,12 @@ def _maybe_trigger_llm(sid: str, session: Dict[str, Any]) -> None:
         )
         return
 
-    all_measurements = _get_all_measurements(session)
-    if not all_measurements:
+    measurements = _get_phase_measurements(session)
+    if not measurements:
         logger.info("LLM skip  sid=%s reason=no_measurements", sid)
         return
 
-    patches = [_measurement_to_patch(m) for m in all_measurements]
+    patches = [_measurement_to_patch(m) for m in measurements]
     cfg = _session_to_analysis_config(session)
     target = session.get("target")
     white_point = target.white_point_xy if target else None
@@ -1639,13 +1639,13 @@ def llm_run(sid: str):
             400, "LLM not configured; POST /api/session/{sid}/llm/configure first."
         )
 
-    all_measurements = _get_all_measurements(session)
-    if not all_measurements:
+    measurements = _get_phase_measurements(session)
+    if not measurements:
         raise HTTPException(
-            400, "No measurements in session; import data before running LLM analysis."
+            400, "No measurements for the current step; import data before running LLM analysis."
         )
 
-    patches = [_measurement_to_patch(m) for m in all_measurements]
+    patches = [_measurement_to_patch(m) for m in measurements]
     cfg = _session_to_analysis_config(session)
     target = session.get("target")
     white_point = target.white_point_xy if target else None
@@ -2195,7 +2195,8 @@ def post_delta_summary(a: str, b: str):
 def get_suggested_patches(sid: str, budget: int = 30):
     """Return an LLM-optimized patch list based on current measurement residuals.
 
-    Analyzes per-patch ΔE from all imported measurements and asks the LLM to
+    Analyzes per-patch ΔE from the current step's measurements (see
+    ``get_phase_measurements``) and asks the LLM to
     recommend denser sampling where error is highest.  budget caps the total
     patch count (default 30, configurable via query param).
 
@@ -2207,16 +2208,16 @@ def get_suggested_patches(sid: str, budget: int = 30):
 
     session = store.get(sid)
 
-    all_measurements = _get_all_measurements(session)
-    if not all_measurements:
-        raise HTTPException(400, "No measurements in session; import data first.")
+    measurements = _get_phase_measurements(session)
+    if not measurements:
+        raise HTTPException(400, "No measurements for the current step; import data first.")
 
     llm_cfg_dict = session.get("llm_config", {})
     if not (llm_cfg_dict.get("endpoint") and llm_cfg_dict.get("model")):
         return {"optimization": None, "reason": "LLM not configured"}
 
     cfg = _session_to_analysis_config(session)
-    patches_core = [_measurement_to_patch(m) for m in all_measurements]
+    patches_core = [_measurement_to_patch(m) for m in measurements]
     target = session.get("target")
     white_point = target.white_point_xy if target else None
     summary = _calcore_analyze(patches_core, cfg, white_point)
@@ -2666,16 +2667,16 @@ def post_next_settings(sid: str):
     """
     session = store.get(sid)
 
-    all_measurements = _get_all_measurements(session)
-    if not all_measurements:
-        raise HTTPException(400, "No measurements in session; import data first.")
+    measurements = _get_phase_measurements(session)
+    if not measurements:
+        raise HTTPException(400, "No measurements for the current step; import data first.")
 
     llm_cfg_dict = session.get("llm_config", {})
     if not (llm_cfg_dict.get("endpoint") and llm_cfg_dict.get("model")):
         return {"next_settings": None, "reason": "LLM not configured"}
 
     cfg = _session_to_analysis_config(session)
-    patches_core = [_measurement_to_patch(m) for m in all_measurements]
+    patches_core = [_measurement_to_patch(m) for m in measurements]
     target = session.get("target")
     white_point = target.white_point_xy if target else None
     summary = _calcore_analyze(patches_core, cfg, white_point)
