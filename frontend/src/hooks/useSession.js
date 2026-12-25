@@ -41,13 +41,13 @@ export function useSession() {
   const [llmInsight, setLlmInsight] = useState(null);   // { text, phase, timestamp }
   const [llmStreaming, setLlmStreaming] = useState(false);
   const [llmError, setLlmError] = useState(null);
+  const [sessionStreamConnected, setSessionStreamConnected] = useState(false);
   const [sessionStreamDown, setSessionStreamDown] = useState(false);
   const [llmStreamDown, setLlmStreamDown] = useState(false);
 
   const sseRef = useRef(null);
   const sseRetryRef = useRef(null);
   const sseGenRef = useRef(0);
-  const watchPollRef = useRef(null);
   const llmEsRef = useRef(null);
   const llmEsRetryRef = useRef(null);
   const llmEsGenRef = useRef(0);
@@ -145,6 +145,7 @@ export function useSession() {
     sseGenRef.current++;  // Invalidate any pending reconnects from old session
     sseRef.current?.close();
     sseRef.current = null;
+    setSessionStreamConnected(false);
     setSessionStreamDown(false);
   }
 
@@ -161,6 +162,7 @@ export function useSession() {
         if (sseGenRef.current !== generation) return;
         retryCount = 0;
         retryDelay = SSE_RETRY_DELAY_MS;
+        setSessionStreamConnected(true);
         setSessionStreamDown(false);
       };
       es.addEventListener('session', e => {
@@ -173,6 +175,7 @@ export function useSession() {
         es.close();
         // Guard against stale reconnects after a newer startSSE() call
         if (sseGenRef.current !== generation) return;
+        setSessionStreamConnected(false);
         retryCount++;
         if (retryCount >= SSE_MAX_RETRIES) {
           console.error('[SSE] max retries reached, giving up');
@@ -207,7 +210,6 @@ export function useSession() {
 
     return () => {
       stopSSE();
-      clearInterval(watchPollRef.current);
       stopLlmSSE();
     };
   }, []);
@@ -228,13 +230,17 @@ export function useSession() {
     try { setDogegenStatus(await api.getDogegenStatus()); } catch (err) { console.warn('dogegen status poll error:', err); setDogegenStatus(null); }
   }, []);
 
-  // Polling for watch status when SSE not available
+  // One-shot watch status fetch on mount
   useEffect(() => {
-    clearInterval(watchPollRef.current);
-    watchPollRef.current = setInterval(refreshWatchStatus, WATCH_POLL_INTERVAL_MS);
     refreshWatchStatus();
-    return () => clearInterval(watchPollRef.current);
   }, [refreshWatchStatus]);
+
+  // Polling for watch status when session SSE stream is not connected
+  useEffect(() => {
+    if (session?.id && sessionStreamConnected) return;
+    const t = setInterval(refreshWatchStatus, WATCH_POLL_INTERVAL_MS);
+    return () => clearInterval(t);
+  }, [refreshWatchStatus, session?.id, sessionStreamConnected]);
 
   // Bridge polling
   useEffect(() => {

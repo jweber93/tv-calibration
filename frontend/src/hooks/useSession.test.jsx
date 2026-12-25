@@ -16,6 +16,9 @@ vi.mock('../api/client', () => ({
     deleteSession: vi.fn(),
     createSession: vi.fn(),
     configureLlm: vi.fn(),
+    startWatch: vi.fn(),
+    stopWatch: vi.fn(),
+    savePrefs: vi.fn(),
   },
 }));
 
@@ -464,6 +467,176 @@ describe('useSession SSE retry reset (#728)', () => {
       expect(streams(sessionUrl)).toHaveLength(2);
       expect(streams(LLM_STREAM_URL)).toHaveLength(0);
       expect(streams(sessionUrl).at(-1).closeCallCount).toBe(0);
+    } finally {
+      unmount();
+    }
+  });
+});
+
+describe('useSession watch status polling (#713)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    MockEventSource.instances = [];
+    globalThis.EventSource = MockEventSource;
+    vi.useFakeTimers();
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    api.getSession.mockResolvedValue({ id: SID, llm_config: {} });
+    api.getProfiles.mockResolvedValue([]);
+    api.getPrefs.mockResolvedValue({});
+    api.savePrefs.mockResolvedValue({});
+    api.getWatchStatus.mockResolvedValue({ watching: false, path: null, error: null, last_import: null });
+    api.getBridgeStatus.mockResolvedValue({});
+    api.getAdbStatus.mockResolvedValue({});
+    api.getDogegenStatus.mockResolvedValue({ running: false });
+    api.deleteSession.mockResolvedValue({});
+    api.createSession.mockResolvedValue({ id: 'new-session-watch', llm_config: {} });
+    api.startWatch.mockResolvedValue({ watching: true, path: '/watch/dir', error: null, last_import: null });
+    api.stopWatch.mockResolvedValue({ watching: false, path: null, error: null, last_import: null });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  function sessionStreams(sid = SID) {
+    return MockEventSource.instances.filter(es => es.url === `/events/${sid}`);
+  }
+
+  async function renderAndFlush() {
+    const rendered = renderHook(() => useSession());
+    await act(async () => {});
+    return rendered;
+  }
+
+  async function exhaustSessionRetries(sid = SID) {
+    for (let i = 0; i < 10; i++) {
+      const es = sessionStreams(sid).at(-1);
+      act(() => { es.fail(); });
+      if (i < 9) {
+        await act(async () => { await vi.runOnlyPendingTimersAsync(); });
+      }
+    }
+  }
+
+  it('does not poll /api/watch/status while the session SSE stream is connected, but still updates on mount, SSE event, and start/stop', async () => {
+    const { result, unmount } = await renderAndFlush();
+    try {
+      const es = sessionStreams().at(-1);
+      expect(es).toBeTruthy();
+      act(() => { es.open(); });
+
+      // One-shot refreshWatchStatus() on mount
+      expect(api.getWatchStatus).toHaveBeenCalledTimes(1);
+
+      // No periodic polls while connected
+      await act(async () => { await vi.advanceTimersByTimeAsync(20_000); });
+      expect(api.getWatchStatus).toHaveBeenCalledTimes(1);
+
+      // Watch status updates via SSE watch_status event (e.g. on import)
+      const importStatus = { watching: true, path: '/watch/dir', error: null, last_import: 'gray.csv' };
+      act(() => { es.emit('watch_status', importStatus); });
+      expect(result.current.watchStatus).toEqual(importStatus);
+
+      // Watch status updates on startWatch / stopWatch
+      await act(async () => { await result.current.startWatch('/watch/dir'); });
+      expect(result.current.watchStatus).toEqual({
+        watching: true, path: '/watch/dir', error: null, last_import: null,
+      });
+
+      await act(async () => { await result.current.stopWatch(); });
+      expect(result.current.watchStatus).toEqual({
+        watching: false, path: null, error: null, last_import: null,
+      });
+
+      expect(api.getWatchStatus).toHaveBeenCalledTimes(1);
+    } finally {
+      unmount();
+    }
+  });
+
+  it('polls /api/watch/status every 5 s when there is no session', async () => {
+    api.getSession.mockResolvedValue(null);
+    const { unmount } = await renderAndFlush();
+    try {
+      expect(api.getWatchStatus).toHaveBeenCalledTimes(1);
+
+      await act(async () => { await vi.advanceTimersByTimeAsync(15_000); });
+      expect(api.getWatchStatus).toHaveBeenCalledTimes(4);
+    } finally {
+      unmount();
+    }
+  });
+
+  it('resumes polling when the session stream drops and stops again once reconnected', async () => {
+    const { unmount } = await renderAndFlush();
+    try {
+      const es1 = sessionStreams().at(-1);
+      act(() => { es1.open(); });
+      expect(api.getWatchStatus).toHaveBeenCalledTimes(1);
+
+      // Stream drops; advance past 5 s without opening the retry EventSource
+      act(() => { es1.fail(); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+      expect(api.getWatchStatus).toHaveBeenCalledTimes(3);
+
+      // Retry stream connects — polling stops again
+      const latestEs = sessionStreams().at(-1);
+      act(() => { latestEs.open(); });
+      const countAfterOpen = api.getWatchStatus.mock.calls.length;
+
+      await act(async () => { await vi.advanceTimersByTimeAsync(15_000); });
+      expect(api.getWatchStatus).toHaveBeenCalledTimes(countAfterOpen);
+    } finally {
+      unmount();
+    }
+  });
+
+  it('resumes polling after SSE_MAX_RETRIES (sessionStreamDown) and stops after reconnectSSE opens', async () => {
+    const { result, unmount } = await renderAndFlush();
+    try {
+      act(() => { sessionStreams().at(-1).open(); });
+      expect(api.getWatchStatus).toHaveBeenCalledTimes(1);
+
+      await exhaustSessionRetries();
+      expect(result.current.sessionStreamDown).toBe(true);
+
+      const countWhenDown = api.getWatchStatus.mock.calls.length;
+      await act(async () => { await vi.advanceTimersByTimeAsync(15_000); });
+      expect(api.getWatchStatus).toHaveBeenCalledTimes(countWhenDown + 3);
+
+      // Manual reconnect: stays polling until the new stream actually opens
+      act(() => { result.current.reconnectSSE(); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+      expect(api.getWatchStatus).toHaveBeenCalledTimes(countWhenDown + 4);
+
+      act(() => { sessionStreams().at(-1).open(); });
+      const countAfterReconnect = api.getWatchStatus.mock.calls.length;
+      await act(async () => { await vi.advanceTimersByTimeAsync(15_000); });
+      expect(api.getWatchStatus).toHaveBeenCalledTimes(countAfterReconnect);
+    } finally {
+      unmount();
+    }
+  });
+
+  it('resumes polling on deleteSession and stops when a newly created session stream opens', async () => {
+    const { result, unmount } = await renderAndFlush();
+    try {
+      act(() => { sessionStreams().at(-1).open(); });
+      expect(api.getWatchStatus).toHaveBeenCalledTimes(1);
+
+      await act(async () => { await result.current.deleteSession(); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+      expect(api.getWatchStatus).toHaveBeenCalledTimes(3);
+
+      await act(async () => { await result.current.createSession('u8g', 100); });
+      act(() => { sessionStreams('new-session-watch').at(-1).open(); });
+
+      await act(async () => { await vi.advanceTimersByTimeAsync(15_000); });
+      expect(api.getWatchStatus).toHaveBeenCalledTimes(3);
     } finally {
       unmount();
     }
