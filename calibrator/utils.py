@@ -257,16 +257,84 @@ _PHASE_BUCKETS = {
 }
 
 
-def get_phase_measurements(session: dict) -> list:
-    """Return the readings to analyse for the session's current step (#726).
+_RAMP_BUCKETS = ("pre_measurements", "post_measurements")
 
-    The latest contiguous pass of the step's bucket, plus the white (and, for
-    the pre/post ramps, black) reference ``analyze()`` normalises against,
-    taken from the same calibration state.  The latest reading of each patch
-    wins.  Empty when the current step has nothing measured.
+
+def _decode_range(session: dict) -> str:
+    signal_range = session.get("signal_range", "auto")
+    if signal_range == "full" and session.get("code_scale") == "10bit":
+        return "full10"
+    return signal_range
+
+
+def _gray_level(m, decode_range: str):
+    """Stimulus percentage of a grayscale reading, None for a colour."""
+    rgb = m.stimulus_rgb
+    if not rgb or not rgb[0] == rgb[1] == rgb[2]:
+        return None
+    return stimulus_pct_from_code_value(rgb[0], decode_range)
+
+
+def _latest_by_patch(measurements: list) -> list:
+    latest = {tuple(m.stimulus_rgb) if m.stimulus_rgb else id(m): m for m in measurements}
+    return list(latest.values())
+
+
+def _latest_pass(bucket: list) -> list:
+    """The most recently appended run of readings in *bucket*."""
+    from .session import _latest_contiguous, parse_measurement_timestamp
+
+    untimed: list = []
+    for m in reversed(bucket):
+        if parse_measurement_timestamp(m.timestamp) is not None:
+            break
+        untimed.append(m)
+    # Readings with no usable timestamp at the end are the newest ones; an
+    # older export appended after a newer one must not merge with it.
+    return untimed[::-1] or _latest_contiguous(bucket, stop_on_out_of_order=True)
+
+
+def _ramp_pass(session: dict, bucket: list) -> list:
+    """Latest ramp pass; a partial re-measure is laid over the earlier readings."""
+    from .session import grayscale_levels_for_ramp, validate_peak_luminance
+
+    decode_range = _decode_range(session)
+    run = _latest_pass(bucket)
+    levels = grayscale_levels_for_ramp(session.get("grayscale_ramp_steps", 11))
+    covered = set()
+    for m in run:
+        pct = _gray_level(m, decode_range)
+        if pct is not None:
+            covered.add(min(levels, key=lambda level: abs(pct - level)))
+    if len(covered) == len(levels):
+        return _latest_by_patch(run)
+
+    target = session.get("target")
+
+    def usable(m) -> bool:
+        pct = _gray_level(m, decode_range)
+        if pct is not None and pct >= 99.5 and target is not None:
+            return validate_peak_luminance(m.Y, target)["valid"]
+        return math.isfinite(m.Y) and m.Y >= 0
+
+    # The newest reading of a patch is kept even if implausible; an implausible
+    # older one is never pulled back in.
+    merged = _latest_by_patch([m for m in bucket if m in run or usable(m)])
+    return sorted(merged, key=lambda m: _gray_level(m, decode_range) or 0.0)
+
+
+def get_phase_measurements(session: dict) -> list:
+    """Return the readings to score for the session's current step (#726).
+
+    Ramps: the latest pass, completed from earlier readings of the same ramp
+    when it is only a partial re-measure. White balance and colour tuner are
+    adjusted one patch at a time, so each patch's latest reading counts.
+    ``suggested_patches`` also carries the colour readings. The white and black
+    the readings are normalised against come from ``get_phase_references``.
+    Empty when the current step has nothing measured.
     """
     # Imported here because calibrator.session imports this module.
-    from .session import _latest_contiguous, validate_peak_luminance
+    from .session import latest_cms_measurements
 
     step = session.get("step")
     key = _PHASE_BUCKETS.get(step)
@@ -280,41 +348,68 @@ def get_phase_measurements(session: dict) -> list:
     if not bucket:
         return []
 
-    ramp = key in ("pre_measurements", "post_measurements")
-    # Append-only buckets can receive an older export after a newer one.
-    run = _latest_contiguous(bucket, stop_on_out_of_order=not ramp) or list(bucket)
+    if key == "wb_measurements":
+        return _latest_by_patch(bucket)
+    if key == "cms_measurements":
+        return list(latest_cms_measurements(bucket).values())
+    if key not in _RAMP_BUCKETS:
+        return _latest_by_patch(_latest_pass(bucket))
 
-    signal_range = session.get("signal_range", "auto")
-    if signal_range == "full" and session.get("code_scale") == "10bit":
-        signal_range = "full10"
+    selected = _ramp_pass(session, bucket)
+    if step == "suggested_patches":
+        cms = session.get("cms_measurements") or []
+        selected += latest_cms_measurements(cms).values()
+    return selected
 
-    def level(m):
-        rgb = m.stimulus_rgb
-        if not rgb or not rgb[0] == rgb[1] == rgb[2]:
-            return None
-        return stimulus_pct_from_code_value(rgb[0], signal_range)
 
-    refs: list = []
-    if ramp:
-        # A short re-measure of a few patches still needs its ramp's ends.
-        for is_reference in (lambda pct: pct <= 0.5, lambda pct: pct >= 99.5):
-            found = [m for m in bucket if level(m) is not None and is_reference(level(m))]
-            refs.extend(found[-1:])
-    elif key != "lum_measurements":
-        target = session.get("target")
-        whites = [
-            m
-            for m in session.get("lum_measurements") or []
-            if target is None or validate_peak_luminance(m.Y, target)["valid"]
-        ]
-        refs.extend(whites[-1:])
+def get_phase_references(session: dict, measurements: list) -> dict:
+    """``analyze()`` keyword arguments for white/black measured outside *measurements*.
 
-    def patch_key(m):
-        return tuple(m.stimulus_rgb) if m.stimulus_rgb else id(m)
+    The adjustment steps are normalised like ``/report``: the luminance step's
+    white (#723) and the measured black floor (#724), neither of them scored.
+    A ramp supplies its own unless it lacks a plausible white or a black.
+    """
+    from .session import measured_black_nits, reference_peak_nits, validate_peak_luminance
 
-    in_run = {patch_key(m) for m in run}
-    refs = [m for m in refs if patch_key(m) not in in_run]
-    return list({patch_key(m): m for m in refs + run}.values())
+    target = session.get("target")
+    step = session.get("step")
+    if target is None or (step == "luminance" and session.get("lum_measurements")):
+        return {}
+    if step in ("white_balance", "gamma", "color_tuner"):
+        return {
+            "reference_peak_y": reference_peak_nits(session, target),
+            "reference_black_y": measured_black_nits(session),
+        }
+
+    decode_range = _decode_range(session)
+    grays = [(m, pct) for m in measurements if (pct := _gray_level(m, decode_range)) is not None]
+    references: dict = {}
+    if not any(pct >= 99.5 and validate_peak_luminance(m.Y, target)["valid"] for m, pct in grays):
+        references["reference_peak_y"] = reference_peak_nits(
+            session,
+            target,
+            use_luminance_step=_PHASE_BUCKETS.get(step) == "post_measurements",
+        )
+    if not any(pct <= 0.5 for _, pct in grays):
+        references["reference_black_y"] = measured_black_nits(session)
+    return references
+
+
+def get_phase_patch_count(session: dict):
+    """Patches that make the current step complete; None keeps the sweep heuristic."""
+    from .profiles import TV_PROFILES
+    from .session import gamma_levels_for_session
+
+    step = session.get("step")
+    if step == "luminance":
+        return 1
+    if step == "white_balance":
+        return 2
+    if step == "gamma":
+        return len(gamma_levels_for_session(session))
+    if step == "color_tuner":
+        return len(TV_PROFILES[session["tv_key"]].CMS_COLOURS)
+    return None
 
 
 def atomic_write_text(path: Path, text: str) -> None:

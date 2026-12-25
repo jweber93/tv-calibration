@@ -94,7 +94,8 @@ class TestMaybeTriggerLlmWhitePoint(unittest.TestCase):
             meas_xyz=(50.0, 50.0, 50.0), kind="grayscale",
         )
         cfg = server._session_to_analysis_config(_session(D65_xy))
-        summary_direct = analyze([patch_obj], cfg)
+        # The trigger normalises against the target peak (no luminance reading).
+        summary_direct = analyze([patch_obj], cfg, reference_peak_y=100.0, reference_black_y=0.0)
 
         de_trigger = summary_via_trigger.grayscale_rows[0]["dE2000"]
         de_direct = summary_direct.grayscale_rows[0]["dE2000"]

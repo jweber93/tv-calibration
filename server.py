@@ -104,6 +104,8 @@ from calibrator.session import (
 from calibrator.utils import (
     atomic_write_text as _atomic_write_text,
     get_phase_measurements as _get_phase_measurements,
+    get_phase_patch_count as _get_phase_patch_count,
+    get_phase_references as _get_phase_references,
 )
 import calibrator.adb_control as _adb
 from calibrator.autocal import ControllerConfig
@@ -1149,6 +1151,8 @@ def _run_llm_background(
     session_step_history: Optional[List[Dict[str, Any]]] = None,
     tv_settings: Optional[TVSettings] = None,
     white_point: Optional[Tuple[float, float]] = None,
+    references: Optional[Dict[str, float]] = None,
+    expected_patch_count: Optional[int] = None,
 ) -> None:
     _parsed_ep = urlparse(llm_cfg.endpoint)
     _safe_endpoint = f"{_parsed_ep.scheme}://{_parsed_ep.hostname or ''}{_parsed_ep.path}"
@@ -1172,7 +1176,8 @@ def _run_llm_background(
         },
     )
     try:
-        summary = _calcore_analyze(patches, cfg, white_point)
+        summary = _calcore_analyze(patches, cfg, white_point, **(references or {}))
+        summary.expected_patch_count = expected_patch_count
 
         # Build history block for this TV so the LLM has prior-session context.
         history_block: Optional[str] = None
@@ -1321,6 +1326,8 @@ def _maybe_trigger_llm(sid: str, session: Dict[str, Any]) -> None:
             "session_step_history": session.get("llm_step_history", []),
             "tv_settings": tv_settings,
             "white_point": white_point,
+            "references": _get_phase_references(session, measurements),
+            "expected_patch_count": _get_phase_patch_count(session),
         },
         daemon=True,
     ).start()
@@ -1655,7 +1662,11 @@ def llm_run(sid: str):
     t = threading.Thread(
         target=_run_llm_background,
         args=(sid, patches, cfg, phase_str, llm_cfg),
-        kwargs={"white_point": white_point},
+        kwargs={
+            "white_point": white_point,
+            "references": _get_phase_references(session, measurements),
+            "expected_patch_count": _get_phase_patch_count(session),
+        },
         daemon=True,
     )
     t.start()
@@ -2220,7 +2231,9 @@ def get_suggested_patches(sid: str, budget: int = 30):
     patches_core = [_measurement_to_patch(m) for m in measurements]
     target = session.get("target")
     white_point = target.white_point_xy if target else None
-    summary = _calcore_analyze(patches_core, cfg, white_point)
+    summary = _calcore_analyze(
+        patches_core, cfg, white_point, **_get_phase_references(session, measurements)
+    )
 
     llm_cfg = LLMConfig.from_dict(llm_cfg_dict, default_timeout=60.0)
     phase = session.get("step", "baseline")
@@ -2679,7 +2692,9 @@ def post_next_settings(sid: str):
     patches_core = [_measurement_to_patch(m) for m in measurements]
     target = session.get("target")
     white_point = target.white_point_xy if target else None
-    summary = _calcore_analyze(patches_core, cfg, white_point)
+    summary = _calcore_analyze(
+        patches_core, cfg, white_point, **_get_phase_references(session, measurements)
+    )
 
     phase = session.get("step", "baseline")
     target_gamma = target.gamma if target else None

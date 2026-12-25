@@ -19,6 +19,8 @@ def analyze(
     patches: List[Patch],
     cfg: AnalysisConfig,
     white_point_xy: Optional[Tuple[float, float]] = None,
+    reference_peak_y: Optional[float] = None,
+    reference_black_y: Optional[float] = None,
 ) -> Summary:
     """Analyze a list of measured patches against calibration targets.
 
@@ -29,6 +31,11 @@ def analyze(
             (0.3127, 0.3290). Used for both grayscale target XYZ computation and
             as the LAB reference white, so target and measured values are evaluated
             in the same chromatic context.
+        reference_peak_y: Peak white (nits) measured outside *patches*. It
+            normalises the targets and is not scored. Defaults to the
+            brightest gray in *patches*.
+        reference_black_y: Black floor (nits) measured outside *patches*.
+            Defaults to the near-black patches in *patches*.
     """
     if not patches:
         raise ValueError("No valid patches found in the CSV.")
@@ -71,6 +78,11 @@ def analyze(
     # (the same failure mode issue #637 fixed, inverted).
     confirmed_black_ys = [y for n, y in gray_n_y if n <= 0.005]
     confirmed_black_y = min(confirmed_black_ys) if confirmed_black_ys else 0.0
+
+    if reference_peak_y is not None:
+        measured_peak_y = reference_peak_y
+    if reference_black_y is not None:
+        measured_black_y = confirmed_black_y = reference_black_y
 
     # Define a safe default for peak luminance to prevent None values
     peak_fallback = 100.0 if cfg.mode.lower() == 'sdr' else 1000.0
