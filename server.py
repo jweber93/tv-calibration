@@ -2014,13 +2014,20 @@ _HISTORY_COMPUTED_METRIC_KEYS = {
 }
 
 
-def _compute_metrics_from_session(session_id: str) -> Dict[str, Optional[float]]:
+def _compute_metrics_from_session(
+    session_id: str, mode: Optional[str] = None
+) -> Dict[str, Optional[float]]:
     """Load a session and compute metrics from its report payload.
 
     Returns None values if the session cannot be loaded or has no target.
+    When *mode* is given and differs from the loaded session's mode, returns
+    {} — the session file now holds a different picture mode (a mode switch
+    clears the readings), and its metrics must not backfill this entry.
     """
     try:
         session = _load_session_by_id(session_id)
+        if mode and session.get("mode") and session["mode"] != mode:
+            return {}
         report = _report_payload(session)
         return {
             "post_grayscale_avg_de": (report.get("post_cal") or {}).get("avg_de"),
@@ -2072,7 +2079,7 @@ def _history_entry_metrics(
         if not session_id:
             return metrics
 
-        computed = _compute_metrics_from_session(session_id)
+        computed = _compute_metrics_from_session(session_id, mode=entry.get("mode"))
         newly_filled: Dict[str, Optional[float]] = {}
         for key, value in computed.items():
             if metrics.get(key) is None and value is not None:
@@ -2090,7 +2097,9 @@ def _history_entry_metrics(
                 if is_baseline:
                     _update_baseline(tv_key, newly_filled)
                 else:
-                    _update_history_entry(tv_key, session_id, newly_filled)
+                    _update_history_entry(
+                        tv_key, session_id, newly_filled, mode=entry.get("mode")
+                    )
             except Exception:
                 logger.warning(
                     "Failed to write-back metrics for session %s", session_id, exc_info=True
