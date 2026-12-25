@@ -9,7 +9,12 @@
 #   docker compose up -d
 #   # ZRO on Windows maps //<host-ip>/zro-drops to the watch folder
 #   # App UI: http://localhost:8000
-#   # LiteLLM endpoint for app config: http://localhost:4000
+#   # LiteLLM endpoint for app config: http://litellm:4000 (the backend makes
+#   # the calls, so use the compose service name, not localhost)
+#
+# The AI assistant is optional. To use it, set both of these before `up`:
+#   OPENROUTER_API_KEY   your OpenRouter key
+#   LITELLM_MASTER_KEY   a strong random key; enter it as the app's API key
 #
 # Split-host (spectrometer + Dogegen on a separate Windows PC instead of
 # this Docker host): set ZRO_BRIDGE_URL / DOGEGEN_AGENT_URL below to that
@@ -36,11 +41,10 @@ services:
       - DOGEGEN_PATH=
       - DOGEGEN_AGENT_URL=
       - PYTHONUNBUFFERED=1
-    depends_on:
-      litellm:
-        condition: service_healthy
+    # No depends_on for litellm: the LLM is optional and must not block the app.
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8000/api/profiles"]
+      # The slim base image has no curl; urlopen raises (exit 1) on HTTP errors.
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/profiles', timeout=4)"]
       interval: 15s
       timeout: 5s
       retries: 3
@@ -48,21 +52,26 @@ services:
     restart: unless-stopped
 
   litellm:
-    image: ghcr.io/anthropic/litellm:latest
+    image: ghcr.io/berriai/litellm:v1.115.0
     ports:
-      - "4000:4000"
+      # Loopback only: the app reaches the proxy over the compose network.
+      - "127.0.0.1:4000:4000"
     volumes:
       - ./litellm_config.yaml:/app/litellm_config.yaml:ro
     environment:
       - OPENROUTER_API_KEY=${OPENROUTER_API_KEY:-}
       - LITELLM_MASTER_KEY=${LITELLM_MASTER_KEY:-}
+      # LiteLLM exits at startup if the master key is empty. This lets it start
+      # without one; it then answers 401 to every LLM call until a key is set.
+      - LITELLM_DANGEROUSLY_PERMIT_WEAK_OR_UNSET_MASTER_KEY=true
     command: ["--config", "/app/litellm_config.yaml", "--port", "4000"]
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:4000/living"]
+      # This image has no curl or wget either.
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:4000/health/liveliness', timeout=4)"]
       interval: 15s
       timeout: 5s
       retries: 3
-      start_period: 30s
+      start_period: 60s
     restart: unless-stopped
 
   samba:

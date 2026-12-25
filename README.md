@@ -210,8 +210,9 @@ ghcr.io/jweber93/tv-calibration:v1.2.3   # tagged releases
 git clone https://github.com/jweber93/tv-calibration.git
 cd tv-calibration
 
-# Optional: supply your OpenRouter key to enable cloud LLM routing
+# Optional: supply both keys to enable cloud LLM routing
 export OPENROUTER_API_KEY=sk-or-...
+export LITELLM_MASTER_KEY="sk-$(openssl rand -hex 32)"
 
 docker compose up -d
 ```
@@ -223,7 +224,7 @@ Open **[http://localhost:8000](http://localhost:8000)** in your browser.
 | Service | Port(s) | Description |
 |---|---|---|
 | `calcore-server` | 8000 | FastAPI backend + web UI |
-| `litellm` | 4000 | LiteLLM routing proxy (AI assistant) |
+| `litellm` | 4000 (host loopback only) | LiteLLM routing proxy (AI assistant, optional; the app starts without it) |
 | `samba` | 139, 445 | Network share exposing the ZRO drop folder to Windows |
 
 **Persistent volumes:**
@@ -239,14 +240,16 @@ Map a network drive to `\\<host-ip>\zro-drops` (user: `zro`, password: `zro`). I
 
 **AI assistant:**
 
-If you have an OpenRouter API key, set it before running `docker compose up`:
+If you have an OpenRouter API key, set it and a LiteLLM master key before running `docker compose up`:
 
 ```bash
 export OPENROUTER_API_KEY=sk-or-...
+export LITELLM_MASTER_KEY="sk-$(openssl rand -hex 32)"
+echo "$LITELLM_MASTER_KEY"   # enter this as the API key in the app
 docker compose up -d
 ```
 
-Then in the AI Assistant section on the Prepare page, set the endpoint to `http://localhost:4000` and model to `tvcal-analyst`. The LiteLLM proxy routes to Claude Sonnet via OpenRouter and falls back to a local Ollama instance if the cloud is unavailable.
+Then in the AI Assistant section on the Prepare page, set the endpoint to `http://litellm:4000`, the model to `tvcal-analyst`, and the API key to your `LITELLM_MASTER_KEY`. Use the service name rather than `localhost`: the backend container makes the calls. Without a master key the proxy still starts, but answers 401 to every LLM call. The LiteLLM proxy routes to Claude Sonnet via OpenRouter and falls back to a local Ollama instance if the cloud is unavailable.
 
 ### Standalone container (no LiteLLM or Samba)
 
@@ -283,6 +286,7 @@ AI features require a separately-reachable LLM endpoint; set `LITELLM_ENDPOINT` 
 | `DOGEGEN_PATH` | *(empty)* | Path to the Dogegen executable, for same-host setups only (see below) |
 | `DOGEGEN_AGENT_URL` | *(empty)* | URL of a [Dogegen Companion Agent](tools/dogegen-agent/README.md) for split-host setups (see below) |
 | `OPENROUTER_API_KEY` | *(empty)* | OpenRouter API key (read by the LiteLLM service) |
+| `LITELLM_MASTER_KEY` | *(empty)* | Key clients must send to the LiteLLM service; required for LLM calls |
 | `TZ` | `UTC` | Timezone for the Samba sidecar |
 
 ### Dogegen: same-host vs. split-host
@@ -382,7 +386,7 @@ The spectrometer follows the same shape: rather than passing a USB meter through
 
 **AI assistant on Unraid:**
 
-Run the LiteLLM proxy as a separate Unraid container (`ghcr.io/anthropic/litellm:latest`) with the `litellm_config.yaml` from the repo mounted at `/app/litellm_config.yaml`. Set the `LITELLM_ENDPOINT` variable in the tv-calibration container to `http://<UNRAID_IP>:4000`.
+Run the LiteLLM proxy as a separate Unraid container (`ghcr.io/berriai/litellm:v1.115.0`) with the `litellm_config.yaml` from the repo mounted at `/app/litellm_config.yaml`, the arguments `--config /app/litellm_config.yaml --port 4000`, and `LITELLM_MASTER_KEY` set to a strong random key (LiteLLM will not start with an empty one). Set the `LITELLM_ENDPOINT` variable in the tv-calibration container to `http://<UNRAID_IP>:4000`.
 
 ---
 

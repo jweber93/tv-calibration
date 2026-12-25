@@ -53,8 +53,7 @@ router_settings:
 
   # Route to local model if cloud provider fails
   fallbacks:
-    - model_name: tvcal-analyst
-      fallbacks: ["tvcal-analyst-local"]
+    - tvcal-analyst: ["tvcal-analyst-local"]
 
 general_settings:
   # Uncomment to require Bearer token authentication on the proxy endpoint.
