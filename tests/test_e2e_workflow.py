@@ -17,8 +17,6 @@ def clean_state(monkeypatch):
     fw.stop_watching()
     monkeypatch.setattr(fw, "DEBOUNCE_SECONDS", 0.05)
     monkeypatch.setattr(fw, "FILE_READ_RETRY_DELAY", 0.01)
-    if hasattr(fw.Observer, "POLL_INTERVAL_SECONDS"):
-        monkeypatch.setattr(fw.Observer, "POLL_INTERVAL_SECONDS", 0.02)
     yield
     fw.stop_watching()
     _sessions.clear()

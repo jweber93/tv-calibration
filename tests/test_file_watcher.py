@@ -70,16 +70,6 @@ def _last_attempt_status() -> Optional[str]:
     return attempt["status"] if attempt else None
 
 
-def _wait_for_first_scan(timeout: float = 5.0):
-    """Wait for the polling observer to complete its first scan."""
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        if fw.get_status()["diagnostics"]["first_scan_done"]:
-            return
-        time.sleep(0.05)
-    pytest.fail(f"First scan did not complete within {timeout} seconds")
-
-
 # ── Shared minimal ZRO CSV fixture ────────────────────────────────────────────
 
 MINIMAL_ZRO_CSV = (
@@ -181,136 +171,6 @@ class TestLifecycle:
         status = fw.get_status()
         assert set(status.keys()) == {"watching", "path", "last_import", "error", "diagnostics"}
 
-    @pytest.mark.skipif(fw._WATCHDOG_AVAILABLE, reason="polling fallback not used when watchdog is installed")
-    def test_polling_observer_records_error_when_directory_disappears(self):
-        observer = fw.Observer()
-        observer.schedule(fw.FileSystemEventHandler(), "/tmp/missing-watch-dir")
-
-        with patch.object(observer._stop_event, "wait", side_effect=[False, True]):
-            with patch("calibrator.file_watcher.os.scandir", side_effect=FileNotFoundError):
-                observer._poll_loop()
-
-        assert "temporarily unavailable" in (fw._watcher_error or "").lower()
-        assert "/tmp/missing-watch-dir" in fw._watcher_error
-
-    @pytest.mark.skipif(fw._WATCHDOG_AVAILABLE, reason="polling fallback not used when watchdog is installed")
-    def test_polling_observer_ignores_preexisting_csvs_on_first_scan(self, tmp_path):
-        """Pre-existing CSVs should not trigger on_created on the first scan."""
-        # Create CSV file BEFORE starting the watcher
-        existing_csv = tmp_path / "existing.csv"
-        existing_csv.write_text(MINIMAL_ZRO_CSV)
-
-        session = _make_session()
-        fw.start_watching(tmp_path, lambda: session, lambda: None)
-
-        # Wait for the watcher to complete its first scan
-        _wait_for_first_scan()
-
-        # The pre-existing CSV should NOT have been imported
-        assert len(session["pre_measurements"]) == 0, (
-            f"Pre-existing CSV should not be auto-imported on watch start, "
-            f"but got {len(session['pre_measurements'])} measurements"
-        )
-        assert fw.get_status()["last_import"] is None, (
-            "No import should have occurred for pre-existing files"
-        )
-
-    @pytest.mark.skipif(fw._WATCHDOG_AVAILABLE, reason="polling fallback not used when watchdog is installed")
-    def test_polling_observer_imports_new_csvs_after_first_scan(self, tmp_path):
-        """New CSVs added after the first scan should be imported."""
-        # Create CSV file BEFORE starting the watcher (should be ignored)
-        existing_csv = tmp_path / "existing.csv"
-        existing_csv.write_text(MINIMAL_ZRO_CSV)
-
-        session = _make_session()
-        fw.start_watching(tmp_path, lambda: session, lambda: None)
-
-        # Wait for the watcher to complete its first scan
-        _wait_for_first_scan()
-
-        # Now create a NEW CSV file
-        new_csv = tmp_path / "new.csv"
-        new_csv.write_text(MINIMAL_ZRO_CSV)
-
-        # Wait for the new CSV to be imported
-        _wait_for_import(session)
-
-        # The new CSV SHOULD have been imported
-        assert len(session["pre_measurements"]) > 0, (
-            "New CSV created after first scan should be imported"
-        )
-        assert fw.get_status()["last_import"] is not None, (
-            "Import should have occurred for new files"
-        )
-
-    @pytest.mark.skipif(fw._WATCHDOG_AVAILABLE, reason="polling fallback not used when watchdog is installed")
-    def test_polling_survives_transient_missing_dir(self):
-        """Watcher survives directory removal, recreation, and resumes importing."""
-        import shutil
-
-        tmp_dir = None
-        try:
-            tmp_dir = pytest.importorskip("tempfile").mkdtemp()
-            session = _make_session()
-            fw.start_watching(tmp_dir, lambda: session, lambda: None)
-            handler = fw._handler
-            assert handler is not None
-
-            # Wait for the watcher's first scan to complete (baseline)
-            time.sleep(0.5)
-
-            # Write a CSV so the watcher picks it up first.
-            csv_file = os.path.join(tmp_dir, "pre.csv")
-            csv_file_content = (
-                "Date and time\t R\t G\t B\t Y\t x\t y\t msec\n"
-                "15/03/2026 10:48:14\t16\t16\t16\t0.31\t0.309\t0.318\t 862ms\n"
-            )
-            with open(csv_file, "w") as f:
-                f.write(csv_file_content)
-
-            # Wait for first import.
-            _wait_for_import(session)
-            assert len(session["pre_measurements"]) > 0, "Initial import should succeed"
-
-            # Remove the directory — this triggers the transient error.
-            shutil.rmtree(tmp_dir)
-
-            # Give the poll loop time to record the error.
-            time.sleep(0.3)
-            assert "temporarily unavailable" in (fw._watcher_error or "").lower()
-
-            # Recreate the directory and drop a new CSV.
-            os.makedirs(tmp_dir)
-            csv_file2 = os.path.join(tmp_dir, "post.csv")
-            csv_file_content2 = (
-                "Date and time\t R\t G\t B\t Y\t x\t y\t msec\n"
-                "15/03/2026 11:00:00\t235\t235\t235\t85.09\t0.307\t0.327\t 363ms\n"
-            )
-            with open(csv_file2, "w") as f:
-                f.write(csv_file_content2)
-
-            # Wait for the watcher to resume and import the new file.  The
-            # pre_grayscale step replaces pre_measurements with the latest ramp
-            # rather than appending, so the list length stays at 1 — the proof
-            # that a second import happened is a second zro_imports entry plus
-            # the new ramp's content replacing the original.
-            _wait_for_import(session, count=2)
-
-            assert len(session["zro_imports"]) >= 2, (
-                "Watcher should resume and import after directory is recreated"
-            )
-            assert any(
-                (m.get("label") if isinstance(m, dict) else getattr(m, "label", ""))
-                == "White (100%)"
-                for m in session["pre_measurements"]
-            ), "Re-import should replace pre_measurements with the new ramp"
-            assert fw._watcher_error is None, (
-                "Error should be cleared once directory reappears"
-            )
-        finally:
-            if tmp_dir and os.path.exists(tmp_dir):
-                shutil.rmtree(tmp_dir)
-
 
 class TestImport:
     def test_new_csv_is_imported(self, tmp_path):
@@ -326,6 +186,19 @@ class TestImport:
 
         assert len(session["pre_measurements"]) > 0, "pre_measurements should be populated"
         assert len(save_calls) >= 1, "session saver should have been called"
+
+    def test_preexisting_csv_is_ignored_and_new_csv_is_imported(self, tmp_path):
+        """Only files written after watching starts are imported (#649)."""
+        (tmp_path / "existing.csv").write_text(MINIMAL_ZRO_CSV)
+        session = _make_session()
+        fw.start_watching(tmp_path, lambda: session, lambda: None)
+
+        (tmp_path / "new.csv").write_text(MINIMAL_ZRO_CSV)
+        _wait_for_import(session)
+
+        assert [entry["filename"] for entry in session["zro_imports"]] == ["new.csv"]
+        assert str(tmp_path / "existing.csv") not in fw._handler._imported
+        assert str(tmp_path / "existing.csv") not in fw._handler._timers
 
     def test_event_queued_after_import(self, tmp_path):
         session = _make_session()
