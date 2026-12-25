@@ -1,0 +1,31 @@
+name: PR template
+
+# Separate from ci.yml so that fixing the PR description re-runs this check
+# alone. Inside ci.yml it only ran on pushes, and re-running the failed job
+# replayed the old description.
+
+on:
+  pull_request:
+    types: [opened, edited, reopened, synchronize]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-template-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  pr-template:
+    name: PR / template compliance
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    # Dependabot writes its own PR descriptions.
+    if: github.event.pull_request.user.login != 'dependabot[bot]'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Verify PR body follows template
+        run: python3 scripts/check_pr_template.py

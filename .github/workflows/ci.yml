@@ -4,7 +4,9 @@ name: CI
 
 on:
   push:
-    branches: [main, "codex/**", "phase-*", "fix/**"]
+    # Topic branches are covered by pull_request; listing them here as well ran
+    # the whole pipeline twice for every push to an open PR.
+    branches: [main]
     tags: ["v*"]
   pull_request:
   workflow_dispatch:
@@ -15,80 +17,18 @@ permissions:
   pull-requests: write
   security-events: write
 
-# Cancel in-flight runs for the same ref when a new push arrives.
+# A new push to a PR cancels its older run. Pushes to main and tags each get
+# their own group, so every merged commit keeps a complete result.
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true
 
 env:
   PYTHON_DEFAULT: "3.12"
   NODE_DEFAULT: "22"
 
-# ── Stage 0: PR Quality ───────────────────────────────────────────────────────
+# PR body checks live in pr-template.yml, which also runs when the body is edited.
 jobs:
-  pr-template:
-    name: PR / template compliance
-    runs-on: ubuntu-latest
-    timeout-minutes: 2
-    if: github.event_name == 'pull_request'
-    steps:
-      - name: Verify PR body follows template
-        run: |
-          python3 - <<'PYEOF'
-          import json, os, sys
-
-          with open(os.environ["GITHUB_EVENT_PATH"]) as f:
-              event = json.load(f)
-
-          body = (event.get("pull_request", {}).get("body") or "").strip()
-
-          if not body:
-              print("::error::PR body is empty — please fill in the pull request template.")
-              sys.exit(1)
-
-          REQUIRED_HEADINGS = [
-              "## 📺 Overview",
-              "### What does this PR do?",
-              "## 🛠️ Technical Context & Implementation",
-              "## 🧪 Testing & Validation",
-              "## 🧼 Checklist",
-          ]
-
-          errors = []
-
-          for heading in REQUIRED_HEADINGS:
-              if heading not in body:
-                  errors.append(f"Missing required section: {heading!r}")
-
-          # At least one type-of-change box must be ticked
-          type_line = next(
-              (l for l in body.splitlines() if "**Type of change:**" in l), None
-          )
-          if type_line is not None and "[x]" not in type_line.lower():
-              errors.append(
-                  "Select at least one type of change — replace [ ] with [x]"
-              )
-
-          # Placeholder text must be replaced
-          if "[e.g., ArgyllCMS wrapper" in body:
-              errors.append("Replace the placeholder in 'Component(s) affected'")
-
-          # The Problem and The Solution must have inline content
-          for field in ("* **The Problem:**", "* **The Solution:**"):
-              idx = body.find(field)
-              if idx != -1:
-                  remainder = body[idx + len(field) :].split("\n")[0].strip()
-                  if not remainder:
-                      errors.append(f"{field} must not be left empty")
-
-          if errors:
-              for e in errors:
-                  print(f"::error::{e}")
-              sys.exit(1)
-
-          print("PR template check passed ✓")
-          PYEOF
-
 # ── Stage 1: Lint ─────────────────────────────────────────────────────────────
   lint-python:
     name: Lint / ruff
@@ -181,16 +121,6 @@ jobs:
     needs: [lint-python]
     steps:
       - uses: actions/checkout@v4
-
-      - name: Install PDF rendering libraries
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            libpango-1.0-0 \
-            libpangocairo-1.0-0 \
-            libgdk-pixbuf-2.0-0 \
-            libcairo2 \
-            fonts-liberation
 
       - uses: ./.github/actions/setup-python-env
         with:
@@ -314,10 +244,9 @@ jobs:
     name: Security / bandit
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    needs: [backend-tests]
+    needs: [lint-python]
     permissions:
       contents: read
-      security-events: write
     steps:
       - uses: actions/checkout@v4
 
@@ -462,23 +391,28 @@ jobs:
   merge-gate:
     name: All checks passed
     needs:
-      - pr-template
       - lint-python
       - lint-shell
       - backend-tests
       - golden-regression
+      - report-layout-regression
       - frontend-checks
       - playwright-e2e
       - security-bandit
       - secret-scan
       - docker-build
     runs-on: ubuntu-latest
+    timeout-minutes: 2
     if: always()
     steps:
+      # Anything but "success" fails the gate, including "skipped": none of
+      # these jobs is conditional, so a skip means an upstream job broke.
       - name: Check all required jobs passed
+        env:
+          NEEDS: ${{ toJSON(needs) }}
         run: |
-          if [[ "${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}" == "true" ]]; then
-            echo "One or more required jobs failed or were cancelled"
+          jq -r 'to_entries[] | "\(.value.result)\t\(.key)"' <<< "$NEEDS"
+          if ! jq -e 'all(.[]; .result == "success")' <<< "$NEEDS" > /dev/null; then
+            echo "::error::One or more required jobs did not succeed"
             exit 1
           fi
-          echo "All checks passed."
