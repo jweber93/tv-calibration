@@ -25,7 +25,7 @@ import threading
 from contextlib import asynccontextmanager, suppress as context_suppress
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Literal, Optional, Tuple, Union
+from typing import Any, Callable, Dict, Iterable, List, Literal, Optional, Tuple, Union
 from urllib.parse import urlparse
 
 import anyio
@@ -114,7 +114,7 @@ from calibrator.autocal_apply import (
     MeasurementSource,
     ManualApplyTarget,
 )
-from calibrator.autocal_loop import AutocalLoop
+from calibrator.autocal_loop import AutocalLoop, CONTROL_CANONICAL_NAME, admit_cms_controls
 
 logger = logging.getLogger(__name__)
 
@@ -3115,6 +3115,227 @@ def _autocal_get_confirm_event(sid: str) -> threading.Event:
         return ev
 
 
+_ADB_CMS_KEY_BY_CANONICAL: Dict[str, str] = {
+    "Hue": "hue",
+    "Saturation": "sat",
+    "Brightness": "bri",
+}
+
+_CMS_CONTROL_ALIASES: Dict[str, Tuple[str, ...]] = {
+    "Hue": ("hue",),
+    "Saturation": ("saturation", "sat"),
+    "Brightness": ("brightness", "luminance", "bri", "lum"),
+}
+
+
+def _is_cms_int(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _seed_cms_values_from_adb(
+    colours: List[str],
+    controls: List[str],
+    device: Optional[str],
+    config: ControllerConfig,
+) -> Tuple[Optional[Dict[str, Dict[str, int]]], Optional[str]]:
+    """Read live CMS slider values from ADB and map hue/sat/bri to loop controls (#697)."""
+    try:
+        res = _adb.get_all_cms_values(device=device)
+    except Exception as exc:
+        return None, str(exc) or exc.__class__.__name__
+
+    if not isinstance(res, dict) or not res.get("ok"):
+        reason = (
+            (res.get("stderr") or res.get("stdout") or "read-back failed").strip()
+            if isinstance(res, dict)
+            else "invalid ADB response"
+        )
+        return None, reason or "read-back failed"
+
+    raw_values = res.get("values")
+    if not isinstance(raw_values, dict):
+        return None, "ADB response missing values"
+
+    seeded: Dict[str, Dict[str, int]] = {}
+    for colour in colours:
+        raw_colour = raw_values.get(colour)
+        if not isinstance(raw_colour, dict):
+            return None, f"missing ADB CMS values for {colour}"
+        colour_map: Dict[str, int] = {}
+        for control in controls:
+            canonical = CONTROL_CANONICAL_NAME.get(control, control)
+            adb_key = _ADB_CMS_KEY_BY_CANONICAL.get(canonical)
+            val = raw_colour.get(adb_key) if adb_key else None
+            if not _is_cms_int(val) or not (config.control_min <= val <= config.control_max):
+                return None, f"missing or invalid ADB CMS value for {colour} {control}"
+            colour_map[control] = val
+        seeded[colour] = colour_map
+    return seeded, None
+
+
+def _seed_cms_values_from_session(
+    session: Dict[str, Any],
+    colours: List[str],
+    controls: List[str],
+    config: ControllerConfig,
+) -> Tuple[Dict[str, Dict[str, int]], List[Tuple[str, str]]]:
+    """Seed manual-mode CMS values from session tv_settings.cms_sliders (#697).
+
+    Returns ``(initial_values, assumed_zero)`` where ``assumed_zero`` lists each
+    ``(colour, canonical_control)`` pair that had no stored integer value and
+    therefore defaulted to 0 so manual instructions stay relative and state the
+    reset assumption explicitly. Raises HTTP 400 if any saved integer value is
+    outside ``[config.control_min, config.control_max]``.
+    """
+    tv_settings = session.get("tv_settings")
+    raw_sliders = tv_settings.get("cms_sliders") if isinstance(tv_settings, dict) else None
+    if not isinstance(raw_sliders, dict):
+        raw_sliders = {}
+    lower_sliders = {k.lower(): v for k, v in raw_sliders.items() if isinstance(k, str)}
+
+    seeded: Dict[str, Dict[str, int]] = {}
+    assumed_zero: List[Tuple[str, str]] = []
+    for colour in colours:
+        colour_entry = raw_sliders.get(colour)
+        if colour_entry is None:
+            colour_entry = lower_sliders.get(colour.lower())
+        lower_entry = (
+            {k.lower(): v for k, v in colour_entry.items() if isinstance(k, str)}
+            if isinstance(colour_entry, dict)
+            else {}
+        )
+        colour_map: Dict[str, int] = {}
+        for control in controls:
+            canonical = CONTROL_CANONICAL_NAME.get(control, control)
+            aliases = (control.lower(),) + _CMS_CONTROL_ALIASES.get(canonical, ())
+            found: Optional[int] = None
+            for key in aliases:
+                candidate = lower_entry.get(key)
+                if _is_cms_int(candidate):
+                    found = candidate
+                    break
+            if found is None:
+                for key in aliases:
+                    candidate = lower_sliders.get(f"{colour.lower()}_{key}")
+                    if _is_cms_int(candidate):
+                        found = candidate
+                        break
+            if found is not None:
+                if not (config.control_min <= found <= config.control_max):
+                    raise HTTPException(
+                        400,
+                        f"Saved CMS value for {colour} {control} ({found}) is outside "
+                        f"supported range [{config.control_min}, {config.control_max}].",
+                    )
+                colour_map[control] = found
+            else:
+                colour_map[control] = 0
+                assumed_zero.append((colour, canonical))
+        seeded[colour] = colour_map
+    return seeded, assumed_zero
+
+
+def _cms_control_aliases(control: str) -> set[str]:
+    canonical = CONTROL_CANONICAL_NAME.get(control, control)
+    return {control.lower(), *_CMS_CONTROL_ALIASES.get(canonical, ())}
+
+
+def _strip_cms_slider_control(
+    cms_sliders: Dict[str, Any], colour: str, control: str
+) -> bool:
+    """Remove all nested and flat alias entries for (colour, control) from cms_sliders."""
+    changed = False
+    aliases = _cms_control_aliases(control)
+    colour_lower = colour.lower()
+    flat_targets = {f"{colour_lower}_{alias}" for alias in aliases}
+
+    for key in list(cms_sliders.keys()):
+        if not isinstance(key, str):
+            continue
+        key_lower = key.lower()
+        if key_lower in flat_targets:
+            del cms_sliders[key]
+            changed = True
+        elif key_lower == colour_lower and isinstance(cms_sliders[key], dict):
+            nested = cms_sliders[key]
+            for ctrl_key in list(nested.keys()):
+                if isinstance(ctrl_key, str) and ctrl_key.lower() in aliases:
+                    del nested[ctrl_key]
+                    changed = True
+            if not nested:
+                del cms_sliders[key]
+    return changed
+
+
+def _update_session_cms_sliders(
+    sid: str,
+    *,
+    confirmed: Optional[Dict[Tuple[str, str], int]] = None,
+    unknown: Iterable[Tuple[str, str]] = (),
+) -> None:
+    """Persist user-confirmed manual CMS values and clear unconfirmed ones (#697)."""
+    confirmed = confirmed or {}
+    unknown_list = list(unknown)
+    if not confirmed and not unknown_list:
+        return
+
+    with store._lock:
+        session = store.sessions.get(sid)
+        if session is None:
+            return
+        tv_settings = session.get("tv_settings")
+        if not isinstance(tv_settings, dict):
+            if not confirmed:
+                return
+            tv_settings = {}
+            session["tv_settings"] = tv_settings
+        cms_sliders = tv_settings.get("cms_sliders")
+        if not isinstance(cms_sliders, dict):
+            if not confirmed:
+                return
+            cms_sliders = {}
+            tv_settings["cms_sliders"] = cms_sliders
+
+        changed = False
+        for (colour, control), value in confirmed.items():
+            existing_colour_keys = [
+                k
+                for k, v in cms_sliders.items()
+                if isinstance(k, str) and k.lower() == colour.lower() and isinstance(v, dict)
+            ]
+            if colour in existing_colour_keys:
+                target_colour_key = colour
+            elif existing_colour_keys:
+                target_colour_key = existing_colour_keys[0]
+            else:
+                target_colour_key = colour
+
+            _strip_cms_slider_control(cms_sliders, colour, control)
+            colour_dict = cms_sliders.get(target_colour_key)
+            if not isinstance(colour_dict, dict):
+                colour_dict = {}
+                cms_sliders[target_colour_key] = colour_dict
+            colour_dict[control] = value
+            changed = True
+
+        for colour, control in unknown_list:
+            if _strip_cms_slider_control(cms_sliders, colour, control):
+                changed = True
+
+        if changed:
+            _save_session(sid)
+
+
+def _is_assumed_zero_control(
+    apply_target: ApplyTarget, colour: str, canonical_control: str
+) -> bool:
+    """Return True when apply_target treats (colour, canonical_control) as assumed-zero."""
+    target = apply_target.fallback if isinstance(apply_target, FallbackApplyTarget) else apply_target
+    return isinstance(target, ManualApplyTarget) and target.is_assumed_zero(
+        colour, canonical_control
+    )
+
+
 def _run_autocal_background(
     sid: str,
     starting: StartingAutocalLoop,
@@ -3131,23 +3352,56 @@ def _run_autocal_background(
     if starting.cancelled:
         loop.cancel()
 
-    def on_iteration(event: Any) -> None:
-        _autocal_broadcast(sid, {"event": "autocal_iteration", "data": _iteration_event_to_dict(event)})
-
-    def on_waiting(colour: str, iteration: int) -> None:
-        _autocal_broadcast(sid, {"event": "autocal_waiting", "data": {"colour": colour, "iteration": iteration}})
+    is_manual = isinstance(loop.apply_target, ManualApplyTarget)
+    # Pending actionable user-confirmable instructions (manual mode or
+    # ADB-to-manual fallback) in the current iteration: maps
+    # (colour, profile_control) -> new_value when the starting value was known.
+    # Controls are marked unknown in the session as soon as the instruction is
+    # emitted, and written back only on confirm (#697).
+    pending_manual: Dict[Tuple[str, str], int] = {}
 
     confirm_event = _autocal_get_confirm_event(sid)
     confirm_event.clear()
 
+    def on_iteration(event: Any) -> None:
+        if event.apply_result.ok:
+            if event.apply_result.requires_user_action:
+                # Mark unknown before broadcasting so a crash, restart, or stop
+                # during the pause cannot reuse the old saved value (#697).
+                _update_session_cms_sliders(sid, unknown=[(event.colour, event.control)])
+                if not _is_assumed_zero_control(
+                    loop.apply_target, event.colour, event.correction.control
+                ):
+                    pending_manual[(event.colour, event.control)] = event.correction.new_value
+            elif not is_manual:
+                # ADB auto-apply succeeded and passed read-back verification (or
+                # confirmed no change needed against live TV read-back): persist
+                # the live value immediately (#697).
+                _update_session_cms_sliders(
+                    sid, confirmed={(event.colour, event.control): event.correction.new_value}
+                )
+        _autocal_broadcast(sid, {"event": "autocal_iteration", "data": _iteration_event_to_dict(event)})
+
+    def on_waiting(colour: str, iteration: int) -> None:
+        # Clear any early /autocal/confirm that arrived before this pause so it
+        # cannot auto-advance and save an unapplied value (#697).
+        confirm_event.clear()
+        _autocal_broadcast(sid, {"event": "autocal_waiting", "data": {"colour": colour, "iteration": iteration}})
+
     def confirm_step() -> bool:
         # Poll rather than wait indefinitely so a stop request (which only
         # sets loop.cancel(), not this event) is noticed within ~1s.
+        confirmed = False
         while not loop.cancelled:
             if confirm_event.wait(timeout=1.0):
                 confirm_event.clear()
-                return True
-        return False
+                confirmed = True
+                break
+        if pending_manual:
+            if confirmed:
+                _update_session_cms_sliders(sid, confirmed=dict(pending_manual))
+            pending_manual.clear()
+        return confirmed
 
     loop.on_iteration = on_iteration
     loop.on_waiting = on_waiting
@@ -3285,14 +3539,41 @@ def autocal_run(sid: str, req: AutocalRunReq):
         if not (0.05 <= bridge_poll_interval <= 5.0):
             raise HTTPException(400, "bridge_poll_interval must be between 0.05 and 5 seconds.")
 
-        apply_target: ApplyTarget = (
-            ManualApplyTarget()
-            if apply_mode == "manual"
-            # ADB auto-apply falls back to a manual instruction (and the loop
-            # pauses for user confirmation) on any ADB failure — roadmap Item 1f.
-            else FallbackApplyTarget(AdbApplyTarget(device=req.device), ManualApplyTarget())
-        )
         config = ControllerConfig(damping=damping)
+        admitted_controls = admit_cms_controls(list(tv.CMS_CONTROLS), config)
+
+        adb_fallback_reason: Optional[str] = None
+        if apply_mode == "adb":
+            seeded_adb, adb_err = _seed_cms_values_from_adb(
+                colours, admitted_controls, req.device, config
+            )
+            if seeded_adb is not None:
+                initial_values = seeded_adb
+                # ADB auto-apply falls back to a manual instruction (and the loop
+                # pauses for user confirmation) on any ADB failure — roadmap Item 1f.
+                apply_target: ApplyTarget = FallbackApplyTarget(
+                    AdbApplyTarget(device=req.device), ManualApplyTarget()
+                )
+            else:
+                logger.warning(
+                    "Autocal ADB CMS read-back failed for session %s (%s); falling back to manual",
+                    sid,
+                    adb_err,
+                )
+                apply_mode = "manual"
+                adb_fallback_reason = (
+                    f"ADB CMS read-back failed ({adb_err}); falling back to manual"
+                )
+
+        if apply_mode == "manual":
+            initial_values, assumed_zero = _seed_cms_values_from_session(
+                session, colours, admitted_controls, config
+            )
+            apply_target = ManualApplyTarget(
+                assumed_zero=assumed_zero,
+                fallback_notice=adb_fallback_reason,
+            )
+
         measurement_source = _SessionCmsMeasurementSource(
             sid, timeout=bridge_timeout, poll_interval=bridge_poll_interval
         )
@@ -3306,6 +3587,7 @@ def autocal_run(sid: str, req: AutocalRunReq):
             config=config,
             max_iterations=max_iterations,
             skip_stalled_controls=skip_stalled_controls,
+            initial_values=initial_values,
         )
 
         # Keep the StartingAutocalLoop placeholder in the dict until the
@@ -3334,7 +3616,7 @@ def autocal_run(sid: str, req: AutocalRunReq):
         )
         t.start()
         thread_started = True
-        return {
+        response: Dict[str, Any] = {
             "status": "running",
             "colours": colours,
             "apply_mode": apply_mode,
@@ -3344,6 +3626,9 @@ def autocal_run(sid: str, req: AutocalRunReq):
             "bridge_timeout": bridge_timeout,
             "bridge_poll_interval": bridge_poll_interval,
         }
+        if adb_fallback_reason is not None:
+            response["fallback_reason"] = adb_fallback_reason
+        return response
     finally:
         # If we raised before the worker thread started (validation or
         # construction failure), release the reserved placeholder so the

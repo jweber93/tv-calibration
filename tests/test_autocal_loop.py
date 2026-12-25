@@ -290,3 +290,61 @@ class TestLuminanceControlAlias:
                 canonical = CONTROL_CANONICAL_NAME.get(control, control)
                 assert canonical in DEFAULT_CONFIG.error_per_step, (tv_key, control)
                 assert canonical in DEFAULT_CONFIG.deadband, (tv_key, control)
+
+
+class TestInitialValuesContract:
+    """Issue #697: AutocalLoop must never silently assume 0 when initial values are missing."""
+
+    def test_run_raises_when_initial_values_omitted(self):
+        import pytest
+
+        state = {"Red": dict.fromkeys(CMS_CONTROLS, 0)}
+        true_optimal = {"Red": {"Hue": 0, "Saturation": -3, "Brightness": 0}}
+        source = SyntheticCmsSource(state, true_optimal)
+        loop = AutocalLoop(source, RecordingApplyTarget(), TARGET, CMS_CONTROLS, max_iterations=4)
+
+        with pytest.raises(ValueError, match="initial_values"):
+            loop.run(["Red"], _patch_for_colour)
+
+    def test_run_raises_when_control_missing_from_initial_values(self):
+        import pytest
+
+        state = {"Red": {"Saturation": -4}}
+        true_optimal = {"Red": {"Hue": 0, "Saturation": -6, "Brightness": 0}}
+        source = SyntheticCmsSource(state, true_optimal)
+        loop = AutocalLoop(source, RecordingApplyTarget(), TARGET, CMS_CONTROLS, max_iterations=4)
+
+        with pytest.raises(ValueError, match="Red"):
+            loop.run(["Red"], _patch_for_colour, initial_values=state)
+
+    def test_init_initial_values_seeds_run_without_mutating_seed(self):
+        seed = {"Red": {"Hue": 0, "Saturation": -4, "Brightness": 0}}
+        # Synthetic source starts at the same -4 saturation, far enough from
+        # optimum (-10) to exceed the CMS ΔE gate and trigger a correction step.
+        tv_state = {"Red": {"Hue": 0, "Saturation": -4, "Brightness": 0}}
+        true_optimal = {"Red": {"Hue": 0, "Saturation": -10, "Brightness": 0}}
+        source = SyntheticCmsSource(tv_state, true_optimal)
+        apply_target = RecordingApplyTarget()
+        loop = AutocalLoop(
+            source, apply_target, TARGET, CMS_CONTROLS, max_iterations=1, initial_values=seed
+        )
+
+        result = loop.run(["Red"], _patch_for_colour)
+        sat_event = next(e for e in result.colours["Red"].history if e.control == "Saturation")
+        assert sat_event.correction.step < 0
+        assert sat_event.correction.new_value == -4 + sat_event.correction.step
+        # Seed dict stored on loop is preserved across runs.
+        assert seed["Red"]["Saturation"] == -4
+
+    def test_run_rejects_out_of_range_initial_values(self):
+        import pytest
+
+        true_optimal = {"Red": {"Hue": 0, "Saturation": -6, "Brightness": 0}}
+        for bad_val in (-15, 20):
+            state = {"Red": {"Hue": 0, "Saturation": bad_val, "Brightness": 0}}
+            source = SyntheticCmsSource(state, true_optimal)
+            loop = AutocalLoop(
+                source, RecordingApplyTarget(), TARGET, CMS_CONTROLS, max_iterations=2
+            )
+            with pytest.raises(ValueError, match="range"):
+                loop.run(["Red"], _patch_for_colour, initial_values=state)

@@ -144,6 +144,11 @@ def compute_correction(
     history = list(history or [])
     if control not in config.error_per_step or control not in config.deadband:
         raise ValueError(f"No gain/deadband configured for control {control!r}")
+    if not (config.control_min <= current_value <= config.control_max):
+        raise ValueError(
+            f"current_value {current_value} for {control!r} is outside "
+            f"control range [{config.control_min}, {config.control_max}]"
+        )
 
     assumed_gain = config.error_per_step[control]
     deadband = config.deadband[control]
