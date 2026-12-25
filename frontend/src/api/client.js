@@ -20,7 +20,7 @@ async function request(method, path, body, timeout = DEFAULT_TIMEOUT_MS) {
   } catch (err) {
     clearTimeout(timeoutId);
     if (err.name === 'AbortError') {
-      throw new Error(`Request timed out after ${timeout}ms`);
+      throw new Error(`Request timed out after ${timeout}ms`, { cause: err });
     }
     throw err;
   }
@@ -41,7 +41,7 @@ async function upload(path, formData, timeout = DEFAULT_TIMEOUT_MS) {
   } catch (err) {
     clearTimeout(timeoutId);
     if (err.name === 'AbortError') {
-      throw new Error(`Upload timed out after ${timeout}ms`);
+      throw new Error(`Upload timed out after ${timeout}ms`, { cause: err });
     }
     throw err;
   }
