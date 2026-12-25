@@ -41,6 +41,8 @@ export function useSession() {
   const [llmInsight, setLlmInsight] = useState(null);   // { text, phase, timestamp }
   const [llmStreaming, setLlmStreaming] = useState(false);
   const [llmError, setLlmError] = useState(null);
+  const [sessionStreamDown, setSessionStreamDown] = useState(false);
+  const [llmStreamDown, setLlmStreamDown] = useState(false);
 
   const sseRef = useRef(null);
   const sseRetryRef = useRef(null);
@@ -52,9 +54,11 @@ export function useSession() {
 
   function stopLlmSSE() {
     clearTimeout(llmEsRetryRef.current);
+    llmEsRetryRef.current = null;
     llmEsGenRef.current++;  // Invalidate any pending reconnects from old session
     llmEsRef.current?.close();
     llmEsRef.current = null;
+    setLlmStreamDown(false);
   }
 
   function startLlmSSE(sid) {
@@ -66,6 +70,12 @@ export function useSession() {
     function connect() {
       console.log('[LLM] connecting to stream', sid);
       const es = new EventSource(`/api/session/${sid}/llm/stream`);
+      es.onopen = () => {
+        if (llmEsGenRef.current !== generation) return;
+        retryCount = 0;
+        retryDelay = LLM_SSE_RETRY_DELAY_MS;
+        setLlmStreamDown(false);
+      };
       es.addEventListener('llm_start', e => {
         try {
           const data = JSON.parse(e.data);
@@ -114,7 +124,7 @@ export function useSession() {
         retryCount++;
         if (retryCount >= LLM_SSE_MAX_RETRIES) {
           console.error('[LLM] max retries reached, giving up');
-          setLlmError('LLM stream disconnected — reload to reconnect');
+          setLlmStreamDown(true);
           return;
         }
         console.warn('[LLM] SSE connection error — retrying in', retryDelay, 'ms', err);
@@ -129,17 +139,30 @@ export function useSession() {
     connect();
   }
 
-  function startSSE(sid) {
+  function stopSSE() {
     clearTimeout(sseRetryRef.current);
+    sseRetryRef.current = null;
+    sseGenRef.current++;  // Invalidate any pending reconnects from old session
     sseRef.current?.close();
-    // Increment generation so any onerror from the just-closed EventSource doesn't reconnect
-    const generation = ++sseGenRef.current;
+    sseRef.current = null;
+    setSessionStreamDown(false);
+  }
+
+  function startSSE(sid) {
+    stopSSE();
+    const generation = sseGenRef.current;
 
     let retryDelay = SSE_RETRY_DELAY_MS;
     let retryCount = 0;
 
     function connect() {
       const es = new EventSource(`/events/${sid}`);
+      es.onopen = () => {
+        if (sseGenRef.current !== generation) return;
+        retryCount = 0;
+        retryDelay = SSE_RETRY_DELAY_MS;
+        setSessionStreamDown(false);
+      };
       es.addEventListener('session', e => {
         try { setSession(JSON.parse(e.data)); } catch { /* malformed SSE payload */ }
       });
@@ -153,6 +176,7 @@ export function useSession() {
         retryCount++;
         if (retryCount >= SSE_MAX_RETRIES) {
           console.error('[SSE] max retries reached, giving up');
+          setSessionStreamDown(true);
           return;
         }
         sseRetryRef.current = setTimeout(() => {
@@ -182,8 +206,7 @@ export function useSession() {
       .finally(() => setLoading(false));
 
     return () => {
-      clearTimeout(sseRetryRef.current);
-      sseRef.current?.close();
+      stopSSE();
       clearInterval(watchPollRef.current);
       stopLlmSSE();
     };
@@ -250,11 +273,28 @@ export function useSession() {
     try { setSession(await api.getSession()); } catch { /* reload failure is non-fatal */ }
   }, []);
 
+  function reconnectSSE() {
+    if (session?.id) startSSE(session.id);
+  }
+
+  function reconnectLlmSSE() {
+    const llmCfg = session?.llm_config || {};
+    if (session?.id && llmCfg.endpoint && llmCfg.model) {
+      startLlmSSE(session.id);
+    }
+  }
+
   async function deleteSession() {
     if (!session?.id) return;
     stopLlmSSE();
-    await api.deleteSession(session.id);
-    sseRef.current?.close();
+    stopSSE();
+    try {
+      await api.deleteSession(session.id);
+    } catch (err) {
+      reconnectSSE();
+      reconnectLlmSSE();
+      throw err;
+    }
     setSession(null);
     setLlmInsight(null);
     setLlmError(null);
@@ -487,6 +527,7 @@ export function useSession() {
     adbDeploy, adbApply, adbReset, adbSetPicture, adbGetPicture, refreshAdbStatus,
     configureLlm, getLlmStatus, saveTvSettings,
     llmInsight, llmStreaming, llmError, dismissLlmInsight,
+    sessionStreamDown, llmStreamDown, reconnectSSE, reconnectLlmSSE,
     getSuggestedPatches, runSuggestedPatches, getPredictedSettings,
     reload,
   };

@@ -13,6 +13,9 @@ vi.mock('../api/client', () => ({
     getBridgeStatus: vi.fn(),
     getAdbStatus: vi.fn(),
     getDogegenStatus: vi.fn(),
+    deleteSession: vi.fn(),
+    createSession: vi.fn(),
+    configureLlm: vi.fn(),
   },
 }));
 
@@ -34,6 +37,8 @@ class MockEventSource {
     // Bypass the JSON.stringify wrapper to dispatch a literal (possibly invalid) payload.
     (this.listeners[type] || []).forEach(cb => cb({ data: raw }));
   }
+  open() { this.onopen?.({}); }
+  fail() { this.onerror?.({}); }
 }
 MockEventSource.instances = [];
 
@@ -195,5 +200,272 @@ describe('useSession bridge URL on load', () => {
     await act(async () => {});
     expect(result.current.bridgeUrl).toBe(url);
     expect(api.saveBridgeUrl).not.toHaveBeenCalled();
+  });
+});
+
+describe('useSession SSE retry reset (#728)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    MockEventSource.instances = [];
+    globalThis.EventSource = MockEventSource;
+    vi.useFakeTimers();
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    api.getSession.mockResolvedValue({
+      id: SID,
+      llm_config: { endpoint: 'http://llm.example:8080/v1', model: 'test-model' },
+    });
+    api.getProfiles.mockResolvedValue([]);
+    api.getPrefs.mockResolvedValue({});
+    api.getWatchStatus.mockResolvedValue({ watching: false });
+    api.getBridgeStatus.mockResolvedValue({});
+    api.getAdbStatus.mockResolvedValue({});
+    api.getDogegenStatus.mockResolvedValue({ running: false });
+    api.deleteSession.mockResolvedValue({});
+    api.createSession.mockResolvedValue({ id: 'new-session-no-llm', llm_config: {} });
+    api.configureLlm.mockResolvedValue({});
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  async function renderSession() {
+    const rendered = renderHook(() => useSession());
+    await act(async () => {});
+    return rendered;
+  }
+
+  function streams(url) {
+    return MockEventSource.instances.filter(es => es.url === url);
+  }
+
+  it.each([['session', `/events/${SID}`], ['LLM', LLM_STREAM_URL]])(
+    '%s stream still reconnects after 12 open-then-drop cycles',
+    async (_label, url) => {
+      const { unmount } = await renderSession();
+      try {
+        expect(streams(url)).toHaveLength(1);
+        for (let i = 0; i < 12; i++) {
+          const es = streams(url).at(-1);
+          act(() => {
+            es.open();
+            es.fail();
+          });
+          await act(async () => { await vi.runOnlyPendingTimersAsync(); });
+        }
+        expect(streams(url)).toHaveLength(13);
+      } finally {
+        unmount();
+      }
+    }
+  );
+
+  it.each([
+    ['session', `/events/${SID}`, 'sessionStreamDown', 'reconnectSSE'],
+    ['LLM', LLM_STREAM_URL, 'llmStreamDown', 'reconnectLlmSSE'],
+  ])(
+    '%s stream gives up after 10 consecutive failures and offers a reconnect action (#728)',
+    async (_label, url, downKey, reconnectKey) => {
+      const { result, unmount } = await renderSession();
+      try {
+        for (let i = 0; i < 10; i++) {
+          const es = streams(url).at(-1);
+          act(() => { es.fail(); });
+          if (i < 9) {
+            await act(async () => { await vi.runOnlyPendingTimersAsync(); });
+          }
+        }
+        expect(streams(url)).toHaveLength(10);
+        expect(result.current[downKey]).toBe(true);
+        act(() => { result.current[reconnectKey](); });
+        await act(async () => {});
+        expect(streams(url)).toHaveLength(11);
+        expect(result.current[downKey]).toBe(false);
+      } finally {
+        unmount();
+      }
+    }
+  );
+
+  async function exhaustRetries(url) {
+    for (let i = 0; i < 10; i++) {
+      const es = streams(url).at(-1);
+      act(() => { es.fail(); });
+      if (i < 9) {
+        await act(async () => { await vi.runOnlyPendingTimersAsync(); });
+      }
+    }
+  }
+
+  it('clears llmStreamDown on deleteSession', async () => {
+    const { result, unmount } = await renderSession();
+    try {
+      await exhaustRetries(LLM_STREAM_URL);
+      expect(result.current.llmStreamDown).toBe(true);
+      await act(async () => { await result.current.deleteSession(); });
+      expect(result.current.llmStreamDown).toBe(false);
+    } finally {
+      unmount();
+    }
+  });
+
+  it('clears llmStreamDown on createSession without LLM config', async () => {
+    const { result, unmount } = await renderSession();
+    try {
+      await exhaustRetries(LLM_STREAM_URL);
+      expect(result.current.llmStreamDown).toBe(true);
+      await act(async () => { await result.current.createSession('u8g', 100); });
+      expect(result.current.llmStreamDown).toBe(false);
+    } finally {
+      unmount();
+    }
+  });
+
+  it('clears llmStreamDown when LLM settings are removed', async () => {
+    const { result, unmount } = await renderSession();
+    try {
+      await exhaustRetries(LLM_STREAM_URL);
+      expect(result.current.llmStreamDown).toBe(true);
+      api.getSession.mockResolvedValueOnce({ id: SID, llm_config: {} });
+      await act(async () => { await result.current.configureLlm({ endpoint: '', model: '' }); });
+      expect(result.current.llmStreamDown).toBe(false);
+    } finally {
+      unmount();
+    }
+  });
+
+  it.each([
+    ['no llm_config', undefined],
+    ['empty llm_config', {}],
+    ['missing model', { endpoint: 'http://llm.example:8080/v1', model: '' }],
+    ['missing endpoint', { endpoint: '', model: 'test-model' }],
+  ])('reconnectLlmSSE does nothing when session has %s', async (_label, llmConfig) => {
+    api.getSession.mockResolvedValue({ id: SID, llm_config: llmConfig });
+    const { result, unmount } = await renderSession();
+    try {
+      expect(streams(LLM_STREAM_URL)).toHaveLength(0);
+      act(() => { result.current.reconnectLlmSSE(); });
+      await act(async () => {});
+      expect(streams(LLM_STREAM_URL)).toHaveLength(0);
+    } finally {
+      unmount();
+    }
+  });
+
+  it('clears sessionStreamDown on deleteSession', async () => {
+    const { result, unmount } = await renderSession();
+    try {
+      await exhaustRetries(`/events/${SID}`);
+      expect(result.current.sessionStreamDown).toBe(true);
+      await act(async () => { await result.current.deleteSession(); });
+      expect(result.current.sessionStreamDown).toBe(false);
+    } finally {
+      unmount();
+    }
+  });
+
+  it('cancels pending session retry timer and invalidates stale onerror on deleteSession', async () => {
+    const sessionUrl = `/events/${SID}`;
+    const { result, unmount } = await renderSession();
+    try {
+      const initialEs = streams(sessionUrl).at(-1);
+      // Fail once to arm the retry timer
+      act(() => { initialEs.fail(); });
+      expect(streams(sessionUrl)).toHaveLength(1);
+
+      // Start Over during the pending retry
+      await act(async () => { await result.current.deleteSession(); });
+
+      // Pending retry timer must not fire
+      await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+      expect(streams(sessionUrl)).toHaveLength(1);
+      expect(result.current.sessionStreamDown).toBe(false);
+
+      // Stale onerror from the old EventSource must be ignored (sseGenRef bumped)
+      act(() => { initialEs.fail(); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+      expect(streams(sessionUrl)).toHaveLength(1);
+      expect(result.current.sessionStreamDown).toBe(false);
+    } finally {
+      unmount();
+    }
+  });
+
+  it('closes and nulls the session EventSource on deleteSession', async () => {
+    const sessionUrl = `/events/${SID}`;
+    const { result, unmount } = await renderSession();
+    const initialEs = streams(sessionUrl).at(-1);
+    expect(initialEs.closeCallCount).toBe(0);
+    await act(async () => { await result.current.deleteSession(); });
+    expect(initialEs.closeCallCount).toBe(1);
+    unmount();
+    expect(initialEs.closeCallCount).toBe(1);
+  });
+
+  it('restarts session and LLM streams and rethrows when deleteSession fails', async () => {
+    const sessionUrl = `/events/${SID}`;
+    const err = new Error('delete failed');
+    api.deleteSession.mockRejectedValueOnce(err);
+    const { result, unmount } = await renderSession();
+    try {
+      expect(streams(sessionUrl)).toHaveLength(1);
+      expect(streams(LLM_STREAM_URL)).toHaveLength(1);
+      const initialSessionEs = streams(sessionUrl).at(-1);
+      const initialLlmEs = streams(LLM_STREAM_URL).at(-1);
+
+      let caught;
+      await act(async () => {
+        try {
+          await result.current.deleteSession();
+        } catch (e) {
+          caught = e;
+        }
+      });
+
+      expect(caught).toBe(err);
+      expect(result.current.session?.id).toBe(SID);
+      expect(initialSessionEs.closeCallCount).toBe(1);
+      expect(initialLlmEs.closeCallCount).toBe(1);
+      expect(streams(sessionUrl)).toHaveLength(2);
+      expect(streams(LLM_STREAM_URL)).toHaveLength(2);
+      expect(streams(sessionUrl).at(-1).closeCallCount).toBe(0);
+      expect(streams(LLM_STREAM_URL).at(-1).closeCallCount).toBe(0);
+    } finally {
+      unmount();
+    }
+  });
+
+  it('restarts only session stream when deleteSession fails without LLM config', async () => {
+    const sessionUrl = `/events/${SID}`;
+    const err = new Error('delete failed');
+    api.getSession.mockResolvedValue({ id: SID, llm_config: {} });
+    api.deleteSession.mockRejectedValueOnce(err);
+    const { result, unmount } = await renderSession();
+    try {
+      expect(streams(sessionUrl)).toHaveLength(1);
+      expect(streams(LLM_STREAM_URL)).toHaveLength(0);
+      const initialSessionEs = streams(sessionUrl).at(-1);
+
+      let caught;
+      await act(async () => {
+        try {
+          await result.current.deleteSession();
+        } catch (e) {
+          caught = e;
+        }
+      });
+
+      expect(caught).toBe(err);
+      expect(result.current.session?.id).toBe(SID);
+      expect(initialSessionEs.closeCallCount).toBe(1);
+      expect(streams(sessionUrl)).toHaveLength(2);
+      expect(streams(LLM_STREAM_URL)).toHaveLength(0);
+      expect(streams(sessionUrl).at(-1).closeCallCount).toBe(0);
+    } finally {
+      unmount();
+    }
   });
 });

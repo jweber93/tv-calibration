@@ -1,4 +1,4 @@
-import { act, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { AutocalCard } from './AutocalCard';
@@ -27,6 +27,8 @@ class MockEventSource {
   emit(type, data) {
     (this.listeners[type] || []).forEach(cb => cb({ data: JSON.stringify(data) }));
   }
+  open() { this.onopen?.({}); }
+  fail() { this.onerror?.({}); }
 }
 MockEventSource.instances = [];
 
@@ -227,5 +229,52 @@ describe('AutocalCard', () => {
     rerender(<AutocalCard sid={sid} colours={['Red']} />);
 
     expect(screen.getByText('Converged')).toBeInTheDocument();
+  });
+
+  it('reconnects after 12 open-then-drop cycles (#728)', async () => {
+    vi.useFakeTimers();
+    try {
+      render(<AutocalCard sid={sid} colours={['Red']} />);
+      await act(async () => {});
+      fireEvent.click(screen.getByText('Start Autocal'));
+      await act(async () => {});
+
+      for (let i = 0; i < 12; i++) {
+        const es = MockEventSource.instances.at(-1);
+        act(() => {
+          es.open();
+          es.fail();
+        });
+        await act(async () => { await vi.runOnlyPendingTimersAsync(); });
+      }
+      expect(MockEventSource.instances).toHaveLength(13);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('gives up after consecutive failures and offers a reconnect action (#728)', async () => {
+    vi.useFakeTimers();
+    try {
+      render(<AutocalCard sid={sid} colours={['Red']} />);
+      await act(async () => {});
+      fireEvent.click(screen.getByText('Start Autocal'));
+      await act(async () => {});
+
+      for (let i = 0; i < 10; i++) {
+        const es = MockEventSource.instances.at(-1);
+        act(() => { es.fail(); });
+        if (i < 9) {
+          await act(async () => { await vi.runOnlyPendingTimersAsync(); });
+        }
+      }
+      expect(MockEventSource.instances).toHaveLength(5);
+      expect(screen.getByText(/disconnected/)).toBeInTheDocument();
+      fireEvent.click(screen.getByText('Reconnect stream'));
+      await act(async () => {});
+      expect(MockEventSource.instances).toHaveLength(6);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

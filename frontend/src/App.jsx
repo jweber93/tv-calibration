@@ -152,6 +152,15 @@ export default function App() {
         </div>
       </header>
 
+      {(sess.sessionStreamDown || sess.llmStreamDown) && (
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '8px 16px', color: 'var(--red)', background: 'var(--red-dim)' }}>
+          {sess.sessionStreamDown && <span>Session updates disconnected.</span>}
+          {sess.llmStreamDown && <span>LLM stream disconnected.</span>}
+          {sess.sessionStreamDown && <button className="btn btn-sm" onClick={sess.reconnectSSE}>Reconnect session</button>}
+          {sess.llmStreamDown && <button className="btn btn-sm" onClick={sess.reconnectLlmSSE}>Reconnect LLM stream</button>}
+        </div>
+      )}
+
       {/* Main content */}
       <AppShell
         session={session}
