@@ -11,6 +11,8 @@ name: Windows Companion Tools Release
 #
 # Triggers:
 #   companion-tools-v* tag → release named after the tag
+#   pull_request            → build and start-up check only, when the tools or
+#                             this workflow change.
 #   workflow_dispatch       → manual build; if a version is given, also
 #                             creates/updates a draft release tagged
 #                             companion-tools-v<version> at the current ref
@@ -20,6 +22,12 @@ name: Windows Companion Tools Release
 on:
   push:
     tags: ["companion-tools-v*"]
+  pull_request:
+    paths:
+      - "tools/dogegen-agent/**"
+      - "tools/zro-bridge/**"
+      - "tools/windows-companion-tools/**"
+      - ".github/workflows/windows-companion-tools-release.yml"
   workflow_dispatch:
     inputs:
       version:
@@ -28,7 +36,11 @@ on:
         type: string
 
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  group: windows-tools-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
 
 jobs:
   build:
@@ -66,6 +78,14 @@ jobs:
             --collect-submodules backends `
             companion.py
 
+      # companion.py imports the agent, the bridge and uvicorn before it parses
+      # arguments, so --help fails if PyInstaller missed one of them.
+      - name: Verify companion.exe starts
+        working-directory: tools/windows-companion-tools
+        run: |
+          .\dist\companion.exe --help
+          if ($LASTEXITCODE -ne 0) { throw "companion.exe exited with $LASTEXITCODE" }
+
       - name: Assemble release bundle
         working-directory: tools/windows-companion-tools
         run: |
@@ -84,12 +104,25 @@ jobs:
           name: windows-companion-tools
           path: tools/windows-companion-tools/windows-companion-tools.zip
 
+  release:
+    name: Create/update draft release
+    needs: [build]
+    if: startsWith(github.ref, 'refs/tags/companion-tools-v') || (github.event_name == 'workflow_dispatch' && inputs.version != '')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    # Only this job can write; the build runs third-party packages.
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-companion-tools
+
       - name: Create/update release
-        if: startsWith(github.ref, 'refs/tags/companion-tools-v') || (github.event_name == 'workflow_dispatch' && inputs.version != '')
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('companion-tools-v{0}', inputs.version) }}
           target_commitish: ${{ github.sha }}
-          files: tools/windows-companion-tools/windows-companion-tools.zip
+          files: windows-companion-tools.zip
           draft: true
           generate_release_notes: true
