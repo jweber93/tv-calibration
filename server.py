@@ -3503,6 +3503,9 @@ async def watch_events():
     )
 
 
+_SESSION_EVENTS_POLL_INTERVAL = 5.0
+
+
 @app.get("/events/{sid}")
 async def session_events(sid: str):
     store.get(sid)
@@ -3513,16 +3516,25 @@ async def session_events(sid: str):
             session = _sessions.get(sid)
             if session:
                 yield f"event: session\ndata: {json.dumps(_session_view(session))}\n\n"
-            yield f"event: watch_status\ndata: {json.dumps(_watch_status_payload())}\n\n"
+            last_watch_status = json.dumps(_watch_status_payload())
+            yield f"event: watch_status\ndata: {last_watch_status}\n\n"
             while True:
                 try:
-                    await asyncio.to_thread(ev_queue.get, timeout=20.0)
+                    await asyncio.to_thread(
+                        ev_queue.get, timeout=_SESSION_EVENTS_POLL_INTERVAL
+                    )
                     session = _sessions.get(sid)
                     if session:
                         yield f"event: session\ndata: {json.dumps(_session_view(session))}\n\n"
-                    yield f"event: watch_status\ndata: {json.dumps(_watch_status_payload())}\n\n"
+                    last_watch_status = json.dumps(_watch_status_payload())
+                    yield f"event: watch_status\ndata: {last_watch_status}\n\n"
                 except queue.Empty:
-                    yield ": keep-alive\n\n"
+                    current_watch_status = json.dumps(_watch_status_payload())
+                    if current_watch_status != last_watch_status:
+                        last_watch_status = current_watch_status
+                        yield f"event: watch_status\ndata: {last_watch_status}\n\n"
+                    else:
+                        yield ": keep-alive\n\n"
         finally:
             _fw_unsubscribe(ev_queue)
 
