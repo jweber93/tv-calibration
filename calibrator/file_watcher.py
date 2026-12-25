@@ -405,7 +405,10 @@ class _ZROHandler(FileSystemEventHandler):
                 for d in meas_dicts:
                     measurement = deser(d) if deser is not None else d
                     was_appended, _, date_updated = _merge_measurement(
-                        measurements, measurement, existing_signatures
+                        measurements,
+                        measurement,
+                        existing_signatures,
+                        date_order_settled=result.date_order_settled,
                     )
                     if date_updated:
                         date_updates += 1
@@ -689,6 +692,7 @@ def _merge_measurement(
     measurements: List[object],
     measurement: object,
     existing_signatures: Set[tuple],
+    date_order_settled: bool = False,
 ) -> Tuple[bool, bool, bool]:
     """Merge one reading, returning (appended, duplicate, date_updated)."""
     signature = _measurement_signature(measurement)
@@ -696,6 +700,8 @@ def _merge_measurement(
         return False, True, False
     for i, existing in enumerate(measurements):
         if _swapped_date_signature(existing) == signature:
+            if not date_order_settled:
+                return False, True, False
             measurements[i] = _replace_measurement_timestamp(existing, signature[0])
             existing_signatures.clear()
             existing_signatures.update(

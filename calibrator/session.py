@@ -2423,6 +2423,7 @@ class SessionStore:
         session_breaks: int,
         unknown_rows: int,
         raw_rows: List,
+        date_order_settled: bool = False,
     ) -> Tuple[Dict[str, Any], Dict[str, Any]]:
         """Merge *bucket_map* into the session atomically under the store RLock.
 
@@ -2459,7 +2460,10 @@ class SessionStore:
                     for item in meas_dicts:
                         measurement = deserialize_measurement(item)
                         was_appended, duplicate, _ = _merge_measurement(
-                            measurements, measurement, existing_signatures
+                            measurements,
+                            measurement,
+                            existing_signatures,
+                            date_order_settled=date_order_settled,
                         )
                         if duplicate:
                             duplicates_skipped += 1
@@ -2547,6 +2551,7 @@ class SessionStore:
             session_breaks=result.session_breaks,
             unknown_rows=result.unknown_rows,
             raw_rows=result.raw_rows,
+            date_order_settled=result.date_order_settled,
         )
 
     def import_generic_bytes(

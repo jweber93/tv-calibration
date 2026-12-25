@@ -110,6 +110,7 @@ class ZROImportResult:
     grayscale_sessions: int = 0  # how many grayscale ramps were found
     colour_sessions: int = 0  # how many colour-patch groups were found
     session_breaks: List[str] = field(default_factory=list)  # ISO timestamps
+    date_order_settled: bool = False
 
     # ABL / anomaly and file-level import warnings
     abl_warnings: List[str] = field(default_factory=list)
@@ -172,8 +173,8 @@ def _parse_datetime(raw: str, day_first: bool = True) -> datetime:
     raise ValueError(f"Unrecognised ZRO timestamp format: {raw!r}")
 
 
-def _infer_date_convention(rows: List[dict]) -> Tuple[bool, Optional[str]]:
-    """Return the file-wide slash-date convention and any import warning."""
+def _infer_date_convention(rows: List[dict]) -> Tuple[bool, Optional[str], bool]:
+    """Return the file-wide convention, any warning, and whether order is settled."""
     saw_slash = False
     day_evidence = 0
     month_evidence = 0
@@ -193,8 +194,9 @@ def _infer_date_convention(rows: List[dict]) -> Tuple[bool, Optional[str]]:
         day_evidence += first > 12
         month_evidence += second > 12
 
+    date_order_settled = not saw_slash or day_evidence != month_evidence
     if not saw_slash:
-        return True, None
+        return True, None, date_order_settled
     if day_evidence and month_evidence:
         if month_evidence > day_evidence:
             skipped = day_evidence
@@ -206,12 +208,16 @@ def _infer_date_convention(rows: List[dict]) -> Tuple[bool, Optional[str]]:
             f"Conflicting ZRO date conventions; skipped {skipped} "
             "row(s) using the other convention."
         )
-        return day_first, warning
+        return day_first, warning, date_order_settled
     if not day_evidence and not month_evidence:
-        return True, "Ambiguous ZRO date convention; assumed day-first (DD/MM/YYYY)."
+        return (
+            True,
+            "Ambiguous ZRO date convention; assumed day-first (DD/MM/YYYY).",
+            date_order_settled,
+        )
     if month_evidence:
-        return False, None
-    return True, None
+        return False, None, date_order_settled
+    return True, None, date_order_settled
 
 
 def _rgb_to_stimulus_pct(val: int) -> float:
@@ -435,7 +441,8 @@ def parse_zro_csv(source: str | bytes | io.IOBase) -> ZROImportResult:
     # ── parse rows ───────────────────────────────────────────────────────────
     reader = csv.DictReader(io.StringIO(raw), delimiter=delimiter)
     csv_rows = list(reader)
-    day_first, date_warning = _infer_date_convention(csv_rows)
+    day_first, date_warning, date_order_settled = _infer_date_convention(csv_rows)
+    result.date_order_settled = date_order_settled
     if date_warning:
         result.import_warnings.append(date_warning)
 
