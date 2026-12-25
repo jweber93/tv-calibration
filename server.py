@@ -46,7 +46,6 @@ from calcore.gamut import (
     format_gamut_diagnosis as _format_gamut_diagnosis,
     gamut_diagnosis_to_dict as _gamut_diagnosis_to_dict,
 )
-from calcore.patch_planner import MAX_RGB as _MAX_RGB
 from calcore.llm import (
     build_history_block as _build_history_block,
     call_llm as _call_llm,
@@ -716,11 +715,6 @@ class SuggestedPatchBody(BaseModel):
     priority: str
     label: str = ""
     rationale: str = ""
-
-    @field_validator("r", "g", "b", mode="before")
-    @classmethod
-    def clamp_rgb(cls, v: int) -> int:
-        return max(0, min(int(v), _MAX_RGB))
 
 
 class RunPatchesReq(BaseModel):
@@ -2397,6 +2391,19 @@ def run_suggested_patches(sid: str, body: RunPatchesReq, request: Request):
         )
     if len(body.patches) > 200:
         raise HTTPException(400, "Patch sequence too long (max 200).")
+
+    # RGB codes are session-scale values, not fixed 8-bit (#732): validate
+    # against the session's code scale instead of silently clamping.
+    session = store.get(sid)
+    code_max = 1023 if session.get("code_scale") == "10bit" else 255
+    for i, p in enumerate(body.patches):
+        for name, v in (("r", p.r), ("g", p.g), ("b", p.b)):
+            if not 0 <= v <= code_max:
+                raise HTTPException(
+                    400,
+                    f"Patch {i} {name}={v} out of range 0-{code_max} "
+                    f"for this session's code scale.",
+                )
 
     patches_dict = [p.model_dump() for p in body.patches]
     # Stop sending batches once the caller has gone, so the meter is freed.
