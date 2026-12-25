@@ -77,9 +77,11 @@ def record_session(
 ) -> None:
     """Upsert a completed calibration session to the per-TV history file.
 
-    Idempotent by *session_id*: if an entry with the same ``session_id``
-    already exists it is updated in-place; otherwise a new line is appended.
-    This prevents duplicate entries on server restart or report re-fetch.
+    Idempotent by ``session_id`` **and** ``mode``: if an entry with the same
+    pair already exists it is updated in-place; otherwise a new line is
+    appended. This prevents duplicate entries on server restart or report
+    re-fetch, while a mode change within one session (e.g. SDR finished,
+    then HDR10) appends its own entry instead of overwriting the first.
 
     Args:
         tv_key:               TV profile key (e.g. "u8g").
@@ -111,7 +113,9 @@ def record_session(
             "cms_final": cms_final or {},
         }
 
-        # Idempotent upsert: update existing entry if session_id matches, append otherwise.
+        # Idempotent upsert: update existing entry if session_id+mode match,
+        # append otherwise (a mode change in one session must not overwrite
+        # the earlier mode's entry).
         entries: List[Dict[str, Any]] = []
         found = False
         if path.exists():
@@ -122,7 +126,10 @@ def record_session(
                         if line:
                             try:
                                 existing = json.loads(line)
-                                if existing.get("session_id") == session_id:
+                                if (
+                                    existing.get("session_id") == session_id
+                                    and existing.get("mode") == mode
+                                ):
                                     existing.update(entry)
                                     found = True
                                 entries.append(existing)
@@ -224,13 +231,20 @@ def load_baseline(tv_key: str) -> Optional[Dict[str, Any]]:
         return None
 
 
-def update_history_entry(tv_key: str, session_id: str, metrics: Dict[str, Any]) -> bool:
+def update_history_entry(
+    tv_key: str, session_id: str, metrics: Dict[str, Any], mode: Optional[str] = None
+) -> bool:
     """Update an existing history entry with computed metrics.
 
     Args:
         tv_key: TV profile key
         session_id: Session identifier to update
         metrics: Dict of metric keys and values to merge into the entry
+        mode: When given, only the entry whose ``mode`` also matches is
+            updated. A single session can hold one entry per picture mode
+            (SDR + HDR10), so matching on ``session_id`` alone would write
+            one mode's metrics into the other's entry. ``None`` matches on
+            ``session_id`` only (legacy behaviour).
 
     Returns:
         True if entry was found and updated, False otherwise.
@@ -255,9 +269,12 @@ def update_history_entry(tv_key: str, session_id: str, metrics: Dict[str, Any]) 
 
         updated = False
         for entry in entries:
-            if entry.get("session_id") == session_id:
-                entry.update(metrics)
-                updated = True
+            if entry.get("session_id") != session_id:
+                continue
+            if mode is not None and entry.get("mode") != mode:
+                continue
+            entry.update(metrics)
+            updated = True
 
         if not updated:
             return False

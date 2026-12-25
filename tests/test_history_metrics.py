@@ -13,7 +13,13 @@ from fastapi.testclient import TestClient
 
 from calcore.models import CalibrationTarget, CalMode
 from calibrator import Measurement
-from calibrator.history import count_sessions, history_summary, load_history, record_session
+from calibrator.history import (
+    count_sessions,
+    history_summary,
+    load_history,
+    record_session,
+    update_history_entry,
+)
 import server as server_module
 from server import app, _sessions
 
@@ -280,6 +286,66 @@ class TestRecordSessionIdempotent:
         assert entries[0]["session_id"] == "sid-3"
 
 
+class TestRecordSessionModeScoped:
+    """#722: a mode change within one session must not overwrite the first
+    mode's history entry; upsert and metric write-back are keyed on
+    (session_id, mode), not session_id alone."""
+
+    @pytest.fixture(autouse=True)
+    def _history_dir(self, monkeypatch, tmp_path):
+        monkeypatch.setenv("TVCAL_HISTORY_DIR", str(tmp_path))
+
+    def _report(self) -> dict:
+        return {
+            "pre_cal": {"avg_de": 5.0},
+            "post_cal": {"avg_de": 1.2},
+            "gamma": {"avg_gamma": 2.2},
+            "peak_luminance": 500.0,
+            "improvement_pct": 76.0,
+            "white_balance": {"avg_de": 0.8},
+            "color_tuner": {"avg_de": 1.5},
+        }
+
+    def test_mode_change_appends_not_overwrites(self):
+        record_session(
+            tv_key="u8g", session_id="sid-m", mode="SDR", report=self._report(),
+        )
+        record_session(
+            tv_key="u8g", session_id="sid-m", mode="HDR10", report=self._report(),
+        )
+        entries = load_history("u8g", limit=100)
+        assert len(entries) == 2, "HDR10 save must not overwrite the SDR entry"
+        modes = {e["mode"] for e in entries}
+        assert modes == {"SDR", "HDR10"}
+
+    def test_same_mode_still_upserts(self):
+        record_session(
+            tv_key="u8g", session_id="sid-m2", mode="SDR", report=self._report(),
+        )
+        record_session(
+            tv_key="u8g", session_id="sid-m2", mode="SDR", report=self._report(),
+        )
+        entries = load_history("u8g", limit=100)
+        assert len(entries) == 1, "re-saving the same (session_id, mode) upserts"
+
+    def test_update_history_entry_mode_scoped(self):
+        record_session(
+            tv_key="u8g", session_id="sid-m3", mode="SDR", report=self._report(),
+        )
+        record_session(
+            tv_key="u8g", session_id="sid-m3", mode="HDR10", report=self._report(),
+        )
+        ok = update_history_entry(
+            "u8g", "sid-m3", {"post_grayscale_avg_de": 0.5}, mode="HDR10"
+        )
+        assert ok is True
+        entries = {e["mode"]: e for e in load_history("u8g", limit=100)}
+        assert entries["HDR10"]["post_grayscale_avg_de"] == 0.5
+        assert entries["SDR"].get("post_grayscale_avg_de") != 0.5, (
+            "mode-scoped write-back must not touch the other mode's entry"
+        )
+
+
 class TestHistoryWriteBackDoesNotClobberStoredMetrics:
     """#635: a history entry whose session file no longer exists must not have
     its stored metrics (or the baseline) overwritten with None."""
@@ -375,3 +441,66 @@ class TestHistorySummarySessionCount:
             fh.write('{"session_id": "sid-partial", "date": "2026-0')
 
         assert count_sessions("u8g") == 3
+
+
+class TestHistoryRecomputeIsModeScoped:
+    """#722: backfilling a missing history metric from the session file must
+    not pull values from a session that has since switched picture mode."""
+
+    @pytest.fixture(autouse=True)
+    def _history_dir(self, monkeypatch, tmp_path):
+        monkeypatch.setenv("TVCAL_HISTORY_DIR", str(tmp_path))
+
+    def _report(self) -> dict:
+        # No "color_tuner": the SDR run skipped Color Tuner, so the stored
+        # entry has cms_avg_de=None and the endpoint tries to recompute it.
+        return {
+            "pre_cal": {"avg_de": 5.0},
+            "post_cal": {"avg_de": 1.2},
+            "gamma": {"avg_gamma": 2.2},
+            "peak_luminance": 500.0,
+            "improvement_pct": 76.0,
+            "white_balance": {"avg_de": 0.8},
+        }
+
+    def test_sdr_line_and_baseline_keep_cms_empty_after_mode_switch(
+        self, client, session_id
+    ):
+        # SDR run with no Color Tuner reading.
+        _sessions[session_id]["mode"] = "SDR"
+        _sessions[session_id]["step"] = "report"
+        _sessions[session_id]["target"] = _make_target()
+        _sessions[session_id]["pre_measurements"] = [_make_measurement()]
+        _sessions[session_id]["post_measurements"] = [_make_measurement()]
+        _sessions[session_id]["wb_measurements"] = [_make_measurement()]
+        _sessions[session_id]["gamma_measurements"] = []
+        _sessions[session_id]["cms_measurements"] = []
+        _sessions[session_id]["lum_measurements"] = []
+        _sessions[session_id]["peak_luminance"] = 200.0
+        record_session(
+            tv_key="u8g", session_id=session_id, mode="SDR", report=self._report(),
+        )
+
+        # Switch to HDR10 and take a colour reading: the session file now
+        # computes a CMS value that belongs to HDR10 only.
+        _sessions[session_id]["mode"] = "HDR10"
+        _sessions[session_id]["cms_measurements"] = [_make_measurement()]
+
+        resp = client.get("/api/report/history/u8g")
+        assert resp.status_code == 200
+        rows = resp.json()["sessions"]
+        sdr = next(r for r in rows if r["mode"] == "SDR" and not r["is_baseline"])
+        baseline = next(r for r in rows if r["is_baseline"])
+        assert sdr["cms_avg_de"] is None, (
+            "SDR history line must not be backfilled from the HDR10 session"
+        )
+        assert baseline["cms_avg_de"] is None, (
+            "baseline must not be backfilled from the HDR10 session"
+        )
+        # Stored SDR metrics stay untouched.
+        assert sdr["avg_de"] == 1.2
+        assert sdr["wb_avg_de"] == 0.8
+        # Guard against a vacuous pass: the session really does have a
+        # computable CMS value, so the assertions above bite without the fix.
+        computed = server_module._compute_metrics_from_session(session_id)
+        assert computed["cms_avg_de"] is not None
