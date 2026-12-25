@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
-from typing import Optional
+from typing import Iterable, Optional, Tuple
 
 from calcore.models import Measurement, Patch
 
@@ -51,12 +51,36 @@ class ManualApplyTarget(ApplyTarget):
     caller confirms the user re-measured (see `calibrator/autocal_loop.py`).
     """
 
+    def __init__(
+        self,
+        *,
+        assumed_zero: Optional[Iterable[Tuple[str, str]]] = None,
+        fallback_notice: Optional[str] = None,
+    ) -> None:
+        # (colour, canonical_control) pairs whose starting value was unknown and
+        # defaulted to 0 (reset CMS). The first actionable instruction for each
+        # pair makes that assumption explicit so prior settings are never
+        # silently overwritten (#697).
+        self._assumed_zero: set[Tuple[str, str]] = set(assumed_zero or ())
+        self._fallback_notice: Optional[str] = fallback_notice
+        self._fallback_announced: bool = False
+
     def apply(self, correction: CorrectionResult, *, colour: str) -> ApplyResult:
         if correction.step == 0:
             message = f"{colour} {correction.control}: no change needed ({correction.reason})"
         else:
             verb = "Raise" if correction.step > 0 else "Lower"
             message = f"{colour}: {verb} {correction.control} to {correction.new_value}"
+            key = (colour, correction.control)
+            if key in self._assumed_zero:
+                self._assumed_zero.discard(key)
+                message += (
+                    f" (assumes reset CMS at 0; "
+                    f"if not, adjust by {correction.step:+d} from current)"
+                )
+            if self._fallback_notice and not self._fallback_announced:
+                self._fallback_announced = True
+                message = f"{self._fallback_notice} — {message}"
         return ApplyResult(
             ok=True,
             control=correction.control,

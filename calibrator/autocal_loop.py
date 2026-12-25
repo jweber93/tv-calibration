@@ -35,6 +35,19 @@ CONTROL_CANONICAL_NAME: Dict[str, str] = {
 }
 
 
+def admit_cms_controls(
+    cms_controls: List[str], config: ControllerConfig = DEFAULT_CONFIG
+) -> List[str]:
+    """Return profile CMS controls supported by both cms_hints() and the controller."""
+    return [
+        c
+        for c in cms_controls
+        if c in CONTROL_ERROR_KEY
+        and CONTROL_CANONICAL_NAME.get(c, c) in config.error_per_step
+        and CONTROL_CANONICAL_NAME.get(c, c) in config.deadband
+    ]
+
+
 @dataclass
 class IterationEvent:
     colour: str
@@ -83,6 +96,7 @@ class AutocalLoop:
         config: ControllerConfig = DEFAULT_CONFIG,
         max_iterations: int = 8,
         skip_stalled_controls: bool = False,
+        initial_values: Optional[Dict[str, Dict[str, int]]] = None,
         on_iteration: Optional[Callable[[IterationEvent], None]] = None,
         on_waiting: Optional[Callable[[str, int], None]] = None,
         confirm_step: Optional[Callable[[], bool]] = None,
@@ -95,13 +109,7 @@ class AutocalLoop:
         # be admitted — mapping to an error key alone doesn't guarantee the
         # controller can compute a step for it, and raising mid-run on an
         # unsizeable control leaves the panel half-adjusted.
-        self.cms_controls = [
-            c
-            for c in cms_controls
-            if c in CONTROL_ERROR_KEY
-            and CONTROL_CANONICAL_NAME.get(c, c) in config.error_per_step
-            and CONTROL_CANONICAL_NAME.get(c, c) in config.deadband
-        ]
+        self.cms_controls = admit_cms_controls(cms_controls, config)
         self.signal_range = signal_range
         self.code_scale = code_scale
         self.config = config
@@ -111,6 +119,11 @@ class AutocalLoop:
         # on it so the remaining controls converge faster. Off by default so
         # existing callers keep iterating all controls every pass.
         self.skip_stalled_controls = skip_stalled_controls
+        self.initial_values = (
+            {c: dict(ctrl_map) for c, ctrl_map in initial_values.items()}
+            if initial_values is not None
+            else None
+        )
         self.on_iteration = on_iteration
         # Called with (colour, iteration) right before the loop blocks on
         # confirm_step, so a caller can surface "apply the change, then
@@ -139,13 +152,33 @@ class AutocalLoop:
         patch_for_colour: Callable[[str], Patch],
         initial_values: Optional[Dict[str, Dict[str, int]]] = None,
     ) -> AutocalRunResult:
+        if initial_values is not None:
+            values = initial_values
+        elif self.initial_values is not None:
+            values = {c: dict(ctrl_map) for c, ctrl_map in self.initial_values.items()}
+        else:
+            raise ValueError(
+                "initial_values is required; refusing to assume CMS sliders start at 0"
+            )
+        for colour in colours:
+            colour_values = values.get(colour)
+            if not isinstance(colour_values, dict):
+                raise ValueError(
+                    f"initial_values missing entry for {colour!r}; refusing to assume 0"
+                )
+            for control in self.cms_controls:
+                val = colour_values.get(control)
+                if not isinstance(val, int) or isinstance(val, bool):
+                    raise ValueError(
+                        f"initial_values missing integer value for {colour}/{control}; "
+                        "refusing to assume 0"
+                    )
+
         results: Dict[str, ColourResult] = {}
-        values = initial_values if initial_values is not None else {}
         for colour in colours:
             if self._cancel.is_set():
                 break
-            colour_values = values.setdefault(colour, dict.fromkeys(self.cms_controls, 0))
-            results[colour] = self._run_colour(colour, patch_for_colour(colour), colour_values)
+            results[colour] = self._run_colour(colour, patch_for_colour(colour), values[colour])
         return AutocalRunResult(colours=results, cancelled=self._cancel.is_set())
 
     def _run_colour(self, colour: str, patch: Patch, values: Dict[str, int]) -> ColourResult:

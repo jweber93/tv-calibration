@@ -114,7 +114,7 @@ from calibrator.autocal_apply import (
     MeasurementSource,
     ManualApplyTarget,
 )
-from calibrator.autocal_loop import AutocalLoop
+from calibrator.autocal_loop import AutocalLoop, CONTROL_CANONICAL_NAME, admit_cms_controls
 
 logger = logging.getLogger(__name__)
 
@@ -3114,6 +3114,118 @@ def _autocal_get_confirm_event(sid: str) -> threading.Event:
         return ev
 
 
+_ADB_CMS_KEY_BY_CANONICAL: Dict[str, str] = {
+    "Hue": "hue",
+    "Saturation": "sat",
+    "Brightness": "bri",
+}
+
+_CMS_CONTROL_ALIASES: Dict[str, Tuple[str, ...]] = {
+    "Hue": ("hue",),
+    "Saturation": ("saturation", "sat"),
+    "Brightness": ("brightness", "luminance", "bri", "lum"),
+}
+
+
+def _is_cms_int(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _seed_cms_values_from_adb(
+    colours: List[str],
+    controls: List[str],
+    device: Optional[str],
+    config: ControllerConfig,
+) -> Tuple[Optional[Dict[str, Dict[str, int]]], Optional[str]]:
+    """Read live CMS slider values from ADB and map hue/sat/bri to loop controls (#697)."""
+    try:
+        res = _adb.get_all_cms_values(device=device)
+    except Exception as exc:
+        return None, str(exc) or exc.__class__.__name__
+
+    if not isinstance(res, dict) or not res.get("ok"):
+        reason = (
+            (res.get("stderr") or res.get("stdout") or "read-back failed").strip()
+            if isinstance(res, dict)
+            else "invalid ADB response"
+        )
+        return None, reason or "read-back failed"
+
+    raw_values = res.get("values")
+    if not isinstance(raw_values, dict):
+        return None, "ADB response missing values"
+
+    seeded: Dict[str, Dict[str, int]] = {}
+    for colour in colours:
+        raw_colour = raw_values.get(colour)
+        if not isinstance(raw_colour, dict):
+            return None, f"missing ADB CMS values for {colour}"
+        colour_map: Dict[str, int] = {}
+        for control in controls:
+            canonical = CONTROL_CANONICAL_NAME.get(control, control)
+            adb_key = _ADB_CMS_KEY_BY_CANONICAL.get(canonical)
+            val = raw_colour.get(adb_key) if adb_key else None
+            if not _is_cms_int(val) or not (config.control_min <= val <= config.control_max):
+                return None, f"missing or invalid ADB CMS value for {colour} {control}"
+            colour_map[control] = val
+        seeded[colour] = colour_map
+    return seeded, None
+
+
+def _seed_cms_values_from_session(
+    session: Dict[str, Any],
+    colours: List[str],
+    controls: List[str],
+) -> Tuple[Dict[str, Dict[str, int]], List[Tuple[str, str]]]:
+    """Seed manual-mode CMS values from session tv_settings.cms_sliders (#697).
+
+    Returns ``(initial_values, assumed_zero)`` where ``assumed_zero`` lists each
+    ``(colour, canonical_control)`` pair that had no stored integer value and
+    therefore defaulted to 0 so the first manual instruction states the reset
+    assumption explicitly.
+    """
+    tv_settings = session.get("tv_settings")
+    raw_sliders = tv_settings.get("cms_sliders") if isinstance(tv_settings, dict) else None
+    if not isinstance(raw_sliders, dict):
+        raw_sliders = {}
+    lower_sliders = {k.lower(): v for k, v in raw_sliders.items() if isinstance(k, str)}
+
+    seeded: Dict[str, Dict[str, int]] = {}
+    assumed_zero: List[Tuple[str, str]] = []
+    for colour in colours:
+        colour_entry = raw_sliders.get(colour)
+        if colour_entry is None:
+            colour_entry = lower_sliders.get(colour.lower())
+        lower_entry = (
+            {k.lower(): v for k, v in colour_entry.items() if isinstance(k, str)}
+            if isinstance(colour_entry, dict)
+            else {}
+        )
+        colour_map: Dict[str, int] = {}
+        for control in controls:
+            canonical = CONTROL_CANONICAL_NAME.get(control, control)
+            aliases = (control.lower(),) + _CMS_CONTROL_ALIASES.get(canonical, ())
+            found: Optional[int] = None
+            for key in aliases:
+                candidate = lower_entry.get(key)
+                if _is_cms_int(candidate):
+                    found = candidate
+                    break
+            if found is None:
+                for key in aliases:
+                    candidate = lower_sliders.get(f"{colour.lower()}_{key}")
+                    if _is_cms_int(candidate):
+                        found = candidate
+                        break
+            if found is not None:
+                colour_map[control] = found
+            else:
+                colour_map[control] = 0
+                assumed_zero.append((colour, canonical))
+        seeded[colour] = colour_map
+    return seeded, assumed_zero
+
+
 def _run_autocal_background(
     sid: str,
     starting: StartingAutocalLoop,
@@ -3284,14 +3396,41 @@ def autocal_run(sid: str, req: AutocalRunReq):
         if not (0.05 <= bridge_poll_interval <= 5.0):
             raise HTTPException(400, "bridge_poll_interval must be between 0.05 and 5 seconds.")
 
-        apply_target: ApplyTarget = (
-            ManualApplyTarget()
-            if apply_mode == "manual"
-            # ADB auto-apply falls back to a manual instruction (and the loop
-            # pauses for user confirmation) on any ADB failure — roadmap Item 1f.
-            else FallbackApplyTarget(AdbApplyTarget(device=req.device), ManualApplyTarget())
-        )
         config = ControllerConfig(damping=damping)
+        admitted_controls = admit_cms_controls(list(tv.CMS_CONTROLS), config)
+
+        adb_fallback_reason: Optional[str] = None
+        if apply_mode == "adb":
+            seeded_adb, adb_err = _seed_cms_values_from_adb(
+                colours, admitted_controls, req.device, config
+            )
+            if seeded_adb is not None:
+                initial_values = seeded_adb
+                # ADB auto-apply falls back to a manual instruction (and the loop
+                # pauses for user confirmation) on any ADB failure — roadmap Item 1f.
+                apply_target: ApplyTarget = FallbackApplyTarget(
+                    AdbApplyTarget(device=req.device), ManualApplyTarget()
+                )
+            else:
+                logger.warning(
+                    "Autocal ADB CMS read-back failed for session %s (%s); falling back to manual",
+                    sid,
+                    adb_err,
+                )
+                apply_mode = "manual"
+                adb_fallback_reason = (
+                    f"ADB CMS read-back failed ({adb_err}); falling back to manual"
+                )
+
+        if apply_mode == "manual":
+            initial_values, assumed_zero = _seed_cms_values_from_session(
+                session, colours, admitted_controls
+            )
+            apply_target = ManualApplyTarget(
+                assumed_zero=assumed_zero,
+                fallback_notice=adb_fallback_reason,
+            )
+
         measurement_source = _SessionCmsMeasurementSource(
             sid, timeout=bridge_timeout, poll_interval=bridge_poll_interval
         )
@@ -3305,6 +3444,7 @@ def autocal_run(sid: str, req: AutocalRunReq):
             config=config,
             max_iterations=max_iterations,
             skip_stalled_controls=skip_stalled_controls,
+            initial_values=initial_values,
         )
 
         # Keep the StartingAutocalLoop placeholder in the dict until the
@@ -3333,7 +3473,7 @@ def autocal_run(sid: str, req: AutocalRunReq):
         )
         t.start()
         thread_started = True
-        return {
+        response: Dict[str, Any] = {
             "status": "running",
             "colours": colours,
             "apply_mode": apply_mode,
@@ -3343,6 +3483,9 @@ def autocal_run(sid: str, req: AutocalRunReq):
             "bridge_timeout": bridge_timeout,
             "bridge_poll_interval": bridge_poll_interval,
         }
+        if adb_fallback_reason is not None:
+            response["fallback_reason"] = adb_fallback_reason
+        return response
     finally:
         # If we raised before the worker thread started (validation or
         # construction failure), release the reserved placeholder so the

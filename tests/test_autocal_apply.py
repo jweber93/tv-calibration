@@ -48,6 +48,42 @@ class TestManualApplyTarget:
         result = ManualApplyTarget().apply(_correction(), colour="Blue")
         assert result.ok is True
 
+    def test_assumed_zero_announced_once_on_first_actionable_instruction(self):
+        target = ManualApplyTarget(assumed_zero=[("Red", "Saturation")])
+        noop = target.apply(
+            _correction(step=0, new_value=0, control="Saturation", reason="within deadband"),
+            colour="Red",
+        )
+        assert "reset" not in noop.message.lower()
+
+        first = target.apply(_correction(step=-1, new_value=-1, control="Saturation"), colour="Red")
+        assert first.requires_user_action is True
+        assert "Lower Saturation to -1" in first.message
+        assert "reset" in first.message.lower()
+        assert "-1" in first.message
+
+        second = target.apply(_correction(step=-1, new_value=-2, control="Saturation"), colour="Red")
+        assert "Lower Saturation to -2" in second.message
+        assert "reset" not in second.message.lower()
+
+    def test_fallback_notice_prepended_once_on_first_actionable_instruction(self):
+        target = ManualApplyTarget(
+            assumed_zero=[("Red", "Saturation")],
+            fallback_notice="ADB CMS read-back failed (offline); falling back to manual",
+        )
+        noop = target.apply(
+            _correction(step=0, new_value=0, control="Hue", reason="within deadband"),
+            colour="Red",
+        )
+        assert "falling back to manual" not in noop.message.lower()
+
+        first = target.apply(_correction(step=-1, new_value=-1, control="Saturation"), colour="Red")
+        assert first.message.startswith("ADB CMS read-back failed (offline); falling back to manual")
+        assert "reset" in first.message.lower()
+
+        second = target.apply(_correction(step=-1, new_value=-2, control="Saturation"), colour="Red")
+        assert "falling back to manual" not in second.message.lower()
+
 
 class TestAdbApplyTarget:
     def test_unknown_colour_rejected(self):
