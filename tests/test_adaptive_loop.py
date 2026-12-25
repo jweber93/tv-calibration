@@ -22,6 +22,7 @@ from calcore.models import HDR10_TARGET, Summary
 from calibrator.profiles import TV_PROFILES
 from calibrator.session import (
     REPATCH_MAX_PASSES,
+    _MAX_ADJUSTMENT_ROUNDS,
     _repass_target_step,
     SessionStore,
 )
@@ -1493,6 +1494,45 @@ class TestRecordAdjustmentRound:
             session = store.record_adjustment_round("rec12345", {"avg_de": 3.0}, [])
         rounds = session["llm_adjustment_rounds"]
         assert [r["round"] for r in rounds] == [1, 2]
+
+    def test_phase_is_stored_and_rounds_numbered_within_phase(self):
+        # #731: rounds carry their phase and number within it, so a new phase
+        # starts its own budget instead of inheriting another phase's count.
+        store = self._make_store(self._session())
+        with patch.object(store, "save_session"):
+            store.record_adjustment_round(
+                "rec12345", {"avg_de": 5.0}, [], phase="white_balance"
+            )
+            store.record_adjustment_round(
+                "rec12345", {"avg_de": 4.0}, [], phase="gamma"
+            )
+            session = store.record_adjustment_round(
+                "rec12345", {"avg_de": 3.0}, [], phase="white_balance"
+            )
+        rounds = session["llm_adjustment_rounds"]
+        assert [(r["phase"], r["round"]) for r in rounds] == [
+            ("white_balance", 1),
+            ("gamma", 1),
+            ("white_balance", 2),
+        ]
+
+    def test_cap_is_applied_per_phase(self):
+        # #731: the growth bound keeps the tail per phase, so exhausting one
+        # phase's rounds cannot evict another phase's history.
+        store = self._make_store(self._session())
+        with patch.object(store, "save_session"):
+            for i in range(_MAX_ADJUSTMENT_ROUNDS + 2):
+                store.record_adjustment_round(
+                    "rec12345", {"avg_de": float(i)}, [], phase="gamma"
+                )
+            session = store.record_adjustment_round(
+                "rec12345", {"avg_de": 1.0}, [], phase="white_balance"
+            )
+        rounds = session["llm_adjustment_rounds"]
+        gamma = [r for r in rounds if r["phase"] == "gamma"]
+        wb = [r for r in rounds if r["phase"] == "white_balance"]
+        assert len(gamma) == _MAX_ADJUSTMENT_ROUNDS
+        assert len(wb) == 1
 
 
 class TestReportPayloadRepashReason:
