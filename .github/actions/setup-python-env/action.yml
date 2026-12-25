@@ -8,23 +8,15 @@ inputs:
     description: Python version to use
     required: false
     default: "3.12"
-  extra-packages:
-    description: Additional pip packages to install (space-separated)
-    required: false
-    default: ""
 
 runs:
   using: composite
   steps:
-    - uses: actions/setup-python@v5
+    - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
       with:
         python-version: ${{ inputs.python-version }}
         cache: pip
 
     - name: Install dependencies
       shell: bash
-      run: |
-        pip install -r requirements.txt
-        if [[ -n "${{ inputs.extra-packages }}" ]]; then
-          pip install ${{ inputs.extra-packages }}
-        fi
+      run: pip install -r requirements.txt

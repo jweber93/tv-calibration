@@ -11,9 +11,6 @@ on:
 
 permissions:
   contents: read
-  checks: write
-  pull-requests: write
-  security-events: write
 
 # Cancel in-flight runs for the same ref when a new push arrives.
 concurrency:
@@ -95,10 +92,12 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Install ruff
-        run: pip install ruff
+        run: pip install -r .github/requirements-lint.txt
 
       - name: Run ruff check
         run: ruff check --output-format=github .
@@ -107,21 +106,25 @@ jobs:
       # formatting pass before enforcement can be enabled here.
 
   lint-shell:
-    name: Lint / shellcheck + actionlint
+    name: Lint / shell + workflows
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
-
-      - name: shellcheck (scripts/)
-        if: ${{ hashFiles('scripts/**/*.sh') != '' }}
-        uses: ludeeus/action-shellcheck@2.0.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          scandir: "./scripts"
-          severity: warning
+          persist-credentials: false
+
+      - name: Install linters
+        run: pip install -r .github/requirements-lint.txt
+
+      - name: shellcheck (all tracked shell scripts)
+        run: git ls-files -z '*.sh' | xargs -0 shellcheck --severity=warning
 
       - name: actionlint (workflow files)
-        uses: rhysd/actionlint@v1.7.7
+        run: actionlint
+
+      - name: zizmor (workflow security)
+        run: zizmor --offline --min-severity medium .github
 
 # ── Stage 2: Test ─────────────────────────────────────────────────────────────
   backend-tests:
@@ -142,12 +145,13 @@ jobs:
       LLM_ENDPOINT: ""
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - uses: ./.github/actions/setup-python-env
         with:
           python-version: ${{ matrix.python-version }}
-          extra-packages: ruff
 
       - name: Compile Python sources
         run: python -m compileall calcore calibrator server.py cli.py
@@ -155,17 +159,16 @@ jobs:
       - name: Run test suite (hardware marker excluded)
         run: pytest -m "not hardware"
 
-      - name: Upload coverage to Codecov
+      - name: Add coverage to the job summary
         if: always()
-        uses: codecov/codecov-action@v4
-        with:
-          files: coverage.xml
-          flags: backend-py${{ matrix.python-version }}
-          fail_ci_if_error: false
+        run: |
+          if [[ -f .coverage ]]; then
+            coverage report --format=markdown >> "$GITHUB_STEP_SUMMARY"
+          fi
 
       - name: Upload test artifacts
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: pytest-results-py${{ matrix.python-version }}
           path: |
@@ -180,7 +183,9 @@ jobs:
     timeout-minutes: 10
     needs: [lint-python]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Install PDF rendering libraries
         run: |
@@ -201,7 +206,7 @@ jobs:
 
       - name: Upload golden diff artifacts
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: golden-regression-failures
           path: tests/golden/diffs/
@@ -214,7 +219,9 @@ jobs:
     timeout-minutes: 15
     needs: [lint-python]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - uses: ./.github/actions/setup-python-env
         with:
@@ -237,7 +244,7 @@ jobs:
 
       - name: Upload report regression artifacts
         if: failure() || cancelled()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: report-layout-regression
           path: |
@@ -259,7 +266,9 @@ jobs:
       matrix:
         node-version: ["20", "22"]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - uses: ./.github/actions/setup-node-env
         with:
@@ -284,7 +293,9 @@ jobs:
       run:
         working-directory: frontend
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - uses: ./.github/actions/setup-node-env
         with:
@@ -301,7 +312,7 @@ jobs:
 
       - name: Upload Playwright report on failure
         if: failure() || cancelled()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: playwright-report
           path: |
@@ -319,7 +330,9 @@ jobs:
       contents: read
       security-events: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - uses: ./.github/actions/setup-python-env
 
@@ -336,7 +349,7 @@ jobs:
 
       - name: Upload bandit report
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: bandit-report
           path: bandit-report.json
@@ -355,14 +368,15 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           # Full history so gitleaks scans every commit on the PR, not just the
           # tip — a secret added and "removed" in a later commit still leaks.
           fetch-depth: 0
 
       - name: Scan for committed secrets (gitleaks)
-        uses: gitleaks/gitleaks-action@v2
+        uses: gitleaks/gitleaks-action@e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e # v3.0.0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITLEAKS_CONFIG: .gitleaks.toml
@@ -377,13 +391,15 @@ jobs:
     timeout-minutes: 15
     needs: [lint-python]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
       - name: Build calcore-server image
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           push: false
@@ -437,8 +453,9 @@ jobs:
       tag: ${{ steps.ver.outputs.tag }}
       sha_short: ${{ steps.ver.outputs.sha_short }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           fetch-depth: 0  # needed for git describe
 
       - id: ver
