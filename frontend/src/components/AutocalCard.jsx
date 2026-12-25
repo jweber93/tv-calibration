@@ -207,8 +207,8 @@ export function AutocalCard({ sid, colours }) {
     setRunning(true);
     try {
       startStream();
-      runRequestedRef.current = true;
       await api.autocalRun(sid, { colours, apply_mode: applyMode, max_iterations: maxIterations });
+      runRequestedRef.current = true;
       await reconcileHistory();
     } catch (err) {
       runRequestedRef.current = false;
@@ -222,7 +222,7 @@ export function AutocalCard({ sid, colours }) {
     if (!sid) return;
     try {
       const result = await api.autocalStop(sid);
-      if (result?.status === 'not_running') {
+      if (result?.status === 'not_running' && runRequestedRef.current) {
         runRequestedRef.current = false;
         setRunning(false);
         setWaiting(null);

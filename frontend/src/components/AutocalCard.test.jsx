@@ -249,6 +249,46 @@ describe('AutocalCard', () => {
     }
   });
 
+  it('ignores previous history while the run POST is pending', async () => {
+    let resolveRun;
+    api.autocalRun.mockImplementation(() => new Promise(resolve => { resolveRun = resolve; }));
+    api.autocalHistory.mockResolvedValue({ available: true, error: 'previous run failed' });
+    render(<AutocalCard sid={sid} colours={['Red']} />);
+    await screen.findByText('Not started');
+    fireEvent.click(screen.getByText('Start Autocal'));
+    await act(async () => {});
+    try {
+      const es = MockEventSource.instances[0];
+      act(() => { es.open(); });
+      await act(async () => {});
+      expect(screen.getByText('Stop')).toBeInTheDocument();
+      expect(screen.queryByText('previous run failed')).not.toBeInTheDocument();
+      expect(api.autocalHistory).not.toHaveBeenCalled();
+    } finally {
+      resolveRun?.({ status: 'running' });
+      await act(async () => {});
+    }
+  });
+
+  it('keeps running when Stop reports not_running before the run POST resolves', async () => {
+    let resolveRun;
+    api.autocalRun.mockImplementation(() => new Promise(resolve => { resolveRun = resolve; }));
+    api.autocalStop.mockResolvedValue({ status: 'not_running' });
+    render(<AutocalCard sid={sid} colours={['Red']} />);
+    await screen.findByText('Not started');
+    fireEvent.click(screen.getByText('Start Autocal'));
+    await act(async () => {});
+    try {
+      fireEvent.click(screen.getByText('Stop'));
+      await act(async () => {});
+      expect(screen.getByText('Stop')).toBeInTheDocument();
+      expect(screen.queryByText('Autocal is not running.')).not.toBeInTheDocument();
+    } finally {
+      resolveRun?.({ status: 'running' });
+      await act(async () => {});
+    }
+  });
+
   it('clears running and shows a message when Stop reports not_running', async () => {
     api.autocalStop.mockResolvedValue({ status: 'not_running' });
     render(<AutocalCard sid={sid} colours={['Red']} />);
