@@ -14,6 +14,7 @@ from .session import (
     latest_grayscale_pass,
     latest_wb_measurements,
     m_to_dict,
+    scoring_target,
 )
 
 
@@ -24,10 +25,14 @@ def report_payload(session: Dict[str, Any]) -> Dict[str, Any]:
     signal_range = session.get("signal_range", "limited")
     code_scale = session.get("code_scale", "8bit")
 
-    def stats(measurements: list) -> Dict[str, Any]:
+    # The configured `target` is still what the payload reports; scoring uses
+    # the measured reference peak (#723).
+    score_target = scoring_target(session, target)
+
+    def stats(measurements: list, ref_target: Any = score_target) -> Dict[str, Any]:
         if not measurements:
             return {"avg_de": None, "max_de": None, "measurements": [], "invalid_count": 0}
-        items = [m_to_dict(m, target, signal_range, code_scale) for m in measurements]
+        items = [m_to_dict(m, ref_target, signal_range, code_scale) for m in measurements]
         valid = [item["delta_e"] for item in items if item["delta_e"] is not None]
         invalid_count = sum(1 for item in items if item["delta_e"] is None)
         return {
@@ -38,7 +43,7 @@ def report_payload(session: Dict[str, Any]) -> Dict[str, Any]:
         }
 
     def gamma_stats(measurements: list) -> Dict[str, Any]:
-        items = [m_to_dict(m, target, signal_range, code_scale) for m in measurements]
+        items = [m_to_dict(m, score_target, signal_range, code_scale) for m in measurements]
         gammas = [item["effective_gamma"] for item in items if item.get("effective_gamma") is not None]
         return {
             "avg_gamma": round(sum(gammas) / len(gammas), 3) if gammas else None,
@@ -84,8 +89,11 @@ def report_payload(session: Dict[str, Any]) -> Dict[str, Any]:
             detect_sessions=False,
         )
 
-    pre = stats(latest_pre)
-    post = stats(latest_post)
+    pre = stats(
+        latest_pre,
+        scoring_target(session, target, ramp=latest_pre, use_luminance_step=False),
+    )
+    post = stats(latest_post, scoring_target(session, target, ramp=latest_post))
     wb = stats([m for m in latest_wb.values() if m is not None])
     cms = stats(list(latest_cms.values()))
     gamma = gamma_stats(latest_gamma)
