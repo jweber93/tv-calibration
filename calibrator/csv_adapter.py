@@ -1,6 +1,6 @@
 import logging
 from typing import List, Dict, Any, Optional
-from datetime import datetime, timezone
+from datetime import datetime
 
 from calcore.models import Patch
 from calibrator.session import CalibrationTarget
@@ -107,7 +107,8 @@ def patches_to_session_buckets(
         "post_measurements": [],
     }
 
-    now_iso = datetime.now(timezone.utc).isoformat()
+    # Match ZRO's naive local wall-clock timestamp convention (#721).
+    now_iso = datetime.now().isoformat()
     decode_range = "full10" if (signal_range == "full" and code_scale == "10bit") else signal_range
 
     for patch in patches:

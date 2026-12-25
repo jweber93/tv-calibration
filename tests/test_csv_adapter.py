@@ -414,3 +414,14 @@ class TestMidWorkflowGrayscaleNotRoutedToLum:
         patches = [_gray_patch("White", 235)]
         result = patches_to_session_buckets(patches, SDR_TARGET, "white_balance")
         assert len(result["lum_measurements"]) == 1
+
+    def test_generic_rows_use_naive_local_timestamps_like_zro(self):
+        """#721: generic rows must use naive local ISO timestamps, matching ZRO."""
+        from datetime import datetime
+
+        patches = [_gray_patch("50% Gray", 128), _color_patch("Red", 255, 0, 0)]
+        result = patches_to_session_buckets(patches, SDR_TARGET, "gamma")
+        for bucket in ("gamma_measurements", "cms_measurements"):
+            ts = result[bucket][0]["timestamp"]
+            parsed = datetime.fromisoformat(ts)
+            assert parsed.tzinfo is None, f"{bucket} timestamp {ts!r} must be naive local"

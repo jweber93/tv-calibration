@@ -2,7 +2,7 @@
 
 import os
 import threading
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock
 
 import pytest
@@ -11,9 +11,12 @@ from fastapi import HTTPException
 from calibrator import Measurement
 from calibrator.session import (
     SessionStore,
+    _latest_contiguous,
     deserialize_session,
     deserialize_measurement,
     grayscale_levels_for_ramp,
+    measurement_time_bounds,
+    parse_measurement_timestamp,
     serialize_session,
 )
 
@@ -620,3 +623,73 @@ class TestModeChangeDiscardsStaleMeasurements:
         store.jump_to_step(sid, 0)
         store.select_mode(sid, "HDR10")
         assert store.get(sid)["tv_settings"] == {}
+
+
+class TestMeasurementTimestampNormalization:
+    """#721: mixed naive local and offset-aware timestamps compare cleanly."""
+
+    def test_parse_measurement_timestamp_variants(self):
+        naive = datetime(2026, 4, 19, 14, 30, 0)
+        assert parse_measurement_timestamp(naive.isoformat()) == naive
+
+        utc_equiv = naive.astimezone(timezone.utc)
+        parsed_utc = parse_measurement_timestamp(utc_equiv.isoformat())
+        assert parsed_utc == naive
+        assert parsed_utc.tzinfo is None
+
+        z_str = utc_equiv.isoformat().replace("+00:00", "Z")
+        assert parse_measurement_timestamp(z_str) == naive
+
+        plus2 = naive.astimezone(timezone(timedelta(hours=2)))
+        assert parse_measurement_timestamp(plus2.isoformat()) == naive
+
+        assert parse_measurement_timestamp(None) is None
+        assert parse_measurement_timestamp("") is None
+        assert parse_measurement_timestamp("not-a-timestamp") is None
+
+    def test_latest_contiguous_handles_mixed_naive_and_aware(self):
+        base = datetime(2026, 4, 19, 14, 30, 0)
+        old = Measurement(timestamp=(base - timedelta(minutes=10)).isoformat(), label="old")
+        m1 = Measurement(timestamp=base.isoformat(), label="m1")
+        m2 = Measurement(
+            timestamp=(base + timedelta(seconds=5)).astimezone(timezone.utc).isoformat(),
+            label="m2",
+        )
+        m3 = Measurement(
+            timestamp=(base + timedelta(seconds=10)).astimezone(timezone(timedelta(hours=-5))).isoformat(),
+            label="m3",
+        )
+        run = _latest_contiguous([old, m1, m2, m3], stop_on_out_of_order=True)
+        assert [m.label for m in run] == ["m1", "m2", "m3"]
+
+    def test_latest_contiguous_stops_on_out_of_order_across_naive_and_aware(self):
+        base = datetime(2026, 4, 19, 14, 30, 0)
+        later_naive = Measurement(
+            timestamp=(base + timedelta(seconds=30)).isoformat(), label="later"
+        )
+        earlier_aware = Measurement(
+            timestamp=base.astimezone(timezone.utc).isoformat(), label="earlier"
+        )
+        run = _latest_contiguous([later_naive, earlier_aware], stop_on_out_of_order=True)
+        assert [m.label for m in run] == ["earlier"]
+
+    def test_measurement_time_bounds_compares_mixed_timestamps_chronologically(self):
+        base = datetime(2026, 4, 19, 14, 30, 0)
+        # An offset +05:00 string starts with a later local wall-clock hour (e.g. 19:30)
+        # even though it represents an earlier instant than base + 10s.
+        earlier_offset = (base - timedelta(seconds=5)).astimezone(
+            timezone(timedelta(hours=5))
+        ).isoformat()
+        later_naive = (base + timedelta(seconds=10)).isoformat()
+        bounds = measurement_time_bounds(
+            {"gamma_measurements": [{"timestamp": later_naive}, {"timestamp": earlier_offset}]}
+        )
+        assert bounds["measurement_start"] == earlier_offset
+        assert bounds["measurement_end"] == later_naive
+
+    def test_measurement_time_bounds_unparseable_fallback(self):
+        bounds = measurement_time_bounds(
+            {"gamma_measurements": [{"timestamp": "b-raw"}, {"timestamp": "a-raw"}]}
+        )
+        assert bounds["measurement_start"] == "a-raw"
+        assert bounds["measurement_end"] == "b-raw"
