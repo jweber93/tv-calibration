@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 import server
 from calcore.colour import xyY_to_xyz
 from calcore.models import SDR_TARGET, Measurement
-from calibrator.utils import get_phase_measurements
+from calibrator.utils import get_phase_measurements, get_phase_patch_count
 
 D65 = (0.3127, 0.3290)
 HEADER = "Date and time\tR\tG\tB\tY\tx\ty\tmsec"
@@ -39,6 +39,7 @@ POST_RAMP = _ramp(120.0, 2.2, D65)
 WHITE = [(255, 255, 255, 120.0, *D65)]
 WB = [(v, v, v, 120.0 * (v / 255) ** 2.2, *D65) for v in (204, 77)]
 GAMMA = [(v, v, v, 120.0 * (v / 255) ** 2.2, *D65) for v in (51, 102, 153, 204)]
+RAMP21 = [round(pct * 255 / 100) for pct in range(0, 101, 5)]
 CMS = [
     (255, 0, 0, 25.5, 0.64, 0.33),
     (0, 255, 0, 85.8, 0.30, 0.60),
@@ -393,12 +394,36 @@ def test_selector_takes_trailing_untimestamped_readings_as_latest(stamp):
     assert _picked(session) == [(0, 0.0), (255, 120.0)]
 
 
-def test_selector_partial_remeasure_keeps_the_rest_of_the_ramp():
-    ramp = [_m(v, float(i), f"2024-01-01T10:00:{i:02d}") for i, v in enumerate(LEVELS)]
-    repatch = _m(128, 99.0, "2024-01-01T11:00:00")
-    picked = dict(_picked({"step": "report", "post_measurements": [*ramp, repatch]}))
-    assert sorted(picked) == LEVELS
-    assert picked[128] == 99.0
+def _stamped(levels, peak, stamp):
+    return [
+        _m(v, peak * (v / 255) ** 2.2, f"{stamp}:{i:02d}" if stamp else "")
+        for i, v in enumerate(levels)
+    ]
+
+
+@pytest.mark.parametrize(
+    "steps,older,newer",
+    [
+        # Latest pass misses a level of the configured ramp (90%).
+        (11, (LEVELS, "2026-01-01T10:00"), (LEVELS[:9] + LEVELS[10:], "2026-01-01T11:00")),
+        # Complete 11-point pass while the setting asks for 21.
+        (21, (RAMP21, "2026-01-01T10:00"), (LEVELS, "2026-01-01T11:00")),
+        # Partial older export appended after a newer one.
+        (11, (LEVELS, "2026-01-01T10:00"), ([0, 128, 255], "2024-01-01T10:00")),
+        # Partial untimestamped pass appended after a timed one.
+        (11, (LEVELS, "2026-01-01T10:00"), ([0, 255], "")),
+        # Single-patch re-measure: analysed alone, as /report does.
+        (11, (LEVELS, "2026-01-01T10:00"), ([128], "2026-01-01T11:00")),
+    ],
+)
+def test_selector_never_pulls_an_earlier_pass_into_the_latest(steps, older, newer):
+    latest = _stamped(newer[0], 120.0, newer[1])
+    session = {
+        "step": "report",
+        "grayscale_ramp_steps": steps,
+        "post_measurements": [*_stamped(older[0], 250.0, older[1]), *latest],
+    }
+    assert _picked(session) == [(m.stimulus_rgb[0], m.Y) for m in latest]
 
 
 @pytest.mark.parametrize("bad", [0.0, float("nan"), float("inf")])
@@ -412,6 +437,78 @@ def test_invalid_earlier_white_is_not_used_as_a_reference(bad):
         ],
     }
     assert _picked(session) == [(128, 22.0)]
+
+
+@pytest.mark.parametrize(
+    "nits,source", [(250.0, "llm"), (131.0, "llm"), (50.0, "llm"), (125.0, "converged")]
+)
+def test_sdr_luminance_is_judged_against_the_configured_target(client, monkeypatch, nits, source):
+    sid = _at(client, "luminance")
+    _import(client, sid, 20, [(255, 255, 255, nits, *D65)])
+    urlopen = _fake_urlopen(monkeypatch)
+
+    assert _next_settings(client, sid)["source"] == source
+    gate = client.get(f"/api/session/{sid}").json()["quality_gates"]["luminance"]
+    assert gate["passed"] is (source == "converged")
+    if source == "llm":
+        prompt = json.loads(urlopen.call_args.args[0].data)["messages"][-1]["content"]
+        assert f'"measured_peak_y": {nits}' in prompt
+        assert '"target_peak_y": 120' in prompt
+
+
+def test_llm_run_at_luminance_sends_reading_and_target(client, monkeypatch):
+    sid = _at(client, "luminance")
+    _import(client, sid, 20, [(255, 255, 255, 250.0, *D65)])
+    _configure(client, sid)
+    urlopen = _fake_urlopen(monkeypatch)
+    monkeypatch.setattr(server, "threading", SimpleNamespace(Thread=_InlineThread))
+
+    assert client.post(f"/api/session/{sid}/llm/run").status_code == 200
+
+    prompt = json.loads(urlopen.call_args.args[0].data)["messages"][-1]["content"]
+    assert '"measured_peak_y": 250.0' in prompt
+    assert '"target_peak_y": 120' in prompt
+
+
+@pytest.mark.parametrize("code", [191, 217])
+def test_wb_scores_the_latest_reading_of_each_role(client, monkeypatch, code):
+    sid = _at(client, "white_balance")
+    _import(client, sid, 20, [(code, code, code, 70.0, *TINT)])
+    _import(client, sid, 21, WB)
+    seen = _spy_analyze(monkeypatch)
+    _fake_urlopen(monkeypatch)
+
+    assert _next_settings(client, sid)["source"] == "converged"
+    assert _rows(seen[-1].patches) == _expected(WB)
+
+
+def test_two_gain_readings_do_not_complete_white_balance(client, monkeypatch):
+    sid = _at(client, "white_balance")
+    _import(client, sid, 20, [(191, 191, 191, 63.0, *D65), WB[0]])
+
+    assert _llm_run_calls(client, monkeypatch, sid) == 0
+
+
+def test_gamma_scores_only_the_workflow_levels(client, monkeypatch):
+    sid = _at(client, "gamma")
+    off = [(v, v, v, 120.0 * (v / 255) ** 2.6, *D65) for v in (77, 128, 179)]
+    _import(client, sid, 20, sorted([*GAMMA, *off]))
+    seen = _spy_analyze(monkeypatch)
+    _fake_urlopen(monkeypatch)
+
+    assert _next_settings(client, sid)["source"] == "converged"
+    assert _rows(seen[-1].patches) == _expected(GAMMA)
+
+
+def test_off_level_gamma_readings_do_not_complete_the_step(client, monkeypatch):
+    sid = _at(client, "gamma")
+    _import(client, sid, 20, [_bt1886(v, black=0.0) for v in (13, 26, 38, 64)])
+
+    assert _llm_run_calls(client, monkeypatch, sid) == 0
+
+
+def test_color_tuner_without_tv_key_keeps_the_sweep_heuristic():
+    assert get_phase_patch_count({"step": "color_tuner"}) is None
 
 
 # ── selector unit behaviour ──────────────────────────────────────────────────
@@ -445,19 +542,6 @@ def test_selector_takes_latest_contiguous_pass():
             _m(0, 0.0, "2024-01-01T11:00:00"),
             _m(128, 22.0, "2024-01-01T11:00:05"),
             _m(255, 120.0, "2024-01-01T11:00:10"),
-        ],
-    }
-    assert _picked(session) == [(0, 0.0), (128, 22.0), (255, 120.0)]
-
-
-def test_selector_keeps_references_when_latest_pass_is_a_repatch():
-    session = {
-        "step": "report",
-        "post_measurements": [
-            _m(0, 0.0, "2024-01-01T10:00:00"),
-            _m(128, 50.0, "2024-01-01T10:00:05"),
-            _m(255, 120.0, "2024-01-01T10:00:10"),
-            _m(128, 22.0, "2024-01-01T11:00:00"),
         ],
     }
     assert _picked(session) == [(0, 0.0), (128, 22.0), (255, 120.0)]

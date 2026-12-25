@@ -14,6 +14,7 @@ from calcore.eotf import (
     pq_inverse_eotf,
     pq_target_nits,
 )
+from calcore.models import CalMode
 
 
 def delta_xy(measured_xy, target_xy) -> float:
@@ -257,9 +258,6 @@ _PHASE_BUCKETS = {
 }
 
 
-_RAMP_BUCKETS = ("pre_measurements", "post_measurements")
-
-
 def _decode_range(session: dict) -> str:
     signal_range = session.get("signal_range", "auto")
     if signal_range == "full" and session.get("code_scale") == "10bit":
@@ -294,47 +292,23 @@ def _latest_pass(bucket: list) -> list:
     return untimed[::-1] or _latest_contiguous(bucket, stop_on_out_of_order=True)
 
 
-def _ramp_pass(session: dict, bucket: list) -> list:
-    """Latest ramp pass; a partial re-measure is laid over the earlier readings."""
-    from .session import grayscale_levels_for_ramp, validate_peak_luminance
-
-    decode_range = _decode_range(session)
-    run = _latest_pass(bucket)
-    levels = grayscale_levels_for_ramp(session.get("grayscale_ramp_steps", 11))
-    covered = set()
-    for m in run:
-        pct = _gray_level(m, decode_range)
-        if pct is not None:
-            covered.add(min(levels, key=lambda level: abs(pct - level)))
-    if len(covered) == len(levels):
-        return _latest_by_patch(run)
-
-    target = session.get("target")
-
-    def usable(m) -> bool:
-        pct = _gray_level(m, decode_range)
-        if pct is not None and pct >= 99.5 and target is not None:
-            return validate_peak_luminance(m.Y, target)["valid"]
-        return math.isfinite(m.Y) and m.Y >= 0
-
-    # The newest reading of a patch is kept even if implausible; an implausible
-    # older one is never pulled back in.
-    merged = _latest_by_patch([m for m in bucket if m in run or usable(m)])
-    return sorted(merged, key=lambda m: _gray_level(m, decode_range) or 0.0)
-
-
 def get_phase_measurements(session: dict) -> list:
     """Return the readings to score for the session's current step (#726).
 
-    Ramps: the latest pass, completed from earlier readings of the same ramp
-    when it is only a partial re-measure. White balance and colour tuner are
-    adjusted one patch at a time, so each patch's latest reading counts.
-    ``suggested_patches`` also carries the colour readings. The white and black
-    the readings are normalised against come from ``get_phase_references``.
+    Ramps: the latest pass only, as ``/report`` scores it. An earlier pass is
+    never blended in; ``get_phase_references`` supplies a missing white or
+    black. White balance counts the latest gain and offset readings, colour
+    tuner the latest reading of each colour, and gamma the latest pass at the
+    workflow's levels. ``suggested_patches`` also carries the colour readings.
     Empty when the current step has nothing measured.
     """
     # Imported here because calibrator.session imports this module.
-    from .session import latest_cms_measurements
+    from .session import (
+        gamma_levels_for_session,
+        latest_cms_measurements,
+        latest_gamma_pass,
+        latest_wb_measurements,
+    )
 
     step = session.get("step")
     key = _PHASE_BUCKETS.get(step)
@@ -349,13 +323,20 @@ def get_phase_measurements(session: dict) -> list:
         return []
 
     if key == "wb_measurements":
-        return _latest_by_patch(bucket)
+        roles = [m for m in latest_wb_measurements(bucket).values() if m is not None]
+        return roles or _latest_by_patch(bucket)
     if key == "cms_measurements":
         return list(latest_cms_measurements(bucket).values())
-    if key not in _RAMP_BUCKETS:
-        return _latest_by_patch(_latest_pass(bucket))
+    if key == "gamma_measurements":
+        return latest_gamma_pass(
+            _latest_pass(bucket),
+            gamma_levels_for_session(session),
+            session.get("signal_range", "auto"),
+            session.get("code_scale", "8bit"),
+            detect_sessions=False,
+        )
 
-    selected = _ramp_pass(session, bucket)
+    selected = _latest_by_patch(_latest_pass(bucket))
     if step == "suggested_patches":
         cms = session.get("cms_measurements") or []
         selected += latest_cms_measurements(cms).values()
@@ -365,16 +346,23 @@ def get_phase_measurements(session: dict) -> list:
 def get_phase_references(session: dict, measurements: list) -> dict:
     """``analyze()`` keyword arguments for white/black measured outside *measurements*.
 
-    The adjustment steps are normalised like ``/report``: the luminance step's
-    white (#723) and the measured black floor (#724), neither of them scored.
-    A ramp supplies its own unless it lacks a plausible white or a black.
+    The SDR luminance step judges absolute level, so its white is scored
+    against the configured peak; HDR peak is panel-limited. The adjustment
+    steps are normalised like ``/report``: the luminance step's white (#723)
+    and the measured black floor (#724), neither of them scored. A ramp
+    supplies its own unless it lacks a plausible white or a black.
     """
     from .session import measured_black_nits, reference_peak_nits, validate_peak_luminance
 
     target = session.get("target")
     step = session.get("step")
-    if target is None or (step == "luminance" and session.get("lum_measurements")):
+    if target is None:
         return {}
+    if step == "luminance":
+        if target.mode == CalMode.SDR:
+            return {"reference_peak_y": target.peak_luminance_nits}
+        if session.get("lum_measurements"):
+            return {}
     if step in ("white_balance", "gamma", "color_tuner"):
         return {
             "reference_peak_y": reference_peak_nits(session, target),
@@ -408,7 +396,8 @@ def get_phase_patch_count(session: dict):
     if step == "gamma":
         return len(gamma_levels_for_session(session))
     if step == "color_tuner":
-        return len(TV_PROFILES[session["tv_key"]].CMS_COLOURS)
+        profile = TV_PROFILES.get(session.get("tv_key"))
+        return len(profile.CMS_COLOURS) if profile else None
     return None
 
 

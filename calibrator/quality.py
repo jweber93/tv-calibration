@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Dict, Optional
 
+from calcore.llm import LUMINANCE_GATE_PCT
 from calcore.models import CalibrationTarget, CalMode
 from .profiles import TVProfile
 from .guidance import measurement_stimulus_pct
@@ -23,7 +24,7 @@ from .utils import gamma_from_luminance
 QG_WB_DE_THRESHOLD = 1.5
 QG_CMS_DE_THRESHOLD = 3.0
 QG_GAMMA_THRESHOLD = 0.05
-QG_LUMINANCE_PCT = 5.0
+QG_LUMINANCE_PCT = LUMINANCE_GATE_PCT
 
 
 def step_quality(

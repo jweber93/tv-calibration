@@ -536,10 +536,12 @@ The assistant system has four integrated capabilities:
 
 The LLM paths (step guidance, `llm/run`, `suggested-patches`, `next-settings`) analyse only the current step's readings; pre- and post-calibration ramps are never mixed. A step with nothing measured yet returns `400` (the luminance step falls back to the pre-cal ramp).
 
-- **Ramps:** the latest pass. A partial re-measure is laid over the earlier readings of the same ramp.
-- **White balance and Color Tuner:** the latest reading of each patch, so re-measuring one patch keeps the others. `suggested-patches` also gets the latest colour readings.
+- **Ramps:** the latest pass only, as in the report. A partial re-measure is analysed on its own; a missing white or black is taken from the luminance step or the measured black floor, and is not scored.
+- **SDR luminance step:** white is judged against the configured peak, and counts as converged only within the quality gate's ±5%. The prompt carries both the reading and the target. HDR peak stays panel-limited.
+- **White balance:** the latest gain and offset readings. **Color Tuner:** the latest reading of each colour; `suggested-patches` also gets these.
+- **Gamma:** the latest pass, limited to the workflow's levels.
 - **White balance, gamma and Color Tuner** are normalised against the luminance step's white and the measured black floor (as in the report); neither is scored as a patch.
-- **Automatic insight and `llm/run`** wait until the step is complete: 1 reading for luminance, 2 for white balance, the gamma workflow's level count, 6 colours for Color Tuner, and at least 5 patches for ramps.
+- **Automatic insight and `llm/run`** wait until the step is complete: 1 reading for luminance, gain and offset for white balance, the gamma workflow's level count, 6 colours for Color Tuner, and at least 5 patches for ramps.
 
 Configure under the **AI Assistant** section on the Prepare page. All AI features are non-blocking — the workflow runs fully without an LLM endpoint configured.
 
