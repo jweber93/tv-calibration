@@ -11,6 +11,14 @@ from .colour import xyY_to_xyz
 from .models import Patch
 
 
+class ParsedPatches(list):
+    """Parsed patches with the number of non-empty rows skipped."""
+
+    def __init__(self, patches: List[Patch], unknown_rows: int):
+        super().__init__(patches)
+        self.unknown_rows = unknown_rows
+
+
 def parse_float(s: str) -> float:
     """Reject non-finite measurements before conversion or session storage."""
     value = float(s.strip().replace("ms", ""))
@@ -84,6 +92,7 @@ def parse_measurement_csv(
     format: Literal["xyY", "XYZ"] = None,  # type: ignore[assignment]
 ) -> List[Patch]:
     patches: List[Patch] = []
+    unknown_rows = 0
     # Normalize input to raw string lines
     if isinstance(source, bytes):
         raw = source.decode("utf-8-sig")
@@ -105,27 +114,61 @@ def parse_measurement_csv(
     header_like = bool(re.search(r"[A-Za-z]", first_nonempty)) and "," in first_nonempty
 
     if header_like:
-        reader = csv.DictReader(raw_lines)
+        reader = csv.DictReader(line for line in raw_lines if line.strip())
+        columns = [name.strip() for name in (reader.fieldnames or []) if name]
+        normalized_headers = {name.lower() for name in columns}
+        raw_headers = set(columns)
+        has_stimulus = all(
+            any(alias in normalized_headers for alias in aliases)
+            for aliases in (
+                ("r_target", "stimulus_r", "r"),
+                ("g_target", "stimulus_g", "g"),
+                ("b_target", "stimulus_b", "b"),
+            )
+        )
+        if not has_stimulus or not (
+            {"x", "y", "z"} <= normalized_headers
+            or {"y_measured", "x_measured", "y_measured_2"} <= normalized_headers
+            or {"y", "x", "y2"} <= normalized_headers
+            or {"Y", "x", "y"} <= raw_headers
+        ):
+            raise ValueError(
+                "Unrecognized CSV header columns: " + ", ".join(columns)
+            )
+
         for row in reader:
             keys = {
                 k.lower().strip(): v
                 for k, v in row.items()
                 if k is not None and v is not None
             }
+            raw_keys = {
+                k.strip(): v
+                for k, v in row.items()
+                if k is not None and v is not None
+            }
             if not keys:
+                unknown_rows += 1
                 continue
 
             rt = keys.get("r_target") or keys.get("stimulus_r") or keys.get("r")
             gt = keys.get("g_target") or keys.get("stimulus_g") or keys.get("g")
             bt = keys.get("b_target") or keys.get("stimulus_b") or keys.get("b")
             if rt is None or gt is None or bt is None:
+                unknown_rows += 1
                 continue
 
             r = parse_int(rt)
             g = parse_int(gt)
             b = parse_int(bt)
 
-            if all(k in keys for k in ("x", "y", "z")):
+            if all(k in raw_keys for k in ("Y", "x", "y")):
+                Y = parse_float(raw_keys["Y"])
+                x = parse_float(raw_keys["x"])
+                y = parse_float(raw_keys["y"])
+                meas_xyz = _xyY_to_finite_xyz(x, y, Y)
+                meas_yxy = (Y, x, y)
+            elif all(k in keys for k in ("x", "y", "z")):
                 meas_xyz = (
                     parse_float(keys["x"]),
                     parse_float(keys["y"]),
@@ -145,6 +188,7 @@ def parse_measurement_csv(
                 meas_xyz = _xyY_to_finite_xyz(x, y, Y)
                 meas_yxy = (Y, x, y)
             else:
+                unknown_rows += 1
                 continue
 
             patches.append(
@@ -158,7 +202,7 @@ def parse_measurement_csv(
                     kind="grayscale" if r == g == b else "color",
                 )
             )
-        return patches
+        return ParsedPatches(patches, unknown_rows)
 
     if format is None:
         raise ValueError(
@@ -172,8 +216,10 @@ def parse_measurement_csv(
             continue
         parts = [p.strip() for p in line.split(",")]
         if len(parts) < 7:
+            unknown_rows += 1
             continue
         if not all(is_number(parts[i]) for i in (1, 2, 3, 4, 5, 6)):
+            unknown_rows += 1
             continue
 
         r = parse_int(parts[1])
@@ -197,4 +243,4 @@ def parse_measurement_csv(
             )
         )
 
-    return patches
+    return ParsedPatches(patches, unknown_rows)

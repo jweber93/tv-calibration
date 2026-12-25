@@ -2577,6 +2577,9 @@ class SessionStore:
         except Exception as exc:
             raise HTTPException(400, f"Generic CSV parse error: {exc}") from exc
 
+        if not patches:
+            raise HTTPException(400, "No valid measurement rows found in generic CSV.")
+
         with self._lock:
             session = self.get(sid)
             bucket_map = patches_to_session_buckets(
@@ -2598,6 +2601,6 @@ class SessionStore:
             colour_sessions=sum(1 for p in patches if not p.is_grayscale),
             grayscale_sessions=sum(1 for p in patches if p.is_grayscale),
             session_breaks=0,
-            unknown_rows=0,
+            unknown_rows=getattr(patches, "unknown_rows", 0),
             raw_rows=[],
         )

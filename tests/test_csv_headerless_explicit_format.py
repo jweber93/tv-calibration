@@ -66,6 +66,24 @@ class HeaderlessExplicitFormatTests(unittest.TestCase):
         # If misclassified as xyY, meas_yxy would be set
         self.assertIsNone(patches[0].meas_yxy)
 
+    def test_headered_plain_xyy_preserves_uppercase_luminance(self):
+        csv_text = "R,G,B,Y,x,y\n128,128,128,100,0.3127,0.3290\n"
+        patches = parse_measurement_csv(csv_text)
+        self.assertEqual(len(patches), 1)
+        self.assertEqual(patches[0].meas_yxy, (100.0, 0.3127, 0.3290))
+
+    def test_blank_lines_around_headered_csv_are_ignored(self):
+        csv_text = "\nR,G,B,Y,x,y\n\n128,128,128,100,0.3127,0.3290\n\n"
+        patches = parse_measurement_csv(csv_text)
+        self.assertEqual(len(patches), 1)
+        self.assertEqual(patches[0].meas_yxy, (100.0, 0.3127, 0.3290))
+
+    def test_unknown_header_raises_with_columns(self):
+        with self.assertRaises(ValueError) as ctx:
+            parse_measurement_csv("foo,bar\n1,2\n")
+        self.assertIn("foo", str(ctx.exception))
+        self.assertIn("bar", str(ctx.exception))
+
 
 if __name__ == "__main__":
     unittest.main()

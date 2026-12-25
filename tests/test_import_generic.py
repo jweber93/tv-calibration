@@ -146,26 +146,22 @@ class TestGenericImportHappyPath:
 
 
 class TestGenericImportEmptyCsv:
-    def test_empty_file_returns_200_with_zero_rows(self, client, session_id):
-        """Empty CSV is tolerated — returns 200 with zero parsed rows."""
+    def test_empty_file_returns_400(self, client, session_id):
+        """Empty CSV has no usable measurements and must not report success."""
         _advance_to_pre_grayscale(client, session_id)
 
         resp = _upload_generic(client, session_id, b"")
-        assert resp.status_code == 200
+        assert resp.status_code == 400
+        assert "No valid measurement rows" in resp.json().get("detail", "")
 
-        summary = resp.json()["import_summary"]
-        assert summary["total_rows"] == 0
-
-    def test_header_only_returns_200_with_zero_rows(self, client, session_id):
-        """CSV with only a header row should succeed but produce zero measurements."""
+    def test_header_only_returns_400(self, client, session_id):
+        """A recognized header without data rows is still an empty import."""
         _advance_to_pre_grayscale(client, session_id)
 
         csv = "r_target,g_target,b_target,X,Y,Z\n"
         resp = _upload_generic(client, session_id, csv.encode())
-        assert resp.status_code == 200
-
-        summary = resp.json()["import_summary"]
-        assert summary["total_rows"] == 0
+        assert resp.status_code == 400
+        assert "No valid measurement rows" in resp.json().get("detail", "")
 
 
 class TestGenericImportMalformedCsv:
@@ -176,24 +172,35 @@ class TestGenericImportMalformedCsv:
         resp = _upload_generic(client, session_id, b"\x00\x01\x02\xff\xfe")
         assert resp.status_code == 400
 
-    def test_unparseable_text_csv_returns_200_zero_rows(self, client, session_id):
-        """Text that doesn't match CSV format returns 200 with zero rows (tolerant parser)."""
+    def test_unparseable_text_csv_returns_400(self, client, session_id):
+        """Text with no usable measurement rows returns 400."""
         _advance_to_pre_grayscale(client, session_id)
 
         resp = _upload_generic(client, session_id, b"this is not csv data at all\n")
-        assert resp.status_code == 200
-        summary = resp.json()["import_summary"]
-        assert summary["total_rows"] == 0
+        assert resp.status_code == 400
 
-    def test_csv_missing_measurement_columns(self, client, session_id):
-        """CSV with stimulus columns but no measurement data should be handled gracefully."""
+    def test_csv_missing_measurement_columns_returns_400(self, client, session_id):
+        """An unknown header layout is rejected with its columns in the error."""
         _advance_to_pre_grayscale(client, session_id)
 
         csv = "r_target,g_target,b_target\n128,128,128\n"
         resp = _upload_generic(client, session_id, csv.encode())
+        assert resp.status_code == 400
+        assert "r_target" in resp.json().get("detail", "")
+
+    def test_skipped_rows_are_counted(self, client, session_id):
+        """Rows without a recognized measurement layout are reported as unknown."""
+        _advance_to_pre_grayscale(client, session_id)
+
+        csv = _headered_csv([
+            (128, 128, 128, 5.0, 6.0, 4.0),
+            (129, 129, 129),
+        ])
+        resp = _upload_generic(client, session_id, csv.encode())
         assert resp.status_code == 200
         summary = resp.json()["import_summary"]
-        assert summary["total_rows"] == 0
+        assert summary["total_rows"] == 1
+        assert summary["unknown_rows"] == 1
 
 
 class TestGenericImportGrayscaleOnly:
