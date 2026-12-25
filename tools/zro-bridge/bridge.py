@@ -323,6 +323,10 @@ async def trigger_measure_sequence(body: dict, request: Request):
 
     Returns: {"accepted": int, "results": [...]}
 
+    With backend="argyll" each successful result carries X, Y, Z, x, y.  The
+    patch RGB is not sent to any pattern generator, so a reading describes
+    whatever was on screen, not the requested colour.
+
     Stops before the next patch if the client has disconnected.
     """
     patches = body.get("patches", [])
@@ -389,6 +393,8 @@ async def trigger_measure_sequence(body: dict, request: Request):
             "ok": result.get("ok", False),
             "error": result.get("error"),
             "warning": result.get("warning") if result.get("ok") else None,
+            # Only the argyll backend reads the meter here; the others just trigger it.
+            **{k: result[k] for k in ("X", "Y", "Z", "x", "y") if result.get("ok") and k in result},
         })
 
         if not result.get("ok"):

@@ -707,6 +707,7 @@ def serialize_session(s: Dict[str, Any]) -> Dict[str, Any]:
             serialize_measurement(m) for m in s["gamma_measurements"]
         ],
         "cms_measurements": [serialize_measurement(m) for m in s["cms_measurements"]],
+        "sequence_readings": s.get("sequence_readings", []),
         "peak_luminance": s["peak_luminance"],
         "created_at": s["created_at"],
         "last_accessed_at": s.get("last_accessed_at", s["created_at"]),
@@ -779,6 +780,7 @@ def deserialize_session(data: Dict[str, Any]) -> Dict[str, Any]:
         "cms_measurements": [
             deserialize_measurement(m) for m in data.get("cms_measurements", [])
         ],
+        "sequence_readings": list(data.get("sequence_readings", [])),
         "peak_luminance": data.get("peak_luminance", 0.0),
         "created_at": data.get("created_at", current_time),
         "last_accessed_at": data.get(
@@ -1456,6 +1458,7 @@ def session_view(s: Dict[str, Any]) -> Dict[str, Any]:
         "pattern_generator": s.get("pattern_generator", "lightspace_connect"),
         "grayscale_ramp_steps": s.get("grayscale_ramp_steps", 11),
         "quality_gates": step_quality(s, tv),
+        "sequence_reading_count": len(s.get("sequence_readings", [])),
         "repass_count": s.get("repass_count", 0),
         "adjustment_round_count": len(s.get("llm_adjustment_rounds", [])),
         "llm_config": {
@@ -1774,6 +1777,9 @@ def repass_phase_used(session: Dict[str, Any], step: str) -> int:
     return int((session.get("repass_phase_counts") or {}).get(target, 0))
 
 
+MAX_SEQUENCE_READINGS = 1000
+
+
 class SessionStore:
     def __init__(
         self,
@@ -1873,6 +1879,36 @@ class SessionStore:
                         "Could not load session from %s — file may be corrupt", path
                     )
 
+    def add_sequence_readings(self, sid: str, results: List[Dict[str, Any]]) -> None:
+        """Keep the XYZ readings from a patch-sequence run.
+
+        They are stored apart from the measurement buckets and never analysed:
+        the bridge does not yet display the requested patch (#540), so only
+        ``requested_*`` says what was asked for.  A session deleted mid-run is
+        ignored so the caller still gets its results.
+        """
+        readings = [
+            {
+                "timestamp": now().isoformat(),
+                "requested_label": r.get("label"),
+                "requested_rgb": r.get("rgb"),
+                **{k: r[k] for k in ("X", "Y", "Z", "x", "y")},
+            }
+            for r in results
+            if r.get("ok") and all(k in r for k in ("X", "Y", "Z", "x", "y"))
+        ]
+        if not readings:
+            return
+        with self._lock:
+            session = self.sessions.get(sid)
+            if session is None:
+                return
+            for reading in readings:
+                reading["mode"] = session.get("mode")
+            kept = session.get("sequence_readings", []) + readings
+            session["sequence_readings"] = kept[-MAX_SEQUENCE_READINGS:]
+            self.save_session(sid)
+
     def get(self, sid: str) -> Dict[str, Any]:
         with self._lock:
             self.evict_expired_sessions()
@@ -1937,6 +1973,7 @@ class SessionStore:
             "repass_count": 0,
             "repass_phase_counts": {},
             "llm_adjustment_rounds": [],
+            "sequence_readings": [],
             "session_warnings": [],
         }
             return self.sessions[sid]

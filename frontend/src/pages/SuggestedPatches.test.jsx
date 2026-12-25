@@ -29,4 +29,18 @@ describe('SuggestedPatches', () => {
     await api.runSuggestedPatches('s1', Array(30).fill(patches[0]));
     expect(timers).toHaveBeenCalledWith(expect.any(Function), 30000 + 30 * 25000);
   });
+
+  it('says saved readings are not analysed', async () => {
+    render(
+      <SuggestedPatches
+        session={{ id: 's1' }}
+        getSuggestedPatches={vi.fn().mockResolvedValue({ optimization: { patches } })}
+        runSuggestedPatches={vi.fn().mockResolvedValue({
+          accepted: 1, succeeded: 1, complete: true, results: [{ label: 'p1', ok: true, Y: 28.4 }],
+        })}
+      />,
+    );
+    fireEvent.click(await screen.findByText('Run These Patches'));
+    expect(await screen.findByText(/not used in analysis/)).toBeTruthy();
+  });
 });

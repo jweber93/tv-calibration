@@ -108,7 +108,10 @@ directly and returns XYZ synchronously.
 
 Body: `{"patches": [{nits, r, g, b, priority, label, rationale}, ...]}`
 (max 200). Sends each patch's RGB stimulus and triggers a measurement per
-patch, sequentially. Returns `{"accepted": int, "results": [...]}`. The
+patch, sequentially. Returns `{"accepted": int, "results": [...]}`; with the
+`argyll` backend each successful result carries `X`, `Y`, `Z`, `x`, `y`. The
+patch RGB is not yet sent to a pattern generator, so a reading describes what
+was on screen, not the requested colour. The
 sequence stops before the next patch if the client disconnects.
 
 ## Releasing (maintainers)
