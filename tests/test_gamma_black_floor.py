@@ -15,10 +15,11 @@ from unittest.mock import patch
 
 import pytest
 
-from calcore.eotf import pq_eotf
+from calcore.eotf import bt1886_gamma_from_luminance, pq_eotf
 from calcore.models import CalMode, CalibrationTarget
 from calibrator import HDR10_TARGET, Measurement, SDR_TARGET
 from calibrator.guidance import (
+    FINE_GAMMA_TRACKING_LEVELS,
     GAMMA_TRACKING_LEVELS,
     gamma_recommendations,
     preset_gamma_control_plan,
@@ -33,6 +34,7 @@ from calibrator.session import (
     measured_black_nits,
     session_view,
 )
+from calibrator.utils import eotf_from_luminance, gamma_from_luminance
 
 U8G = TV_PROFILES["u8g"]
 TCL = TV_PROFILES["tcl7105x"]
@@ -463,3 +465,172 @@ class TestGuidanceAndSiblingCallers:
         assert measured_black_nits(_sdr_session(pre_measurements=[bad_inf])) == 0.0
         assert measured_black_nits(_sdr_session(pre_measurements=[bad_nan])) == 0.0
         assert measured_black_nits(_sdr_session(pre_measurements=[green_patch])) == 0.0
+
+
+# ── Crushed shadow readings at or below measured black floor (#724 review) ───
+
+
+def _gray_at_nits(pct: float, y_nits: float, *, label: str, second: int = 0) -> Measurement:
+    code = _limited_code(pct)
+    x, y = D65
+    return Measurement(
+        x=x,
+        y=y,
+        Y=y_nits,
+        X=x / y * y_nits,
+        Z=(1.0 - x - y) / y * y_nits,
+        label=label,
+        stimulus_rgb=(code, code, code),
+        timestamp=f"2026-01-01T00:00:{second:02d}",
+    )
+
+
+class TestCrushedShadowGammaFloor:
+    @pytest.mark.parametrize("measured_nits", [0.101, 0.100, 0.099])
+    def test_gamma_from_luminance_boundary_around_floor(self, measured_nits):
+        """A valid crushed shadow at or below the black floor reports the same
+        8.0 upper bound as a reading just above the floor."""
+        assert gamma_from_luminance(measured_nits, PEAK_SDR, 5.0, black_nits=0.10) == pytest.approx(
+            8.0
+        )
+
+    @pytest.mark.parametrize(
+        ("measured_nits", "stimulus_pct", "black_nits"),
+        [
+            (0.101, 5.0, 0.10),
+            (0.25, 5.0, 0.10),
+            (0.50, 5.0, 0.10),
+            (0.001, 5.0, 0.0001),
+            (1.0, 20.0, 0.10),
+        ],
+    )
+    def test_readings_above_floor_retain_bisection_result(
+        self, measured_nits, stimulus_pct, black_nits
+    ):
+        expected = bt1886_gamma_from_luminance(
+            measured_nits, PEAK_SDR, stimulus_pct / 100.0, black_nits
+        )
+        assert expected is not None
+        assert gamma_from_luminance(
+            measured_nits, PEAK_SDR, stimulus_pct, black_nits=black_nits
+        ) == pytest.approx(expected, abs=1e-9)
+
+    def test_invalid_and_out_of_range_inputs_still_return_none(self):
+        # Zero and negative readings remain invalid even with a black floor.
+        assert gamma_from_luminance(0.0, PEAK_SDR, 5.0, black_nits=0.10) is None
+        assert gamma_from_luminance(-0.01, PEAK_SDR, 5.0, black_nits=0.10) is None
+
+        # Non-finite inputs remain invalid.
+        for bad in (float("nan"), float("inf"), float("-inf")):
+            assert gamma_from_luminance(bad, PEAK_SDR, 5.0, black_nits=0.10) is None
+            assert gamma_from_luminance(0.10, bad, 5.0, black_nits=0.10) is None
+            assert gamma_from_luminance(0.10, PEAK_SDR, bad, black_nits=0.10) is None
+
+        # Above-peak readings still return None, even if floor is degenerate.
+        assert gamma_from_luminance(PEAK_SDR + 1.0, PEAK_SDR, 50.0, black_nits=0.10) is None
+        assert gamma_from_luminance(PEAK_SDR + 1.0, PEAK_SDR, 50.0, black_nits=PEAK_SDR + 10.0) is None
+
+        # Degenerate black floor >= peak must not treat midtones as crushed shadows.
+        assert gamma_from_luminance(50.0, PEAK_SDR, 50.0, black_nits=PEAK_SDR) is None
+        assert gamma_from_luminance(50.0, PEAK_SDR, 50.0, black_nits=PEAK_SDR + 10.0) is None
+
+        # Endpoints 0% and 100% still return None.
+        assert gamma_from_luminance(0.10, PEAK_SDR, 0.0, black_nits=0.10) is None
+        assert gamma_from_luminance(0.10, PEAK_SDR, 100.0, black_nits=0.10) is None
+
+    def test_pq_eotf_unaffected_by_crushed_shadow_guard(self):
+        """PQ absolute-nits tracking must ignore black_nits even when Y <= black_nits."""
+        without_floor = eotf_from_luminance(0.099, 1000.0, 5.0, "PQ (ST.2084)", black_nits=0.0)
+        with_floor = eotf_from_luminance(0.099, 1000.0, 5.0, "PQ (ST.2084)", black_nits=0.10)
+        assert with_floor is not None
+        assert with_floor == pytest.approx(without_floor, abs=1e-9)
+        assert with_floor != pytest.approx(8.0)
+
+    @pytest.mark.parametrize("y_5pct", [0.101, 0.100, 0.099])
+    def test_fine_5pct_crushed_shadow_produces_raise_advice_and_fails_gate(self, y_5pct):
+        """With black floor 0.1 nits and a 5% BT.1886 stimulus, Y=0.101, 0.100,
+        and 0.099 must all keep the 5% plan entry as 'Raise 5% by 5', report
+        effective_gamma 8.0, flag too-dark recommendations, and fail the gate."""
+        black_nits = 0.10
+        gamma_meas = [
+            _gray_at_nits(5, y_5pct, label="Gamma 5%", second=0),
+            *[
+                _bt1886_gray(p, black_nits, label=f"Gamma {p}%", second=i)
+                for i, p in enumerate(FINE_GAMMA_TRACKING_LEVELS[1:], start=1)
+            ],
+        ]
+        session = _sdr_session(
+            black_nits=black_nits,
+            gamma_workflow="fine",
+            gamma_measurements=gamma_meas,
+        )
+
+        view = session_view(session)
+        assert view["quality_gates"]["gamma"]["passed"] is False
+
+        gamma_data = view["gamma_data"]
+        m_5 = gamma_data["measurements"][0]
+        assert m_5["effective_gamma"] == pytest.approx(8.0)
+        assert m_5["delta_e"] > 2.0
+
+        plan = gamma_data["control_plan"]
+        assert len(plan) == len(FINE_GAMMA_TRACKING_LEVELS)
+        plan_by_ctrl = {entry["control"]: entry for entry in plan}
+        assert plan_by_ctrl["5%"]["direction"] == "up"
+        assert plan_by_ctrl["5%"]["amount"] == 5
+        assert plan_by_ctrl["5%"]["summary"] == "Raise 5% by 5"
+        assert plan_by_ctrl["5%"]["effective_gamma"] == pytest.approx(8.0)
+        for pct in FINE_GAMMA_TRACKING_LEVELS[1:]:
+            entry = plan_by_ctrl[f"{pct}%"]
+            assert entry["direction"] == "hold", entry
+
+        joined_recs = " ".join(gamma_data["recommendations"]).lower()
+        assert "too dark" in joined_recs
+        assert "overall gamma is close" not in joined_recs
+
+        report = report_payload(session)
+        assert report["gamma_measurements"][0]["effective_gamma"] == pytest.approx(8.0)
+
+    @pytest.mark.parametrize("crushed_y", [0.100, 0.099])
+    def test_all_four_quick_points_at_or_below_floor_produce_raise_plan(self, crushed_y):
+        """If all four quick points sit at or below the floor, both U8G and
+        preset TVs must advise raising/brightening rather than returning an
+        empty plan and 'Take another gamma reading'."""
+        black_nits = 0.10
+        gamma_meas = [
+            _gray_at_nits(p, crushed_y, label=f"Gamma {p}%", second=i)
+            for i, p in enumerate(GAMMA_TRACKING_LEVELS)
+        ]
+
+        u8g_session = _sdr_session(
+            tv_key="u8g",
+            black_nits=black_nits,
+            gamma_measurements=gamma_meas,
+        )
+        u8g_view = session_view(u8g_session)
+        assert u8g_view["quality_gates"]["gamma"]["passed"] is False
+        u8g_plan = u8g_view["gamma_data"]["control_plan"]
+        assert [entry["control"] for entry in u8g_plan] == ["20%", "40%", "60%", "80%"]
+        for entry in u8g_plan:
+            assert entry["direction"] == "up", entry
+            assert entry["amount"] == 5, entry
+            assert entry["summary"] == f"Raise {entry['control']} by 5", entry
+            assert entry["effective_gamma"] == pytest.approx(8.0), entry
+        u8g_recs = " ".join(u8g_view["gamma_data"]["recommendations"]).lower()
+        assert "too dark" in u8g_recs
+        assert "take another gamma reading" not in u8g_recs
+
+        tcl_session = _sdr_session(
+            tv_key="tcl7105x",
+            black_nits=black_nits,
+            gamma_measurements=gamma_meas,
+        )
+        tcl_view = session_view(tcl_session)
+        assert tcl_view["quality_gates"]["gamma"]["passed"] is False
+        tcl_plan = tcl_view["gamma_data"]["control_plan"]
+        assert len(tcl_plan) == 1
+        assert tcl_plan[0]["direction"] == "down"
+        assert "lower gamma preset" in tcl_plan[0]["summary"].lower()
+        tcl_recs = " ".join(tcl_view["gamma_data"]["recommendations"]).lower()
+        assert "too dark" in tcl_recs
+        assert "take another gamma reading" not in tcl_recs

@@ -65,7 +65,10 @@ def gamma_from_luminance(measured_nits, peak_nits, stimulus_pct, black_nits=0.0)
     ``log(Y/peak) / log(stim)``. Passed a real measured floor, it instead
     fits against the BT.1886 EOTF (which the floor flattens at the low end),
     so a perfectly-tracking SDR panel with a realistic black level reports
-    its true gamma instead of a biased low one (issue #637).
+    its true gamma instead of a biased low one (issue #637). Valid crushed
+    shadow readings at or below a positive floor return the same 8.0 upper
+    bound as readings just above the floor so they remain in gamma guidance
+    and gates (issue #724).
     """
     if (
         not math.isfinite(measured_nits)
@@ -74,6 +77,8 @@ def gamma_from_luminance(measured_nits, peak_nits, stimulus_pct, black_nits=0.0)
         or stimulus_pct <= 0
         or stimulus_pct >= 100
         or peak_nits <= 0
+        or measured_nits <= 0
+        or measured_nits > peak_nits
     ):
         return None
     normalised_in = stimulus_pct / 100.0
@@ -82,6 +87,9 @@ def gamma_from_luminance(measured_nits, peak_nits, stimulus_pct, black_nits=0.0)
         if black_nits is not None and math.isfinite(black_nits) and black_nits > 0
         else 0.0
     )
+    if 0 < floor < peak_nits and measured_nits <= floor:
+        # Matches bt1886_gamma_from_luminance's upper bound (gamma_hi=8.0).
+        return 8.0
     return bt1886_gamma_from_luminance(measured_nits, peak_nits, normalised_in, floor)
 
 
