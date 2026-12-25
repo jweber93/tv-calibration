@@ -54,14 +54,15 @@ export function useSession() {
 
   function stopLlmSSE() {
     clearTimeout(llmEsRetryRef.current);
+    llmEsRetryRef.current = null;
     llmEsGenRef.current++;  // Invalidate any pending reconnects from old session
     llmEsRef.current?.close();
     llmEsRef.current = null;
+    setLlmStreamDown(false);
   }
 
   function startLlmSSE(sid) {
     stopLlmSSE();
-    setLlmStreamDown(false);
     const generation = llmEsGenRef.current;
     let retryDelay = LLM_SSE_RETRY_DELAY_MS;
     let retryCount = 0;
@@ -138,12 +139,18 @@ export function useSession() {
     connect();
   }
 
-  function startSSE(sid) {
+  function stopSSE() {
     clearTimeout(sseRetryRef.current);
+    sseRetryRef.current = null;
+    sseGenRef.current++;  // Invalidate any pending reconnects from old session
     sseRef.current?.close();
+    sseRef.current = null;
     setSessionStreamDown(false);
-    // Increment generation so any onerror from the just-closed EventSource doesn't reconnect
-    const generation = ++sseGenRef.current;
+  }
+
+  function startSSE(sid) {
+    stopSSE();
+    const generation = sseGenRef.current;
 
     let retryDelay = SSE_RETRY_DELAY_MS;
     let retryCount = 0;
@@ -199,8 +206,7 @@ export function useSession() {
       .finally(() => setLoading(false));
 
     return () => {
-      clearTimeout(sseRetryRef.current);
-      sseRef.current?.close();
+      stopSSE();
       clearInterval(watchPollRef.current);
       stopLlmSSE();
     };
@@ -272,14 +278,17 @@ export function useSession() {
   }
 
   function reconnectLlmSSE() {
-    if (session?.id) startLlmSSE(session.id);
+    const llmCfg = session?.llm_config || {};
+    if (session?.id && llmCfg.endpoint && llmCfg.model) {
+      startLlmSSE(session.id);
+    }
   }
 
   async function deleteSession() {
     if (!session?.id) return;
     stopLlmSSE();
+    stopSSE();
     await api.deleteSession(session.id);
-    sseRef.current?.close();
     setSession(null);
     setLlmInsight(null);
     setLlmError(null);

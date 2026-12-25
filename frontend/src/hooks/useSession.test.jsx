@@ -13,6 +13,9 @@ vi.mock('../api/client', () => ({
     getBridgeStatus: vi.fn(),
     getAdbStatus: vi.fn(),
     getDogegenStatus: vi.fn(),
+    deleteSession: vi.fn(),
+    createSession: vi.fn(),
+    configureLlm: vi.fn(),
   },
 }));
 
@@ -219,6 +222,9 @@ describe('useSession SSE retry reset (#728)', () => {
     api.getBridgeStatus.mockResolvedValue({});
     api.getAdbStatus.mockResolvedValue({});
     api.getDogegenStatus.mockResolvedValue({ running: false });
+    api.deleteSession.mockResolvedValue({});
+    api.createSession.mockResolvedValue({ id: 'new-session-no-llm', llm_config: {} });
+    api.configureLlm.mockResolvedValue({});
   });
 
   afterEach(() => {
@@ -283,4 +289,119 @@ describe('useSession SSE retry reset (#728)', () => {
       }
     }
   );
+
+  async function exhaustRetries(url) {
+    for (let i = 0; i < 10; i++) {
+      const es = streams(url).at(-1);
+      act(() => { es.fail(); });
+      if (i < 9) {
+        await act(async () => { await vi.runOnlyPendingTimersAsync(); });
+      }
+    }
+  }
+
+  it('clears llmStreamDown on deleteSession', async () => {
+    const { result, unmount } = await renderSession();
+    try {
+      await exhaustRetries(LLM_STREAM_URL);
+      expect(result.current.llmStreamDown).toBe(true);
+      await act(async () => { await result.current.deleteSession(); });
+      expect(result.current.llmStreamDown).toBe(false);
+    } finally {
+      unmount();
+    }
+  });
+
+  it('clears llmStreamDown on createSession without LLM config', async () => {
+    const { result, unmount } = await renderSession();
+    try {
+      await exhaustRetries(LLM_STREAM_URL);
+      expect(result.current.llmStreamDown).toBe(true);
+      await act(async () => { await result.current.createSession('u8g', 100); });
+      expect(result.current.llmStreamDown).toBe(false);
+    } finally {
+      unmount();
+    }
+  });
+
+  it('clears llmStreamDown when LLM settings are removed', async () => {
+    const { result, unmount } = await renderSession();
+    try {
+      await exhaustRetries(LLM_STREAM_URL);
+      expect(result.current.llmStreamDown).toBe(true);
+      api.getSession.mockResolvedValueOnce({ id: SID, llm_config: {} });
+      await act(async () => { await result.current.configureLlm({ endpoint: '', model: '' }); });
+      expect(result.current.llmStreamDown).toBe(false);
+    } finally {
+      unmount();
+    }
+  });
+
+  it.each([
+    ['no llm_config', undefined],
+    ['empty llm_config', {}],
+    ['missing model', { endpoint: 'http://llm.example:8080/v1', model: '' }],
+    ['missing endpoint', { endpoint: '', model: 'test-model' }],
+  ])('reconnectLlmSSE does nothing when session has %s', async (_label, llmConfig) => {
+    api.getSession.mockResolvedValue({ id: SID, llm_config: llmConfig });
+    const { result, unmount } = await renderSession();
+    try {
+      expect(streams(LLM_STREAM_URL)).toHaveLength(0);
+      act(() => { result.current.reconnectLlmSSE(); });
+      await act(async () => {});
+      expect(streams(LLM_STREAM_URL)).toHaveLength(0);
+    } finally {
+      unmount();
+    }
+  });
+
+  it('clears sessionStreamDown on deleteSession', async () => {
+    const { result, unmount } = await renderSession();
+    try {
+      await exhaustRetries(`/events/${SID}`);
+      expect(result.current.sessionStreamDown).toBe(true);
+      await act(async () => { await result.current.deleteSession(); });
+      expect(result.current.sessionStreamDown).toBe(false);
+    } finally {
+      unmount();
+    }
+  });
+
+  it('cancels pending session retry timer and invalidates stale onerror on deleteSession', async () => {
+    const sessionUrl = `/events/${SID}`;
+    const { result, unmount } = await renderSession();
+    try {
+      const initialEs = streams(sessionUrl).at(-1);
+      // Fail once to arm the retry timer
+      act(() => { initialEs.fail(); });
+      expect(streams(sessionUrl)).toHaveLength(1);
+
+      // Start Over during the pending retry
+      await act(async () => { await result.current.deleteSession(); });
+
+      // Pending retry timer must not fire
+      await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+      expect(streams(sessionUrl)).toHaveLength(1);
+      expect(result.current.sessionStreamDown).toBe(false);
+
+      // Stale onerror from the old EventSource must be ignored (sseGenRef bumped)
+      act(() => { initialEs.fail(); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+      expect(streams(sessionUrl)).toHaveLength(1);
+      expect(result.current.sessionStreamDown).toBe(false);
+    } finally {
+      unmount();
+    }
+  });
+
+  it('closes and nulls the session EventSource on deleteSession', async () => {
+    const sessionUrl = `/events/${SID}`;
+    const { result, unmount } = await renderSession();
+    const initialEs = streams(sessionUrl).at(-1);
+    expect(initialEs.closeCallCount).toBe(0);
+    await act(async () => { await result.current.deleteSession(); });
+    expect(initialEs.closeCallCount).toBe(1);
+    unmount();
+    expect(initialEs.closeCallCount).toBe(1);
+  });
 });
