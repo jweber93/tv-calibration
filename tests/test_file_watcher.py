@@ -23,6 +23,7 @@ from unittest.mock import patch
 
 import pytest
 from fastapi.testclient import TestClient
+from watchdog.events import FileModifiedEvent
 
 import calibrator.file_watcher as fw
 from calibrator.session import SessionStore, deserialize_measurement
@@ -440,37 +441,45 @@ class TestTenBitCodeScale:
 
 
 class TestDebounce:
-    def test_rapid_writes_trigger_one_import(self, tmp_path, monkeypatch):
+    def test_rapid_writes_trigger_one_import(self, tmp_path):
         """Many rapid successive modifications → only one import."""
-        # Wide enough that a stalled CI runner cannot split the burst below
-        # into two debounce windows.
-        monkeypatch.setattr(fw, "DEBOUNCE_SECONDS", 0.5)
+
+        class ManualTimer:
+            """Stands in for threading.Timer; fires only when the test says so."""
+
+            started = []
+
+            def __init__(self, delay, function, args=()):
+                self.function, self.args = function, args
+                self.cancelled = False
+
+            def start(self):
+                self.started.append(self)
+
+            def cancel(self):
+                self.cancelled = True
+
         session = _make_session()
-        import_count = [0]
-        original_import = fw._ZROHandler._import_file
+        saves = []
+        handler = fw._ZROHandler(lambda: session, lambda: saves.append(1))
+        csv_file = tmp_path / "rapid.csv"
 
-        def counting_import(self_handler, src_path):
-            original_import(self_handler, src_path)
-            # Count only if rows were imported
-            if session.get("pre_measurements"):
-                import_count[0] += 1
-
-        with patch.object(fw._ZROHandler, "_import_file", counting_import):
-            fw.start_watching(tmp_path, lambda: session, lambda: None)
-
-            csv_file = tmp_path / "rapid.csv"
-            # Write the file 5 times quickly
+        # With real timers, a runner that stalls between two writes looks the
+        # same as two separate edits, and importing twice is then correct.
+        with patch.object(fw.threading, "Timer", ManualTimer):
             for _ in range(5):
                 csv_file.write_text(MINIMAL_ZRO_CSV)
+                handler.on_modified(FileModifiedEvent(str(csv_file)))
 
-            _wait_until(lambda: import_count[0] >= 1)
-            # Leave time for a second, wrongly scheduled import to show up.
-            time.sleep(fw.DEBOUNCE_SECONDS + 0.2)
+            assert len(ManualTimer.started) == 5
+            pending = [t for t in ManualTimer.started if not t.cancelled]
+            assert pending == [ManualTimer.started[-1]], "each write must replace the pending timer"
 
-        # Should have imported exactly once despite 5 writes
-        assert import_count[0] == 1, (
-            f"Expected 1 import after rapid writes, got {import_count[0]}"
-        )
+            pending[0].function(*pending[0].args)
+
+        assert len(saves) == 1
+        assert len(session["zro_imports"]) == 1
+        assert len(ManualTimer.started) == 5, "the import must not schedule another one"
 
     def test_stopped_handler_ignores_late_timer_callback(self, tmp_path):
         session = _make_session()
@@ -485,9 +494,12 @@ class TestDebounce:
 
         assert session["pre_measurements"] == []
 
-    def test_importing_flag_prevents_scheduling_duplicate_timer(self, tmp_path):
+    def test_importing_flag_prevents_scheduling_duplicate_timer(self, tmp_path, monkeypatch):
         """_importing guard in _schedule_timer skips scheduling while import runs."""
         import threading
+
+        # The timer must still be pending when the test looks for it.
+        monkeypatch.setattr(fw, "DEBOUNCE_SECONDS", 60)
 
         session = _make_session()
         handler = fw._ZROHandler(lambda: session, lambda: None)
@@ -530,9 +542,12 @@ class TestDebounce:
         finally:
             handler.stop()
 
-    def test_schedule_timer_works_after_guard_clears(self, tmp_path):
+    def test_schedule_timer_works_after_guard_clears(self, tmp_path, monkeypatch):
         """_schedule_timer creates a timer once _importing is cleared."""
         import threading
+
+        # The timer must still be pending when the test looks for it.
+        monkeypatch.setattr(fw, "DEBOUNCE_SECONDS", 60)
 
         session = _make_session()
         handler = fw._ZROHandler(lambda: session, lambda: None)
@@ -802,11 +817,14 @@ class TestDuplicateSuppression:
 
         time.sleep(0.05)
         csv_file.write_text(MINIMAL_ZRO_CSV)
-        _wait_until(lambda: _last_attempt_status() == "no_new_rows")
+        # Checked while waiting: a late event for the same write can replace this
+        # status with "skipped" straight afterwards.
+        assert _wait_until(
+            lambda: fw.get_status()["diagnostics"]["last_attempt"]["status"] == "no_new_rows"
+        )
 
         assert len(session["pre_measurements"]) == first_count
         assert len(session["zro_imports"]) == first_import_count
-        assert fw.get_status()["diagnostics"]["last_attempt"]["status"] == "no_new_rows"
 
 
 class TestDirectoryLoss:
