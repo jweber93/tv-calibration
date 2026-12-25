@@ -4,9 +4,46 @@ History entries are newest-first (as returned by load_history); the trend
 line must only compare peaks within the newest session's mode.
 """
 
+import json
+import os
+import tempfile
 import unittest
+from pathlib import Path
+from unittest.mock import MagicMock, patch
 
+from fastapi.testclient import TestClient
+
+import server as server_module
 from calcore.llm import build_history_block
+from server import app as server_app
+
+
+def _reset_server_globals():
+    server_module._sessions.clear()
+    server_module._watched_session.set(None)
+    server_module._dogegen_state.proc = None
+    server_module._dogegen_state.started_at = None
+    server_module._dogegen_state.launch_cmd = []
+    server_module._dogegen_state.last_error = None
+    server_module._dogegen_config = {
+        "path": "",
+        "resolve_host": "",
+        "window_pct": 10,
+        "maxcll": 1000,
+    }
+    server_module._prefs = {
+        "dogegen": {},
+        "bridge_url": "",
+        "watch_folder": "",
+        "llm": {"endpoint": "", "model": ""},
+        "session_defaults": {
+            "signal_range": "full",
+            "code_scale": "8bit",
+            "pattern_generator": "dogegen",
+        },
+    }
+    server_module._llm_queues.clear()
+    server_module._zro_bridge.set("")
 
 
 def _entry(mode: str, peak: float, date: str = "2026-01-01T00:00:00+00:00") -> dict:
@@ -55,6 +92,73 @@ class HistoryBlockTrendTests(unittest.TestCase):
         self.assertIn("2026-03-03", block)
         self.assertIn("2026-03-01", block)
         self.assertNotIn("2026-02-03", block)
+
+
+class MixedModeTrendThroughEndpointTests(unittest.TestCase):
+    """The prompt path must see same-mode history beyond the 3 listed sessions.
+
+    server.py loads history with a limit before build_history_block's mode
+    filter runs; with limit=3 an alternating-mode rotation hides the aging
+    trend even though older same-mode sessions exist on disk (#729 review).
+    """
+
+    def setUp(self):
+        _reset_server_globals()
+        self.client = TestClient(server_app)
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+
+    def tearDown(self):
+        _reset_server_globals()
+
+    def test_trend_visible_when_same_mode_sessions_beyond_third(self):
+        # Three rounds of SDR / Dolby Vision / HDR10 with HDR peaks falling
+        # 1000 -> 900 -> 800. The two older HDR10 sessions sit beyond the
+        # third newest entry, so only a wider load window can see the trend.
+        rounds = [
+            ("SDR", 120), ("Dolby Vision", 700), ("HDR10", 1000),
+            ("SDR", 121), ("Dolby Vision", 701), ("HDR10", 900),
+            ("SDR", 122), ("Dolby Vision", 702), ("HDR10", 800),
+        ]
+        sessions_dir = Path(self._tmp.name) / "u8g"
+        sessions_dir.mkdir(parents=True)
+        lines = [
+            json.dumps({
+                "session_id": f"s{i}",
+                "date": f"2026-01-{i + 1:02d}T00:00:00+00:00",
+                "mode": mode,
+                "peak_luminance": peak,
+            })
+            for i, (mode, peak) in enumerate(rounds)
+        ]
+        (sessions_dir / "sessions.jsonl").write_text(
+            "\n".join(lines) + "\n", encoding="utf-8"
+        )
+
+        sid = self.client.post("/api/session", json={"tv_key": "u8g"}).json()["id"]
+        self.client.post(
+            f"/api/session/{sid}/llm/configure",
+            json={"endpoint": "http://localhost:4000", "model": "test-model"},
+        )
+
+        canned = json.dumps({
+            "choices": [{
+                "message": {"content": json.dumps({"settings": [], "confidence": 0.5})}
+            }]
+        }).encode("utf-8")
+        mock_response = MagicMock()
+        mock_response.read = lambda: canned
+
+        with patch.dict(os.environ, {"TVCAL_HISTORY_DIR": self._tmp.name}), \
+             patch("urllib.request.urlopen") as mock_urlopen:
+            mock_urlopen.return_value.__enter__.return_value = mock_response
+            resp = self.client.get(f"/api/session/{sid}/predicted-settings")
+
+        self.assertEqual(resp.status_code, 200)
+        mock_urlopen.assert_called_once()
+        sent_body = json.loads(mock_urlopen.call_args[0][0].data)
+        prompt = " ".join(m["content"] for m in sent_body["messages"])
+        self.assertIn("TREND: Peak luminance declining ~100.0 nit/session", prompt)
 
 
 if __name__ == "__main__":
