@@ -1,4 +1,5 @@
 """Tests for the autocal run/stop/stream endpoints (Autocal roadmap Item 1d)."""
+import json
 import threading
 import time
 from unittest.mock import patch
@@ -44,6 +45,18 @@ def _wait_until(predicate, timeout=5.0, interval=0.05):
         if predicate():
             return True
         time.sleep(interval)
+    return False
+
+
+def _wait_for_autocal_waiting(ev_queue, timeout=5.0):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        try:
+            msg = ev_queue.get(timeout=0.05)
+        except Exception:
+            continue
+        if msg.get("event") == "autocal_waiting":
+            return True
     return False
 
 
@@ -208,24 +221,28 @@ class TestAutocalConfirm:
                 return Measurement(x=target_xy[0] + 0.05, y=target_xy[1], Y=target_nits, label="Red", stimulus_rgb=(1023, 0, 0))
             return Measurement(x=target_xy[0], y=target_xy[1], Y=target_nits, label="Red", stimulus_rgb=(1023, 0, 0))
 
-        with patch("server._SessionCmsMeasurementSource.measure", fake_measure):
-            resp = client.post(
-                f"/api/session/{session_id}/autocal/run",
-                json={"colours": ["Red"], "apply_mode": "manual", "max_iterations": 5},
-            )
-            assert resp.status_code == 200
+        ev_queue = server_module._autocal_subscribe(session_id)
+        try:
+            with patch("server._SessionCmsMeasurementSource.measure", fake_measure):
+                resp = client.post(
+                    f"/api/session/{session_id}/autocal/run",
+                    json={"colours": ["Red"], "apply_mode": "manual", "max_iterations": 5},
+                )
+                assert resp.status_code == 200
 
-            # The loop should reach the confirmation gate and stall there
-            # until we confirm — it must not silently finish on its own.
-            assert _wait_until(lambda: session_id in server_module._autocal_confirm_events)
-            time.sleep(0.2)
-            assert session_id in server_module._autocal_loops  # still running, paused
+                # The loop should reach the confirmation gate and stall there
+                # until we confirm — it must not silently finish on its own.
+                assert _wait_for_autocal_waiting(ev_queue)
+                time.sleep(0.2)
+                assert session_id in server_module._autocal_loops  # still running, paused
 
-            confirm_resp = client.post(f"/api/session/{session_id}/autocal/confirm")
-            assert confirm_resp.status_code == 200
-            assert confirm_resp.json()["status"] == "confirmed"
+                confirm_resp = client.post(f"/api/session/{session_id}/autocal/confirm")
+                assert confirm_resp.status_code == 200
+                assert confirm_resp.json()["status"] == "confirmed"
 
-            assert _wait_until(lambda: session_id not in server_module._autocal_loops)
+                assert _wait_until(lambda: session_id not in server_module._autocal_loops)
+        finally:
+            server_module._autocal_unsubscribe(session_id, ev_queue)
 
         resp = client.get(f"/api/session/{session_id}/autocal/history")
         red = resp.json()["colours"]["Red"]
@@ -702,22 +719,26 @@ class TestAutocalInitialValues:
             return off if calls["n"] == 1 else on
 
         failed_readback = {"ok": False, "values": {}, "stdout": "", "stderr": "device offline"}
-        with (
-            patch("server._SessionCmsMeasurementSource.measure", fake_measure),
-            patch("calibrator.adb_control.get_all_cms_values", return_value=failed_readback),
-            patch("calibrator.adb_control.set_cms_value") as set_mock,
-        ):
-            resp = client.post(
-                f"/api/session/{session_id}/autocal/run",
-                json={"colours": ["Red"], "apply_mode": "adb", "max_iterations": 3},
-            )
-            assert resp.status_code == 200
-            assert resp.json()["apply_mode"] == "manual"
-            assert "fallback_reason" in resp.json()
+        ev_queue = server_module._autocal_subscribe(session_id)
+        try:
+            with (
+                patch("server._SessionCmsMeasurementSource.measure", fake_measure),
+                patch("calibrator.adb_control.get_all_cms_values", return_value=failed_readback),
+                patch("calibrator.adb_control.set_cms_value") as set_mock,
+            ):
+                resp = client.post(
+                    f"/api/session/{session_id}/autocal/run",
+                    json={"colours": ["Red"], "apply_mode": "adb", "max_iterations": 3},
+                )
+                assert resp.status_code == 200
+                assert resp.json()["apply_mode"] == "manual"
+                assert "fallback_reason" in resp.json()
 
-            assert _wait_until(lambda: session_id in server_module._autocal_confirm_events)
-            client.post(f"/api/session/{session_id}/autocal/confirm")
-            assert _wait_until(lambda: session_id not in server_module._autocal_loops)
+                assert _wait_for_autocal_waiting(ev_queue)
+                client.post(f"/api/session/{session_id}/autocal/confirm")
+                assert _wait_until(lambda: session_id not in server_module._autocal_loops)
+        finally:
+            server_module._autocal_unsubscribe(session_id, ev_queue)
 
         set_mock.assert_not_called()
         history = client.get(f"/api/session/{session_id}/autocal/history").json()["colours"]["Red"]["history"]
@@ -740,20 +761,24 @@ class TestAutocalInitialValues:
             calls["n"] += 1
             return off if calls["n"] == 1 else on
 
-        with (
-            patch("server._SessionCmsMeasurementSource.measure", fake_measure),
-            patch("calibrator.adb_control.get_all_cms_values", side_effect=RuntimeError("adb crashed")),
-            patch("calibrator.adb_control.set_cms_value") as set_mock,
-        ):
-            resp = client.post(
-                f"/api/session/{session_id}/autocal/run",
-                json={"colours": ["Red"], "apply_mode": "adb", "max_iterations": 3},
-            )
-            assert resp.status_code == 200
-            assert resp.json()["apply_mode"] == "manual"
-            assert _wait_until(lambda: session_id in server_module._autocal_confirm_events)
-            client.post(f"/api/session/{session_id}/autocal/confirm")
-            assert _wait_until(lambda: session_id not in server_module._autocal_loops)
+        ev_queue = server_module._autocal_subscribe(session_id)
+        try:
+            with (
+                patch("server._SessionCmsMeasurementSource.measure", fake_measure),
+                patch("calibrator.adb_control.get_all_cms_values", side_effect=RuntimeError("adb crashed")),
+                patch("calibrator.adb_control.set_cms_value") as set_mock,
+            ):
+                resp = client.post(
+                    f"/api/session/{session_id}/autocal/run",
+                    json={"colours": ["Red"], "apply_mode": "adb", "max_iterations": 3},
+                )
+                assert resp.status_code == 200
+                assert resp.json()["apply_mode"] == "manual"
+                assert _wait_for_autocal_waiting(ev_queue)
+                client.post(f"/api/session/{session_id}/autocal/confirm")
+                assert _wait_until(lambda: session_id not in server_module._autocal_loops)
+        finally:
+            server_module._autocal_unsubscribe(session_id, ev_queue)
 
         set_mock.assert_not_called()
         history = client.get(f"/api/session/{session_id}/autocal/history").json()["colours"]["Red"]["history"]
@@ -772,20 +797,24 @@ class TestAutocalInitialValues:
             return off if calls["n"] == 1 else on
 
         incomplete = {"ok": True, "values": {"Green": {"hue": 0, "sat": 0, "bri": 0}}, "stdout": "", "stderr": ""}
-        with (
-            patch("server._SessionCmsMeasurementSource.measure", fake_measure),
-            patch("calibrator.adb_control.get_all_cms_values", return_value=incomplete),
-            patch("calibrator.adb_control.set_cms_value") as set_mock,
-        ):
-            resp = client.post(
-                f"/api/session/{session_id}/autocal/run",
-                json={"colours": ["Red"], "apply_mode": "adb", "max_iterations": 3},
-            )
-            assert resp.status_code == 200
-            assert resp.json()["apply_mode"] == "manual"
-            assert _wait_until(lambda: session_id in server_module._autocal_confirm_events)
-            client.post(f"/api/session/{session_id}/autocal/confirm")
-            assert _wait_until(lambda: session_id not in server_module._autocal_loops)
+        ev_queue = server_module._autocal_subscribe(session_id)
+        try:
+            with (
+                patch("server._SessionCmsMeasurementSource.measure", fake_measure),
+                patch("calibrator.adb_control.get_all_cms_values", return_value=incomplete),
+                patch("calibrator.adb_control.set_cms_value") as set_mock,
+            ):
+                resp = client.post(
+                    f"/api/session/{session_id}/autocal/run",
+                    json={"colours": ["Red"], "apply_mode": "adb", "max_iterations": 3},
+                )
+                assert resp.status_code == 200
+                assert resp.json()["apply_mode"] == "manual"
+                assert _wait_for_autocal_waiting(ev_queue)
+                client.post(f"/api/session/{session_id}/autocal/confirm")
+                assert _wait_until(lambda: session_id not in server_module._autocal_loops)
+        finally:
+            server_module._autocal_unsubscribe(session_id, ev_queue)
 
         set_mock.assert_not_called()
 
@@ -802,18 +831,22 @@ class TestAutocalInitialValues:
             calls["n"] += 1
             return off if calls["n"] == 1 else on
 
-        with (
-            patch("server._SessionCmsMeasurementSource.measure", fake_measure),
-            patch("calibrator.adb_control.get_all_cms_values") as get_all,
-        ):
-            resp = client.post(
-                f"/api/session/{session_id}/autocal/run",
-                json={"colours": ["Red"], "apply_mode": "manual", "max_iterations": 3},
-            )
-            assert resp.status_code == 200
-            assert _wait_until(lambda: session_id in server_module._autocal_confirm_events)
-            client.post(f"/api/session/{session_id}/autocal/confirm")
-            assert _wait_until(lambda: session_id not in server_module._autocal_loops)
+        ev_queue = server_module._autocal_subscribe(session_id)
+        try:
+            with (
+                patch("server._SessionCmsMeasurementSource.measure", fake_measure),
+                patch("calibrator.adb_control.get_all_cms_values") as get_all,
+            ):
+                resp = client.post(
+                    f"/api/session/{session_id}/autocal/run",
+                    json={"colours": ["Red"], "apply_mode": "manual", "max_iterations": 3},
+                )
+                assert resp.status_code == 200
+                assert _wait_for_autocal_waiting(ev_queue)
+                client.post(f"/api/session/{session_id}/autocal/confirm")
+                assert _wait_until(lambda: session_id not in server_module._autocal_loops)
+        finally:
+            server_module._autocal_unsubscribe(session_id, ev_queue)
 
         get_all.assert_not_called()
         history = client.get(f"/api/session/{session_id}/autocal/history").json()["colours"]["Red"]["history"]
@@ -835,25 +868,22 @@ class TestAutocalInitialValues:
             calls["n"] += 1
             return off if calls["n"] <= 2 else on
 
-        with patch("server._SessionCmsMeasurementSource.measure", fake_measure):
-            resp = client.post(
-                f"/api/session/{session_id}/autocal/run",
-                json={"colours": ["Red"], "apply_mode": "manual", "max_iterations": 4},
-            )
-            assert resp.status_code == 200
-
-            for _ in range(2):
-                assert _wait_until(lambda: session_id in server_module._autocal_confirm_events)
-                assert _wait_until(
-                    lambda: (
-                        session_id not in server_module._autocal_confirm_events
-                        or not server_module._autocal_confirm_events[session_id].is_set()
-                    )
+        ev_queue = server_module._autocal_subscribe(session_id)
+        try:
+            with patch("server._SessionCmsMeasurementSource.measure", fake_measure):
+                resp = client.post(
+                    f"/api/session/{session_id}/autocal/run",
+                    json={"colours": ["Red"], "apply_mode": "manual", "max_iterations": 4},
                 )
-                client.post(f"/api/session/{session_id}/autocal/confirm")
-                time.sleep(0.05)
+                assert resp.status_code == 200
 
-            assert _wait_until(lambda: session_id not in server_module._autocal_loops)
+                for _ in range(2):
+                    assert _wait_for_autocal_waiting(ev_queue)
+                    client.post(f"/api/session/{session_id}/autocal/confirm")
+
+                assert _wait_until(lambda: session_id not in server_module._autocal_loops)
+        finally:
+            server_module._autocal_unsubscribe(session_id, ev_queue)
 
         history = client.get(f"/api/session/{session_id}/autocal/history").json()["colours"]["Red"]["history"]
         sat_events = [e for e in history if e["control"] == "Saturation" and e["requires_user_action"]]
@@ -881,15 +911,19 @@ class TestAutocalInitialValues:
             calls["n"] += 1
             return off if calls["n"] == 1 else on
 
-        with patch("server._SessionCmsMeasurementSource.measure", fake_measure):
-            resp = client.post(
-                f"/api/session/{session_id}/autocal/run",
-                json={"colours": ["Red"], "apply_mode": "manual", "max_iterations": 3},
-            )
-            assert resp.status_code == 200
-            assert _wait_until(lambda: session_id in server_module._autocal_confirm_events)
-            client.post(f"/api/session/{session_id}/autocal/confirm")
-            assert _wait_until(lambda: session_id not in server_module._autocal_loops)
+        ev_queue = server_module._autocal_subscribe(session_id)
+        try:
+            with patch("server._SessionCmsMeasurementSource.measure", fake_measure):
+                resp = client.post(
+                    f"/api/session/{session_id}/autocal/run",
+                    json={"colours": ["Red"], "apply_mode": "manual", "max_iterations": 3},
+                )
+                assert resp.status_code == 200
+                assert _wait_for_autocal_waiting(ev_queue)
+                client.post(f"/api/session/{session_id}/autocal/confirm")
+                assert _wait_until(lambda: session_id not in server_module._autocal_loops)
+        finally:
+            server_module._autocal_unsubscribe(session_id, ev_queue)
 
         history = client.get(f"/api/session/{session_id}/autocal/history").json()["colours"]["Red"]["history"]
         by_ctrl = {e["control"]: e for e in history}
@@ -910,15 +944,19 @@ class TestAutocalInitialValues:
             calls["n"] += 1
             return off if calls["n"] == 1 else on
 
-        with patch("server._SessionCmsMeasurementSource.measure", fake_measure):
-            resp = client.post(
-                f"/api/session/{session_id}/autocal/run",
-                json={"colours": ["Red"], "apply_mode": "manual", "max_iterations": 3},
-            )
-            assert resp.status_code == 200
-            assert _wait_until(lambda: session_id in server_module._autocal_confirm_events)
-            client.post(f"/api/session/{session_id}/autocal/confirm")
-            assert _wait_until(lambda: session_id not in server_module._autocal_loops)
+        ev_queue = server_module._autocal_subscribe(session_id)
+        try:
+            with patch("server._SessionCmsMeasurementSource.measure", fake_measure):
+                resp = client.post(
+                    f"/api/session/{session_id}/autocal/run",
+                    json={"colours": ["Red"], "apply_mode": "manual", "max_iterations": 3},
+                )
+                assert resp.status_code == 200
+                assert _wait_for_autocal_waiting(ev_queue)
+                client.post(f"/api/session/{session_id}/autocal/confirm")
+                assert _wait_until(lambda: session_id not in server_module._autocal_loops)
+        finally:
+            server_module._autocal_unsubscribe(session_id, ev_queue)
 
         assert client.get(f"/api/session/{session_id}").status_code == 200
         history = client.get(f"/api/session/{session_id}/autocal/history").json()["colours"]["Red"]["history"]
@@ -1002,15 +1040,19 @@ class TestAutocalInitialValues:
             calls["n"] += 1
             return off if calls["n"] == 1 else on
 
-        with patch("server._SessionCmsMeasurementSource.measure", fake_measure):
-            resp = client.post(
-                f"/api/session/{session_id}/autocal/run",
-                json={"colours": ["Red"], "apply_mode": "manual", "max_iterations": 3},
-            )
-            assert resp.status_code == 200
-            assert _wait_until(lambda: session_id in server_module._autocal_confirm_events)
-            client.post(f"/api/session/{session_id}/autocal/confirm")
-            assert _wait_until(lambda: session_id not in server_module._autocal_loops)
+        ev_queue = server_module._autocal_subscribe(session_id)
+        try:
+            with patch("server._SessionCmsMeasurementSource.measure", fake_measure):
+                resp = client.post(
+                    f"/api/session/{session_id}/autocal/run",
+                    json={"colours": ["Red"], "apply_mode": "manual", "max_iterations": 3},
+                )
+                assert resp.status_code == 200
+                assert _wait_for_autocal_waiting(ev_queue)
+                client.post(f"/api/session/{session_id}/autocal/confirm")
+                assert _wait_until(lambda: session_id not in server_module._autocal_loops)
+        finally:
+            server_module._autocal_unsubscribe(session_id, ev_queue)
 
         history = client.get(f"/api/session/{session_id}/autocal/history").json()["colours"]["Red"]["history"]
         sat_event = next(e for e in history if e["control"] == "Saturation")
@@ -1364,3 +1406,430 @@ class TestAutocalInitialValues:
         assert resp.status_code == 400
         assert str(bad_value) in resp.json()["detail"]
         assert session_id not in server_module._autocal_loops
+
+    def test_adb_then_manual_persists_applied_values_and_continues_from_tv_state(
+        self, client, session_id
+    ):
+        """Must fix #1: ADB mode must persist applied CMS values back to the session so
+        a subsequent manual run continues from the TV's new state instead of stale 0."""
+        client.post(
+            f"/api/session/{session_id}/tv-settings",
+            json={"cms_sliders": {"Red": {"Hue": 0, "Saturation": 0, "Brightness": 0}}},
+        )
+        session = server_module.store.get(session_id)
+        off, on = _red_measurements(session["target"], sat_dx=0.02)
+        tv_cms = {
+            c: {"hue": 0, "sat": 0, "bri": 0}
+            for c in ("Red", "Green", "Blue", "Yellow", "Cyan", "Magenta")
+        }
+        adb_key = {"Hue": "hue", "Saturation": "sat", "Brightness": "bri"}
+
+        def fake_get_all(device=None):
+            return {
+                "ok": True,
+                "values": {c: dict(v) for c, v in tv_cms.items()},
+                "stdout": "",
+                "stderr": "",
+            }
+
+        def fake_set_cms(channel, control, value, device=None):
+            tv_cms[channel][adb_key[control]] = value
+            return {"ok": True, "stdout": "OK", "stderr": ""}
+
+        def fake_get_cms(channel, control, device=None):
+            val = tv_cms[channel][adb_key[control]]
+            return {"ok": True, "value": val, "stdout": f"VALUE {val}", "stderr": ""}
+
+        # Run 1 (ADB): moves simulated TV Red Saturation from 0 -> -3 -> -6 -> -9.
+        with (
+            patch("server._SessionCmsMeasurementSource.measure", return_value=off),
+            patch("calibrator.adb_control.get_all_cms_values", side_effect=fake_get_all),
+            patch("calibrator.adb_control.set_cms_value", side_effect=fake_set_cms),
+            patch("calibrator.adb_control.get_cms_value", side_effect=fake_get_cms),
+        ):
+            r1 = client.post(
+                f"/api/session/{session_id}/autocal/run",
+                json={"colours": ["Red"], "apply_mode": "adb", "max_iterations": 3},
+            )
+            assert r1.status_code == 200
+            assert _wait_until(lambda: session_id not in server_module._autocal_loops)
+
+        assert tv_cms["Red"]["sat"] == -9
+        saved_after_adb = server_module.store.get(session_id)["tv_settings"]["cms_sliders"]["Red"]
+        assert saved_after_adb["Saturation"] == -9
+
+        # Run 2 (manual): must continue downward from -9 (to -10), NOT say "to -3".
+        ev_queue = server_module._autocal_subscribe(session_id)
+        try:
+            run2_calls = {"n": 0}
+
+            def fake_measure_run2(self, patch_obj):
+                run2_calls["n"] += 1
+                return off if run2_calls["n"] == 1 else on
+
+            with patch("server._SessionCmsMeasurementSource.measure", fake_measure_run2):
+                r2 = client.post(
+                    f"/api/session/{session_id}/autocal/run",
+                    json={"colours": ["Red"], "apply_mode": "manual", "max_iterations": 3},
+                )
+                assert r2.status_code == 200
+                assert _wait_for_autocal_waiting(ev_queue)
+                assert client.post(f"/api/session/{session_id}/autocal/confirm").status_code == 200
+                assert _wait_until(lambda: session_id not in server_module._autocal_loops)
+
+            run2_history = client.get(f"/api/session/{session_id}/autocal/history").json()["colours"]["Red"]["history"]
+            sat_event = next(e for e in run2_history if e["control"] == "Saturation" and e["requires_user_action"])
+            assert sat_event["new_value"] == -10
+            assert "Lower Saturation to -10" in sat_event["apply_message"]
+            assert "to -3" not in sat_event["apply_message"]
+            assert (
+                server_module.store.get(session_id)["tv_settings"]["cms_sliders"]["Red"]["Saturation"]
+                == -10
+            )
+        finally:
+            server_module._autocal_unsubscribe(session_id, ev_queue)
+
+    def test_adb_then_start_readback_failure_fallback_uses_saved_adb_value(
+        self, client, session_id
+    ):
+        """Must fix #1: when a subsequent ADB run falls back to manual because initial
+        read-back failed, it must seed from the value written back by the prior ADB run."""
+        client.post(
+            f"/api/session/{session_id}/tv-settings",
+            json={"cms_sliders": {"Red": {"Hue": 0, "Saturation": 0, "Brightness": 0}}},
+        )
+        session = server_module.store.get(session_id)
+        off, on = _red_measurements(session["target"], sat_dx=0.02)
+        tv_cms = {
+            c: {"hue": 0, "sat": 0, "bri": 0}
+            for c in ("Red", "Green", "Blue", "Yellow", "Cyan", "Magenta")
+        }
+        adb_key = {"Hue": "hue", "Saturation": "sat", "Brightness": "bri"}
+
+        def fake_get_all(device=None):
+            return {
+                "ok": True,
+                "values": {c: dict(v) for c, v in tv_cms.items()},
+                "stdout": "",
+                "stderr": "",
+            }
+
+        def fake_set_cms(channel, control, value, device=None):
+            tv_cms[channel][adb_key[control]] = value
+            return {"ok": True, "stdout": "OK", "stderr": ""}
+
+        def fake_get_cms(channel, control, device=None):
+            val = tv_cms[channel][adb_key[control]]
+            return {"ok": True, "value": val, "stdout": f"VALUE {val}", "stderr": ""}
+
+        # Run 1 (ADB): moves TV Red Saturation from 0 -> -9.
+        with (
+            patch("server._SessionCmsMeasurementSource.measure", return_value=off),
+            patch("calibrator.adb_control.get_all_cms_values", side_effect=fake_get_all),
+            patch("calibrator.adb_control.set_cms_value", side_effect=fake_set_cms),
+            patch("calibrator.adb_control.get_cms_value", side_effect=fake_get_cms),
+        ):
+            r1 = client.post(
+                f"/api/session/{session_id}/autocal/run",
+                json={"colours": ["Red"], "apply_mode": "adb", "max_iterations": 3},
+            )
+            assert r1.status_code == 200
+            assert _wait_until(lambda: session_id not in server_module._autocal_loops)
+
+        assert tv_cms["Red"]["sat"] == -9
+
+        # Run 2 (ADB, read-back fails -> falls back to manual): must seed -9, not stale 0.
+        ev_queue = server_module._autocal_subscribe(session_id)
+        try:
+            run2_calls = {"n": 0}
+
+            def fake_measure_run2(self, patch_obj):
+                run2_calls["n"] += 1
+                return off if run2_calls["n"] == 1 else on
+
+            failed_readback = {"ok": False, "values": {}, "stdout": "", "stderr": "device offline"}
+            with (
+                patch("server._SessionCmsMeasurementSource.measure", fake_measure_run2),
+                patch("calibrator.adb_control.get_all_cms_values", return_value=failed_readback),
+                patch("calibrator.adb_control.set_cms_value") as set_mock,
+            ):
+                r2 = client.post(
+                    f"/api/session/{session_id}/autocal/run",
+                    json={"colours": ["Red"], "apply_mode": "adb", "max_iterations": 3},
+                )
+                assert r2.status_code == 200
+                assert r2.json()["apply_mode"] == "manual"
+                assert "fallback_reason" in r2.json()
+                assert _wait_for_autocal_waiting(ev_queue)
+                assert client.post(f"/api/session/{session_id}/autocal/confirm").status_code == 200
+                assert _wait_until(lambda: session_id not in server_module._autocal_loops)
+
+            set_mock.assert_not_called()
+            run2_history = client.get(f"/api/session/{session_id}/autocal/history").json()["colours"]["Red"]["history"]
+            sat_event = next(e for e in run2_history if e["control"] == "Saturation" and e["requires_user_action"])
+            assert sat_event["new_value"] == -10
+            assert "Lower Saturation to -10" in sat_event["apply_message"]
+            assert "falling back to manual" in sat_event["apply_message"].lower()
+            assert (
+                server_module.store.get(session_id)["tv_settings"]["cms_sliders"]["Red"]["Saturation"]
+                == -10
+            )
+        finally:
+            server_module._autocal_unsubscribe(session_id, ev_queue)
+
+    def test_adb_midrun_readback_failure_fallback_confirms_and_cancels_like_manual(
+        self, client, session_id
+    ):
+        """Must fix #1: mid-run ADB-to-manual fallback via FallbackApplyTarget must mark
+        the control unknown when paused, save new_value on confirm, and leave it unknown
+        on stop without calling is_assumed_zero on FallbackApplyTarget."""
+        client.post(
+            f"/api/session/{session_id}/tv-settings",
+            json={"cms_sliders": {"Red": {"Hue": 0, "Saturation": 0, "Brightness": 0}}},
+        )
+        session = server_module.store.get(session_id)
+        off, on = _red_measurements(session["target"], sat_dx=0.02)
+        tv_cms = {
+            c: {"hue": 0, "sat": 0, "bri": 0}
+            for c in ("Red", "Green", "Blue", "Yellow", "Cyan", "Magenta")
+        }
+        adb_key = {"Hue": "hue", "Saturation": "sat", "Brightness": "bri"}
+
+        def fake_get_all(device=None):
+            return {
+                "ok": True,
+                "values": {c: dict(v) for c, v in tv_cms.items()},
+                "stdout": "",
+                "stderr": "",
+            }
+
+        def fake_set_cms(channel, control, value, device=None):
+            tv_cms[channel][adb_key[control]] = value
+            return {"ok": True, "stdout": "OK", "stderr": ""}
+
+        # Part 1: Iter 1 ADB succeeds (0 -> -3); Iter 2 get_cms_value read-back fails ->
+        # FallbackApplyTarget degrades to manual ("Lower Saturation to -6").
+        # While paused, Saturation must be unknown; on confirm, -6 must be saved.
+        get_calls = {"n": 0}
+
+        def fake_get_cms_fail_second(channel, control, device=None):
+            get_calls["n"] += 1
+            if get_calls["n"] == 1:
+                val = tv_cms[channel][adb_key[control]]
+                return {"ok": True, "value": val, "stdout": f"VALUE {val}", "stderr": ""}
+            return {"ok": False, "value": None, "stdout": "", "stderr": "read-back timeout"}
+
+        measure_calls = {"n": 0}
+
+        def fake_measure_part1(self, patch_obj):
+            measure_calls["n"] += 1
+            return off if measure_calls["n"] <= 2 else on
+
+        ev_queue = server_module._autocal_subscribe(session_id)
+        try:
+            with (
+                patch("server._SessionCmsMeasurementSource.measure", fake_measure_part1),
+                patch("calibrator.adb_control.get_all_cms_values", side_effect=fake_get_all),
+                patch("calibrator.adb_control.set_cms_value", side_effect=fake_set_cms),
+                patch("calibrator.adb_control.get_cms_value", side_effect=fake_get_cms_fail_second),
+            ):
+                r1 = client.post(
+                    f"/api/session/{session_id}/autocal/run",
+                    json={"colours": ["Red"], "apply_mode": "adb", "max_iterations": 4},
+                )
+                assert r1.status_code == 200
+                assert r1.json()["apply_mode"] == "adb"
+                assert _wait_for_autocal_waiting(ev_queue)
+
+                # While paused on the fallback step, Saturation must already be unknown
+                # (neither stale 0, nor iter 1's -3, nor unconfirmed -6).
+                paused_red = server_module.store.get(session_id)["tv_settings"]["cms_sliders"].get("Red", {})
+                assert "Saturation" not in paused_red
+
+                assert client.post(f"/api/session/{session_id}/autocal/confirm").status_code == 200
+                assert _wait_until(lambda: session_id not in server_module._autocal_loops)
+
+            hist1 = client.get(f"/api/session/{session_id}/autocal/history").json()
+            assert "error" not in hist1
+            sat_events = [e for e in hist1["colours"]["Red"]["history"] if e["control"] == "Saturation"]
+            assert len(sat_events) == 2
+            assert sat_events[0]["requires_user_action"] is False
+            assert sat_events[0]["new_value"] == -3
+            assert sat_events[1]["requires_user_action"] is True
+            assert sat_events[1]["new_value"] == -6
+            assert "falling back to manual" in sat_events[1]["apply_message"].lower()
+            assert (
+                server_module.store.get(session_id)["tv_settings"]["cms_sliders"]["Red"]["Saturation"]
+                == -6
+            )
+
+            # Part 2: ADB read-back fails on iter 1 -> FallbackApplyTarget pauses ->
+            # user stops without confirming -> Saturation must remain unknown.
+            with (
+                patch("server._SessionCmsMeasurementSource.measure", return_value=off),
+                patch("calibrator.adb_control.get_all_cms_values", side_effect=fake_get_all),
+                patch("calibrator.adb_control.set_cms_value", side_effect=fake_set_cms),
+                patch(
+                    "calibrator.adb_control.get_cms_value",
+                    return_value={"ok": False, "value": None, "stdout": "", "stderr": "read-back timeout"},
+                ),
+            ):
+                r2 = client.post(
+                    f"/api/session/{session_id}/autocal/run",
+                    json={"colours": ["Red"], "apply_mode": "adb", "max_iterations": 3},
+                )
+                assert r2.status_code == 200
+                assert _wait_for_autocal_waiting(ev_queue)
+                assert client.post(f"/api/session/{session_id}/autocal/stop").status_code == 200
+                assert _wait_until(lambda: session_id not in server_module._autocal_loops)
+
+            after_stop_red = server_module.store.get(session_id)["tv_settings"]["cms_sliders"].get("Red", {})
+            assert "Saturation" not in after_stop_red
+        finally:
+            server_module._autocal_unsubscribe(session_id, ev_queue)
+
+    def test_early_confirm_before_waiting_does_not_auto_advance_or_save_value(
+        self, client, session_id
+    ):
+        """Should fix #2: an early /autocal/confirm arriving before autocal_waiting
+        must be cleared in on_waiting so it cannot auto-advance the pause or save an
+        unapplied value."""
+        client.post(
+            f"/api/session/{session_id}/tv-settings",
+            json={"cms_sliders": {"Red": {"Hue": 0, "Saturation": 0, "Brightness": 0}}},
+        )
+        session = server_module.store.get(session_id)
+        off, on = _red_measurements(session["target"], sat_dx=0.02)
+
+        measure1_started = threading.Event()
+        release_measure1 = threading.Event()
+        measure2_started = threading.Event()
+        calls = {"n": 0}
+
+        def fake_measure(self, patch_obj):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                measure1_started.set()
+                release_measure1.wait(timeout=5.0)
+                return off
+            measure2_started.set()
+            return on
+
+        ev_queue = server_module._autocal_subscribe(session_id)
+        try:
+            with patch("server._SessionCmsMeasurementSource.measure", fake_measure):
+                r1 = client.post(
+                    f"/api/session/{session_id}/autocal/run",
+                    json={"colours": ["Red"], "apply_mode": "manual", "max_iterations": 3},
+                )
+                assert r1.status_code == 200
+                assert measure1_started.wait(timeout=5.0)
+
+                # Send an early confirm while measurement 1 is still in flight.
+                early_resp = client.post(f"/api/session/{session_id}/autocal/confirm")
+                assert early_resp.status_code == 200
+
+                release_measure1.set()
+                assert _wait_for_autocal_waiting(ev_queue)
+
+                # The early confirm must NOT have auto-advanced past the pause or saved -3.
+                assert not measure2_started.wait(timeout=0.3)
+                assert session_id in server_module._autocal_loops
+                paused_red = server_module.store.get(session_id)["tv_settings"]["cms_sliders"].get("Red", {})
+                assert paused_red.get("Saturation") != -3
+
+                # Now send a real confirm after autocal_waiting: the loop must advance and save -3.
+                confirm_resp = client.post(f"/api/session/{session_id}/autocal/confirm")
+                assert confirm_resp.status_code == 200
+                assert measure2_started.wait(timeout=5.0)
+                assert _wait_until(lambda: session_id not in server_module._autocal_loops)
+
+            saved_red = server_module.store.get(session_id)["tv_settings"]["cms_sliders"]["Red"]
+            assert saved_red["Saturation"] == -3
+        finally:
+            release_measure1.set()
+            client.post(f"/api/session/{session_id}/autocal/stop")
+            _wait_until(lambda: session_id not in server_module._autocal_loops)
+            server_module._autocal_unsubscribe(session_id, ev_queue)
+
+    def test_restart_during_manual_pause_does_not_reuse_old_saved_value(
+        self, client, monkeypatch, tmp_path
+    ):
+        """Should fix #3: if the server crashes/restarts while paused waiting for
+        confirmation, the disk-persisted session must already have the instructed
+        control marked unknown so the old absolute value cannot be reused."""
+        monkeypatch.setattr(server_module, "SESSION_STORE_DIR", tmp_path)
+        sid = client.post("/api/session", json={"tv_key": "u8g"}).json()["id"]
+        client.post(f"/api/session/{sid}/mode", json={"mode": "SDR"})
+        client.post(
+            f"/api/session/{sid}/tv-settings",
+            json={"cms_sliders": {"Red": {"Hue": 2, "Saturation": 0, "Brightness": 1}}},
+        )
+
+        session_file = tmp_path / f"{sid}.json"
+        assert session_file.exists()
+        assert json.loads(session_file.read_text())["tv_settings"]["cms_sliders"]["Red"]["Saturation"] == 0
+
+        session = server_module.store.get(sid)
+        off_sat_only, on = _red_measurements(session["target"], sat_dx=0.02)
+        off_sat_and_hue, _ = _red_measurements(session["target"], hue_dy=0.04, sat_dx=0.02)
+
+        ev_queue = server_module._autocal_subscribe(sid)
+        try:
+            # Run 1: pause after sending Saturation instruction; snapshot disk BEFORE stop.
+            with patch("server._SessionCmsMeasurementSource.measure", return_value=off_sat_only):
+                r1 = client.post(
+                    f"/api/session/{sid}/autocal/run",
+                    json={"colours": ["Red"], "apply_mode": "manual", "max_iterations": 3},
+                )
+                assert r1.status_code == 200
+                assert _wait_for_autocal_waiting(ev_queue)
+
+                # Capture exact persisted disk state while paused (simulating abrupt crash).
+                crashed_disk_bytes = session_file.read_bytes()
+
+                # Cleanly terminate the paused worker thread from test memory, then restore
+                # the exact crashed disk snapshot and reload SessionStore as on server restart.
+                assert client.post(f"/api/session/{sid}/autocal/stop").status_code == 200
+                assert _wait_until(lambda: sid not in server_module._autocal_loops)
+
+            crashed_red = json.loads(crashed_disk_bytes)["tv_settings"]["cms_sliders"].get("Red", {})
+            assert "Saturation" not in crashed_red
+            assert crashed_red["Hue"] == 2
+            assert crashed_red["Brightness"] == 1
+
+            # Simulate server restart from the crashed disk snapshot.
+            session_file.write_bytes(crashed_disk_bytes)
+            server_module._sessions.clear()
+            server_module.store.load_sessions()
+            assert client.get(f"/api/session/{sid}").status_code == 200
+
+            # Run 2 after restart: Saturation must be unknown (relative + reset warning),
+            # never reusing the stale absolute 0; untouched Hue still uses saved 2.
+            run2_calls = {"n": 0}
+
+            def fake_measure_run2(self, patch_obj):
+                run2_calls["n"] += 1
+                return off_sat_and_hue if run2_calls["n"] == 1 else on
+
+            with patch("server._SessionCmsMeasurementSource.measure", fake_measure_run2):
+                r2 = client.post(
+                    f"/api/session/{sid}/autocal/run",
+                    json={"colours": ["Red"], "apply_mode": "manual", "max_iterations": 3},
+                )
+                assert r2.status_code == 200
+                assert _wait_for_autocal_waiting(ev_queue)
+                assert client.post(f"/api/session/{sid}/autocal/confirm").status_code == 200
+                assert _wait_until(lambda: sid not in server_module._autocal_loops)
+
+            run2_history = client.get(f"/api/session/{sid}/autocal/history").json()["colours"]["Red"]["history"]
+            by_ctrl = {e["control"]: e for e in run2_history}
+            assert "from current" in by_ctrl["Saturation"]["apply_message"].lower()
+            assert "reset" in by_ctrl["Saturation"]["apply_message"].lower()
+            assert "to -3" not in by_ctrl["Saturation"]["apply_message"]
+            assert by_ctrl["Hue"]["new_value"] == 2 + by_ctrl["Hue"]["step"]
+            assert "reset" not in by_ctrl["Hue"]["apply_message"].lower()
+        finally:
+            client.post(f"/api/session/{sid}/autocal/stop")
+            _wait_until(lambda: sid not in server_module._autocal_loops)
+            server_module._autocal_unsubscribe(sid, ev_queue)

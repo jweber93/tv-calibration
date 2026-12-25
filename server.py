@@ -3325,6 +3325,16 @@ def _update_session_cms_sliders(
             _save_session(sid)
 
 
+def _is_assumed_zero_control(
+    apply_target: ApplyTarget, colour: str, canonical_control: str
+) -> bool:
+    """Return True when apply_target treats (colour, canonical_control) as assumed-zero."""
+    target = apply_target.fallback if isinstance(apply_target, FallbackApplyTarget) else apply_target
+    return isinstance(target, ManualApplyTarget) and target.is_assumed_zero(
+        colour, canonical_control
+    )
+
+
 def _run_autocal_background(
     sid: str,
     starting: StartingAutocalLoop,
@@ -3342,26 +3352,40 @@ def _run_autocal_background(
         loop.cancel()
 
     is_manual = isinstance(loop.apply_target, ManualApplyTarget)
-    # Pending actionable manual instructions in the current iteration: maps
-    # (colour, profile_control) -> new_value when the starting value was known,
-    # or None when the control started from an unknown (assumed-zero) value.
-    pending_manual: Dict[Tuple[str, str], Optional[int]] = {}
-
-    def on_iteration(event: Any) -> None:
-        if is_manual and event.apply_result.ok and event.apply_result.requires_user_action:
-            is_assumed = loop.apply_target.is_assumed_zero(
-                event.colour, event.correction.control
-            )
-            pending_manual[(event.colour, event.control)] = (
-                None if is_assumed else event.correction.new_value
-            )
-        _autocal_broadcast(sid, {"event": "autocal_iteration", "data": _iteration_event_to_dict(event)})
-
-    def on_waiting(colour: str, iteration: int) -> None:
-        _autocal_broadcast(sid, {"event": "autocal_waiting", "data": {"colour": colour, "iteration": iteration}})
+    # Pending actionable user-confirmable instructions (manual mode or
+    # ADB-to-manual fallback) in the current iteration: maps
+    # (colour, profile_control) -> new_value when the starting value was known.
+    # Controls are marked unknown in the session as soon as the instruction is
+    # emitted, and written back only on confirm (#697).
+    pending_manual: Dict[Tuple[str, str], int] = {}
 
     confirm_event = _autocal_get_confirm_event(sid)
     confirm_event.clear()
+
+    def on_iteration(event: Any) -> None:
+        if event.apply_result.ok:
+            if event.apply_result.requires_user_action:
+                # Mark unknown before broadcasting so a crash, restart, or stop
+                # during the pause cannot reuse the old saved value (#697).
+                _update_session_cms_sliders(sid, unknown=[(event.colour, event.control)])
+                if not _is_assumed_zero_control(
+                    loop.apply_target, event.colour, event.correction.control
+                ):
+                    pending_manual[(event.colour, event.control)] = event.correction.new_value
+            elif not is_manual:
+                # ADB auto-apply succeeded and passed read-back verification (or
+                # confirmed no change needed against live TV read-back): persist
+                # the live value immediately (#697).
+                _update_session_cms_sliders(
+                    sid, confirmed={(event.colour, event.control): event.correction.new_value}
+                )
+        _autocal_broadcast(sid, {"event": "autocal_iteration", "data": _iteration_event_to_dict(event)})
+
+    def on_waiting(colour: str, iteration: int) -> None:
+        # Clear any early /autocal/confirm that arrived before this pause so it
+        # cannot auto-advance and save an unapplied value (#697).
+        confirm_event.clear()
+        _autocal_broadcast(sid, {"event": "autocal_waiting", "data": {"colour": colour, "iteration": iteration}})
 
     def confirm_step() -> bool:
         # Poll rather than wait indefinitely so a stop request (which only
@@ -3372,13 +3396,9 @@ def _run_autocal_background(
                 confirm_event.clear()
                 confirmed = True
                 break
-        if is_manual and pending_manual:
+        if pending_manual:
             if confirmed:
-                to_save = {k: v for k, v in pending_manual.items() if v is not None}
-                if to_save:
-                    _update_session_cms_sliders(sid, confirmed=to_save)
-            else:
-                _update_session_cms_sliders(sid, unknown=list(pending_manual.keys()))
+                _update_session_cms_sliders(sid, confirmed=dict(pending_manual))
             pending_manual.clear()
         return confirmed
 
@@ -3423,9 +3443,6 @@ def _run_autocal_background(
             }
         _autocal_broadcast(sid, {"event": "autocal_error", "data": str(exc)})
     finally:
-        if is_manual and pending_manual:
-            _update_session_cms_sliders(sid, unknown=list(pending_manual.keys()))
-            pending_manual.clear()
         with _autocal_loops_lock:
             _autocal_loops.pop(sid, None)
         with _autocal_confirm_lock:
