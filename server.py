@@ -15,6 +15,7 @@ import concurrent.futures
 import errno
 import json
 import logging
+import math
 import os
 import queue
 import shutil
@@ -2275,16 +2276,38 @@ _ZRO_PATCH_ALLOWANCE_S = 25.0
 _ZRO_CONNECT_TIMEOUT_S = 5.0
 
 
+def _checked_reading(result: Dict[str, Any]) -> Dict[str, Any]:
+    """Fail a result whose XYZ reading is incomplete or not finite.
+
+    A result that already failed keeps the bridge's error and loses any reading.
+    """
+    keys = ("X", "Y", "Z", "x", "y")
+    if not any(k in result for k in keys):
+        return result
+    stripped = {k: v for k, v in result.items() if k not in keys}
+    if not result.get("ok"):
+        return stripped
+    values = [result.get(k) for k in keys]
+    if all(type(v) in (int, float) and math.isfinite(v) for v in values):
+        return result
+    return {
+        **stripped,
+        "ok": False,
+        "error": "Meter returned an invalid reading",
+    }
+
+
 def _send_patch_sequence(
     url: str,
     patches: List[Dict[str, Any]],
     cancelled: Optional[Callable[[], bool]] = None,
+    on_batch: Optional[Callable[[List[Dict[str, Any]]], None]] = None,
 ) -> Tuple[List[Dict[str, Any]], Optional[Exception]]:
     """Measure ``patches`` on the ZRO bridge batch by batch.
 
     Returns the results gathered so far (``index`` relative to the whole
     sequence) and the exception that stopped the run, or None.  ``cancelled``
-    is polled before each batch.
+    is polled before each batch; ``on_batch`` gets each batch's results.
     """
     results: List[Dict[str, Any]] = []
     # An empty sequence is still sent once so the bridge can reject it.
@@ -2302,12 +2325,16 @@ def _send_patch_sequence(
             )
             resp.raise_for_status()
             batch_results = [
-                {**r, "index": start + (r["index"] if isinstance(r.get("index"), int) else i)}
+                _checked_reading({
+                    **r, "index": start + (r["index"] if isinstance(r.get("index"), int) else i),
+                })
                 for i, r in enumerate(resp.json()["results"])
             ]
         except Exception as exc:
             return results, exc
         results.extend(batch_results)
+        if on_batch:
+            on_batch(batch_results)
     return results, None
 
 
@@ -2332,7 +2359,8 @@ def run_suggested_patches(sid: str, body: RunPatchesReq, request: Request):
 
     Returns {"accepted", "succeeded", "results", "complete", "error"}.  When a
     later batch fails, ``complete`` is false, ``error`` says why and ``results``
-    holds the patches measured before it.  A failure with nothing measured is
+    holds the patches measured before it.  XYZ readings are saved on the session
+    but not analysed.  A failure with nothing measured is
     an HTTP error (502, 504 on timeout, or 500).
     """
     url = _zro_bridge.get()
@@ -2348,6 +2376,7 @@ def run_suggested_patches(sid: str, body: RunPatchesReq, request: Request):
     # Stop sending batches once the caller has gone, so the meter is freed.
     results, failure = _send_patch_sequence(
         url, patches_dict, cancelled=lambda: anyio.from_thread.run(request.is_disconnected),
+        on_batch=lambda batch: store.add_sequence_readings(sid, batch),
     )
     error = None
     if failure is not None:
@@ -2453,7 +2482,10 @@ def post_repass(sid: str, req: RepassReq):
             })
         bridge_url = _zro_bridge.get()
         if patches_for_bridge and bridge_url:
-            sent, failure = _send_patch_sequence(bridge_url, patches_for_bridge)
+            sent, failure = _send_patch_sequence(
+                bridge_url, patches_for_bridge,
+                on_batch=lambda batch: store.add_sequence_readings(sid, batch),
+            )
             if failure is None:
                 dogegen_dispatched = True
             else:
