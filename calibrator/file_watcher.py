@@ -27,8 +27,9 @@ import os
 import queue
 import threading
 import time
+from dataclasses import replace
 from datetime import datetime, timezone
-from typing import Callable, Dict, List, Optional, Set
+from typing import Callable, Dict, List, Optional, Set, Tuple
 
 from watchdog.events import FileModifiedEvent, FileSystemEvent, FileSystemEventHandler
 from watchdog.observers import Observer
@@ -372,6 +373,7 @@ class _ZROHandler(FileSystemEventHandler):
             step_warnings = warnings_for_session_step(result, session.get("step"))
 
             counts: Dict[str, int] = {}
+            date_updates = 0
             deser = self._measurement_deserializer
             for key, meas_dicts in bucket_map.items():
                 if key in ("pre_measurements", "post_measurements"):
@@ -394,23 +396,25 @@ class _ZROHandler(FileSystemEventHandler):
                         counts[key] = len(candidate_measurements)
                     continue
 
+                measurements = session.setdefault(key, [])
                 existing_signatures = {
                     _measurement_signature(measurement)
-                    for measurement in session.setdefault(key, [])
+                    for measurement in measurements
                 }
                 appended = 0
                 for d in meas_dicts:
                     measurement = deser(d) if deser is not None else d
-                    signature = _measurement_signature(measurement)
-                    if signature in existing_signatures:
-                        continue
-                    session[key].append(measurement)
-                    existing_signatures.add(signature)
-                    appended += 1
+                    was_appended, _, date_updated = _merge_measurement(
+                        measurements, measurement, existing_signatures
+                    )
+                    if date_updated:
+                        date_updates += 1
+                    if was_appended:
+                        appended += 1
                 if appended:
                     counts[key] = appended
 
-            if not counts:
+            if not counts and not date_updates:
                 with _lock:
                     _last_attempt = _attempt(
                         src_path,
@@ -657,6 +661,48 @@ def _measurement_signature(measurement: object) -> tuple:
         x = getattr(measurement, "x", None)
         y = getattr(measurement, "y", None)
     return (timestamp, label, stimulus_rgb, Y, x, y)
+
+
+def _swapped_date_signature(measurement: object) -> Optional[tuple]:
+    """Return the signature with day and month exchanged, when representable."""
+    signature = _measurement_signature(measurement)
+    timestamp = signature[0]
+    if not timestamp:
+        return None
+    try:
+        dt = datetime.fromisoformat(timestamp)
+        swapped = dt.replace(month=dt.day, day=dt.month)
+    except (TypeError, ValueError):
+        return None
+    return (swapped.isoformat(), *signature[1:])
+
+
+def _replace_measurement_timestamp(measurement: object, timestamp: str) -> object:
+    if isinstance(measurement, dict):
+        return {**measurement, "timestamp": timestamp}
+    return replace(measurement, timestamp=timestamp)
+
+
+def _merge_measurement(
+    measurements: List[object],
+    measurement: object,
+    existing_signatures: Set[tuple],
+) -> Tuple[bool, bool, bool]:
+    """Merge one reading, returning (appended, duplicate, date_updated)."""
+    signature = _measurement_signature(measurement)
+    if signature in existing_signatures:
+        return False, True, False
+    for i, existing in enumerate(measurements):
+        if _swapped_date_signature(existing) == signature:
+            measurements[i] = _replace_measurement_timestamp(existing, signature[0])
+            existing_signatures.clear()
+            existing_signatures.update(
+                _measurement_signature(item) for item in measurements
+            )
+            return False, True, True
+    measurements.append(measurement)
+    existing_signatures.add(signature)
+    return True, False, False
 
 
 # ---------------------------------------------------------------------------

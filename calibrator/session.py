@@ -23,7 +23,7 @@ from calcore.models import (
     SDR_TARGET,
 )
 from calcore.eotf import pq_target_nits
-from .file_watcher import _measurement_signature
+from .file_watcher import _merge_measurement, _measurement_signature
 from .profiles import TV_PROFILES, TVProfile
 from .guidance import (
     FINE_GAMMA_TRACKING_LEVELS,
@@ -2451,19 +2451,20 @@ class SessionStore:
                 if key == target_gray_bucket and meas_dicts:
                     session[key] = []
                 if key in append_mode_buckets:
+                    measurements = session.setdefault(key, [])
                     existing_signatures = {
-                        _measurement_signature(m) for m in session.setdefault(key, [])
+                        _measurement_signature(m) for m in measurements
                     }
                     appended = 0
                     for item in meas_dicts:
                         measurement = deserialize_measurement(item)
-                        signature = _measurement_signature(measurement)
-                        if signature in existing_signatures:
+                        was_appended, duplicate, _ = _merge_measurement(
+                            measurements, measurement, existing_signatures
+                        )
+                        if duplicate:
                             duplicates_skipped += 1
-                            continue
-                        session[key].append(measurement)
-                        existing_signatures.add(signature)
-                        appended += 1
+                        if was_appended:
+                            appended += 1
                     if appended:
                         counts[key] = appended
                 else:
