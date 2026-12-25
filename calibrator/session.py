@@ -1790,7 +1790,7 @@ def session_view(s: Dict[str, Any]) -> Dict[str, Any]:
         latest_colour = cms[-1].label.replace(" 100%", "") if cms else None
         latest_hint = (
             cms_hints(cms[-1], score_target, latest_colour)
-            if cms and score_target and latest_colour
+            if cms and score_target and latest_colour in tv.CMS_COLOURS
             else None
         )
         patch_map = cms_patches(signal_range, code_scale)

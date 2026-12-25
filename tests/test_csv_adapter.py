@@ -511,6 +511,50 @@ class TestGenericColourLabels:
         assert result["delta_e"] is None
         assert result["delta_xy"] is None
 
+    def test_unmatched_latest_colour_has_no_hint_or_control_plan(self):
+        from calcore.csv_import import parse_measurement_csv
+        from calibrator.session import deserialize_measurement, session_view
+
+        csv_text = (
+            "r_target,g_target,b_target,Y,x,y\n"
+            "255,0,0,40,0.64,0.33\n"
+            "180,16,16,40,0.55,0.34\n"
+        )
+        patches = parse_measurement_csv(csv_text, format="xyY")
+        buckets = patches_to_session_buckets(
+            patches,
+            SDR_TARGET,
+            "color_tuner",
+            signal_range="full",
+            code_scale="8bit",
+        )
+        session = {
+            "id": "generic-colours",
+            "tv_key": "u8g",
+            "tv_name": "Hisense U8G",
+            "step": "color_tuner",
+            "mode": "SDR",
+            "target": SDR_TARGET,
+            "peak_luminance": SDR_TARGET.peak_luminance_nits,
+            "signal_range": "full",
+            "code_scale": "8bit",
+            "cms_measurements": [
+                deserialize_measurement(m) for m in buckets["cms_measurements"]
+            ],
+            "pre_measurements": [],
+            "post_measurements": [],
+            "wb_measurements": [],
+            "gamma_measurements": [],
+            "lum_measurements": [],
+            "created_at": "2026-01-01T00:00:00+00:00",
+            "zro_imports": [],
+        }
+
+        cms = session_view(session)["cms_data"]
+        assert cms["measurements"][-1]["label"] == "180,16,16"
+        assert cms["latest_hint"] is None
+        assert cms["control_plan"] == []
+
     def test_rgb_mapping_is_shared_with_zro_importer(self):
         from calibrator import csv_adapter, zro_import
 

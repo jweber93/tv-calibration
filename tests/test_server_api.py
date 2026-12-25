@@ -2779,6 +2779,33 @@ class TestReportPayloadInvalidMeasurements:
         assert report["post_cal"]["max_de"] is None
         assert report["improvement_pct"] is None
 
+    def test_report_payload_distinguishes_unscored_from_invalid(self, client, session_id):
+        from calibrator.reports import report_payload
+
+        client.post(f"/api/session/{session_id}/mode", json={"mode": "SDR"})
+        client.post(f"/api/session/{session_id}/prepared")
+        _sessions[session_id]["step"] = "report"
+        _sessions[session_id]["pre_measurements"] = []
+        _sessions[session_id]["post_measurements"] = []
+        _sessions[session_id]["wb_measurements"] = []
+        _sessions[session_id]["gamma_measurements"] = []
+        _sessions[session_id]["lum_measurements"] = []
+        _sessions[session_id]["cms_measurements"] = [
+            Measurement(
+                x=0.55, y=0.34, Y=40.0, X=20.0, Z=10.0,
+                stimulus_rgb=(180, 16, 16), label="180,16,16",
+            ),
+            Measurement(
+                x=-1.0, y=-1.0, Y=-1.0, X=48.0, Z=56.0,
+                stimulus_rgb=(128, 128, 128), label="Bad CMS",
+            ),
+        ]
+
+        report = report_payload(_sessions[session_id])
+        assert report["color_tuner"]["invalid_count"] == 1
+        assert report["cms_measurements"][0]["rating"] == "unscored"
+        assert report["cms_measurements"][1]["rating"] == "invalid"
+
     def test_report_api_does_not_crash_with_invalid_measurements(self, client, session_id):
         """#217: the /report endpoint should return 200 even with invalid measurements."""
         _sessions[session_id]["step"] = "report"

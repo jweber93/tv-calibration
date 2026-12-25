@@ -34,7 +34,7 @@ def report_payload(session: Dict[str, Any]) -> Dict[str, Any]:
             return {"avg_de": None, "max_de": None, "measurements": [], "invalid_count": 0}
         items = [m_to_dict(m, ref_target, signal_range, code_scale) for m in measurements]
         valid = [item["delta_e"] for item in items if item["delta_e"] is not None]
-        invalid_count = sum(1 for item in items if item["delta_e"] is None)
+        invalid_count = sum(1 for item in items if item["invalid"])
         return {
             "avg_de": round(sum(valid) / len(valid), 2) if valid else None,
             "max_de": round(max(valid), 2) if valid else None,
