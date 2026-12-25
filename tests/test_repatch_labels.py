@@ -41,7 +41,20 @@ LABEL_CASES = [
     ("Black", "full", "10bit", [0, 0, 0]),
     ("White", "full", "10bit", [1023, 1023, 1023]),
     ("235,16,16", "full", "10bit", [235, 16, 16]),
+    ("Red", "limited", "10bit", [235, 16, 16]),
 ]
+
+
+@pytest.mark.parametrize(
+    "label,signal_range,code_scale",
+    [
+        ("999,0,0", "full", "8bit"),
+        ("0,256,0", "limited", "8bit"),
+        ("1024,0,0", "full", "10bit"),
+    ],
+)
+def test_out_of_range_triplet_returns_none(label, signal_range, code_scale):
+    assert srv._label_to_rgb(label, signal_range, code_scale) is None
 
 
 @pytest.mark.parametrize("label,signal_range,code_scale,expected", LABEL_CASES)

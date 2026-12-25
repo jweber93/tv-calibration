@@ -89,6 +89,7 @@ from calibrator.reports import (
 from calibrator.osd import translate_from_adjustment_plan as _osd_translate
 from calibrator.session import (
     cms_patches as _cms_patches,
+    cv as _cv,
     MODE_OPTIONS,
     SDR_AMBIENT_GUIDE,
     SessionStore,
@@ -2460,13 +2461,6 @@ _REPATCH_CHANNEL_MASKS = {
 }
 
 
-def _code_bounds(signal_range: str, code_scale: str) -> Tuple[int, int]:
-    """(black, white) code values for a signal range (#733)."""
-    if signal_range == "full":
-        return (0, 1023) if code_scale == "10bit" else (0, 255)
-    return (64, 940) if code_scale == "10bit" else (16, 235)
-
-
 def _label_to_rgb(label: str, signal_range: str, code_scale: str = "8bit") -> Optional[List[int]]:
     """Convert a patch label to RGB code values for ZRO bridge dispatch.
 
@@ -2483,9 +2477,11 @@ def _label_to_rgb(label: str, signal_range: str, code_scale: str = "8bit") -> Op
         inner = inner[4:-1]
     parts = [p.strip() for p in inner.split(",")]
     if len(parts) == 3 and all(re.fullmatch(r"\d+", p) for p in parts):
-        return [int(p) for p in parts]
+        rgb = [int(p) for p in parts]
+        code_max = 1023 if code_scale == "10bit" else 255
+        return rgb if all(v <= code_max for v in rgb) else None
 
-    black, white = _code_bounds(signal_range, code_scale)
+    black, white = _cv(0, signal_range, code_scale), _cv(100, signal_range, code_scale)
     color_match = re.search(
         r"\b(black|white|red|green|blue|cyan|magenta|yellow)\b", label_lower
     )
