@@ -561,7 +561,10 @@ class TestZroDateConvention:
             "2026-11-14T10:00:00",
             "2026-11-15T10:00:00",
         ]
-        assert any("conflict" in warning.lower() for warning in result.import_warnings)
+        assert any(
+            "conflict" in warning.lower() and "skipped 1 row" in warning
+            for warning in result.import_warnings
+        )
 
     def test_mixed_file_tie_defaults_day_first(self):
         result = parse_zro_csv(MIXED_CONVENTION_CSV)
@@ -694,6 +697,18 @@ class TestImportZroEndpoint:
         assert resp.status_code == 200
         warnings = resp.json()["import_summary"]["import_warnings"]
         assert any("ambiguous" in warning.lower() for warning in warnings)
+
+    def test_conflicting_date_warning_includes_skipped_count(self, client, session_id):
+        resp = _upload(client, session_id, MIXED_MAJORITY_US_CSV)
+        assert resp.status_code == 200
+        data = resp.json()
+        warnings = data["import_summary"]["import_warnings"]
+        assert any(
+            "conflict" in warning.lower() and "skipped 1 row" in warning
+            for warning in warnings
+        )
+        saved_warnings = data["session"]["zro_imports"][-1]["import_warnings"]
+        assert saved_warnings == warnings
 
     def test_response_contains_session_and_summary(self, client, session_id):
         resp = _upload(client, session_id, FULL_CSV)

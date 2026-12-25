@@ -196,13 +196,17 @@ def _infer_date_convention(rows: List[dict]) -> Tuple[bool, Optional[str]]:
     if not saw_slash:
         return True, None
     if day_evidence and month_evidence:
-        warning = (
-            "Conflicting ZRO date conventions; rows using the other convention "
-            "were skipped."
-        )
         if month_evidence > day_evidence:
-            return False, warning
-        return True, warning
+            skipped = day_evidence
+            day_first = False
+        else:
+            skipped = month_evidence
+            day_first = True
+        warning = (
+            f"Conflicting ZRO date conventions; skipped {skipped} "
+            "row(s) using the other convention."
+        )
+        return day_first, warning
     if not day_evidence and not month_evidence:
         return True, "Ambiguous ZRO date convention; assumed day-first (DD/MM/YYYY)."
     if month_evidence:
