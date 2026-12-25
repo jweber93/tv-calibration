@@ -562,7 +562,6 @@ class TestModeChangeDiscardsStaleMeasurements:
         store.sessions[sid]["repass_phase_counts"] = {"pre_grayscale": 1}
         store.sessions[sid]["llm_adjustment_rounds"] = [{"round": 1}]
         store.sessions[sid]["repass_decision"] = {"action": "ceiling"}
-        store.sessions[sid]["_history_recorded"] = True
         return sid
 
     def test_mode_change_clears_old_mode_data(self, store):
@@ -585,7 +584,6 @@ class TestModeChangeDiscardsStaleMeasurements:
         assert s["repass_phase_counts"] == {}
         assert s["llm_adjustment_rounds"] == []
         assert s["repass_decision"] == {}
-        assert s["_history_recorded"] is False
         # the gate must now refuse to advance without fresh HDR readings
         store.confirm_prepared(sid)
         with pytest.raises(HTTPException) as exc:
@@ -601,7 +599,6 @@ class TestModeChangeDiscardsStaleMeasurements:
         assert len(s["pre_measurements"]) == len(grayscale_levels_for_ramp(11))
         assert s["peak_luminance"] == 100.0
         assert s["repass_count"] == 1
-        assert s["_history_recorded"] is True
 
     def test_rejected_peak_leaves_mode_unchanged(self, store):
         # #722 review: the SDR peak range check must run before the new mode

@@ -2030,7 +2030,6 @@ class SessionStore:
                 session["repass_phase_counts"] = {}
                 session["llm_adjustment_rounds"] = []
                 session["repass_decision"] = {}
-                session["_history_recorded"] = False
             if not session.get("code_scale_explicit"):
                 session["code_scale"] = recommended_code_scale(
                     session.get("pattern_generator", "lightspace_connect"),
