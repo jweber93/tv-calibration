@@ -286,3 +286,60 @@ class TestGrayscaleGates:
         gates = _step_quality(s, TV)
         assert "pre_grayscale" not in gates
         assert "post_grayscale" not in gates
+
+
+class TestGrayscaleGateCountsLevels:
+    """#735: the ramp gate counts distinct levels covered, not raw rows."""
+
+    def _level_m(self, pct, times):
+        cv = round(16 + pct / 100 * 219)
+        return [
+            _gray(f"{pct}% Gray", pct / 100 * 120, (cv, cv, cv))
+            for _ in range(times)
+        ]
+
+    def _full_ramp_m(self):
+        from calibrator.session import grayscale_levels_for_ramp
+
+        return [m for p in grayscale_levels_for_ramp(11) for m in self._level_m(p, 1)]
+
+    def test_repeated_patches_count_once(self):
+        # Issue #735 repro: 4x0%, 4x50%, 3x100% is 11 rows but 3 levels.
+        s = _base_session(
+            signal_range="limited",
+            code_scale="8bit",
+            pre_measurements=self._level_m(0, 4)
+            + self._level_m(50, 4)
+            + self._level_m(100, 3),
+        )
+        gate = _step_quality(s, TV)["pre_grayscale"]
+        assert gate["passed"] is False
+        assert gate["score"] == 3
+        assert gate["threshold"] == 11
+        assert gate["detail"].startswith("3/11")
+        assert "10%" in gate["detail"]
+
+    def test_complete_ramp_with_repeated_patch_passes(self):
+        s = _base_session(
+            signal_range="limited",
+            code_scale="8bit",
+            pre_measurements=self._full_ramp_m() + self._level_m(50, 1),
+        )
+        gate = _step_quality(s, TV)["pre_grayscale"]
+        assert gate["passed"] is True
+        assert gate["score"] == 11
+
+    @pytest.mark.parametrize("steps", [21, 51])
+    def test_finer_ramps_still_pass(self, steps):
+        from calibrator.session import grayscale_levels_for_ramp
+
+        levels = grayscale_levels_for_ramp(steps)
+        s = _base_session(
+            signal_range="limited",
+            code_scale="8bit",
+            grayscale_ramp_steps=steps,
+            pre_measurements=[m for p in levels for m in self._level_m(p, 1)],
+        )
+        gate = _step_quality(s, TV)["pre_grayscale"]
+        assert gate["passed"] is True
+        assert gate["score"] == steps

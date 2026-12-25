@@ -1379,6 +1379,39 @@ def latest_grayscale_pass(
     )
 
 
+def grayscale_levels_covered(
+    measurements: List[Measurement],
+    levels: List[int],
+    signal_range: str = "auto",
+    code_scale: str = "8bit",
+    detect_sessions: bool = True,
+) -> Tuple[int, List[int]]:
+    """Count expected ramp levels that have at least one reading (#735).
+
+    Returns ``(covered_count, missing_levels)``. Each reading is assigned to
+    its nearest expected level, so repeated patches at one level count once
+    and one reading never covers two adjacent levels (cf. #699 for the same
+    hazard in gamma). Unlike ``latest_grayscale_pass`` the run is not
+    truncated by row count: eleven repeated rows are not a ramp.
+    """
+    if not levels:
+        return 0, []
+    if not measurements:
+        return 0, list(levels)
+    run = _latest_contiguous(measurements) if detect_sessions else list(measurements)
+    decode_range = (
+        "full10" if signal_range == "full" and code_scale == "10bit" else signal_range
+    )
+    covered = set()
+    for m in run:
+        if not m.stimulus_rgb:
+            continue
+        pct = stimulus_pct_from_code_value(m.stimulus_rgb[0], decode_range)
+        covered.add(min(levels, key=lambda lvl: abs(pct - lvl)))
+    missing = [lvl for lvl in levels if lvl not in covered]
+    return len(covered), missing
+
+
 def gamma_pass_complete(
     measurements: List[Measurement],
     levels: Tuple[int, ...] = GAMMA_TRACKING_LEVELS,
@@ -2183,10 +2216,16 @@ class SessionStore:
                 session.get("grayscale_ramp_steps", 11)
             )
             if step == "pre_grayscale":
-                if len(session["pre_measurements"]) < len(grayscale_levels):
+                done, _missing = grayscale_levels_covered(
+                    session["pre_measurements"],
+                    grayscale_levels,
+                    session.get("signal_range", "auto"),
+                    session.get("code_scale", "8bit"),
+                )
+                if done < len(grayscale_levels):
                     raise HTTPException(
                         400,
-                        f"Need {len(grayscale_levels)} measurements, have {len(session['pre_measurements'])}",
+                        f"Ramp incomplete: {done}/{len(grayscale_levels)} levels covered",
                     )
                 session["step"] = "luminance"
             elif step == "luminance":
@@ -2241,10 +2280,16 @@ class SessionStore:
                 session["post_measurements"] = []
                 session["step"] = "post_grayscale"
             elif step == "post_grayscale":
-                if len(session["post_measurements"]) < len(grayscale_levels):
+                done, _missing = grayscale_levels_covered(
+                    session["post_measurements"],
+                    grayscale_levels,
+                    session.get("signal_range", "auto"),
+                    session.get("code_scale", "8bit"),
+                )
+                if done < len(grayscale_levels):
                     raise HTTPException(
                         400,
-                        f"Need {len(grayscale_levels)} measurements, have {len(session['post_measurements'])}",
+                        f"Ramp incomplete: {done}/{len(grayscale_levels)} levels covered",
                     )
                 session["step"] = "report"
             elif step == "suggested_patches":

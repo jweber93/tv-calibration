@@ -34,7 +34,7 @@ def _create_session(client: TestClient) -> str:
 def _upload_grayscale(client: TestClient, sid: str):
     """Upload a full 11-point grayscale ramp so pre_grayscale is complete."""
     csv = b"""Date and time\t R\t G\t B\t Y\t x\t y\t msec
-15/03/2026 11:00:00\t16\t16\t16\t0.01\t0.313\t0.329\t 360ms
+15/03/2026 11:00:00\t0\t0\t0\t0.01\t0.313\t0.329\t 360ms
 15/03/2026 11:00:03\t26\t26\t26\t0.5\t0.313\t0.329\t 360ms
 15/03/2026 11:00:06\t51\t51\t51\t2.0\t0.313\t0.329\t 360ms
 15/03/2026 11:00:09\t77\t77\t77\t5.5\t0.313\t0.329\t 360ms
@@ -44,7 +44,7 @@ def _upload_grayscale(client: TestClient, sid: str):
 15/03/2026 11:00:21\t179\t179\t179\t38.0\t0.313\t0.329\t 360ms
 15/03/2026 11:00:24\t204\t204\t204\t48.0\t0.313\t0.329\t 360ms
 15/03/2026 11:00:27\t230\t230\t230\t56.0\t0.313\t0.329\t 360ms
-15/03/2026 11:00:30\t235\t235\t235\t60.0\t0.313\t0.329\t 360ms"""
+15/03/2026 11:00:30\t255\t255\t255\t60.0\t0.313\t0.329\t 360ms"""
     resp = client.post(
         f"/api/session/{sid}/import/zro",
         files={"file": ("grayscale.csv", io.BytesIO(csv), "text/csv")},
