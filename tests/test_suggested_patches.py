@@ -31,7 +31,8 @@ class TestSuggestedPatchesAPI(unittest.TestCase):
         header = "Date and time\tR\tG\tB\tY\tx\ty\tmsec"
         rows = [header]
         for pct in range(0, 101, 10):
-            v = int(pct / 100 * 235)
+            # Full-range codes: sessions default to signal_range="full" (#735).
+            v = int(pct / 100 * 255)
             Y = pct / 100 * 120.0 if pct > 0 else 0.01
             ts = f"01/01/2024 12:00:{pct:02d}"
             rows.append(f"{ts}\t{v}\t{v}\t{v}\t{Y:.2f}\t0.3127\t0.3290\t50")

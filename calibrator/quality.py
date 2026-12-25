@@ -9,8 +9,8 @@ from .profiles import TVProfile
 from .guidance import gamma_nominal_pct
 from .session import (
     grayscale_levels_for_ramp,
+    grayscale_levels_covered,
     latest_gamma_pass,
-    latest_grayscale_pass,
     latest_wb_measurements,
     m_to_dict,
     gamma_levels_for_session,
@@ -146,15 +146,20 @@ def step_quality(session: Dict[str, Any], tv: Optional[TVProfile]) -> Dict[str, 
         measurements = session.get(key, [])
         if measurements:
             levels = grayscale_levels_for_ramp(session.get("grayscale_ramp_steps", 11))
-            done = len(latest_grayscale_pass(measurements, max_count=len(levels), signal_range=signal_range, code_scale=code_scale))
+            done, missing = grayscale_levels_covered(
+                measurements, levels, signal_range=signal_range, code_scale=code_scale
+            )
             total = len(levels)
+            detail = f"{done}/{total} patches"
+            if missing:
+                detail += " (missing " + ", ".join(f"{lvl}%" for lvl in missing) + ")"
             gates[phase] = {
                 "passed": done >= total,
                 "score": done,
                 "threshold": total,
                 "unit": "patches",
                 "label": f"{total}-point ramp",
-                "detail": f"{done}/{total} patches",
+                "detail": detail,
             }
 
     return gates

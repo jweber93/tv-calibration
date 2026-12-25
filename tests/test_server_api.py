@@ -42,11 +42,16 @@ def _make_zro_csv(rows):
     return "\n".join(lines)
 
 
-def _grayscale_rows():
-    """11-point grayscale ramp in ZRO format."""
+def _grayscale_rows(max_code=255):
+    """11-point grayscale ramp in ZRO format.
+
+    Full-range codes: sessions default to signal_range="full" (#735), and
+    the ramp gate decodes stimulus with the session's range. HDR sessions
+    use 10-bit codes, so pass max_code=1023 for those.
+    """
     rows = []
     for pct in range(0, 101, 10):
-        v = int(pct / 100 * 235)
+        v = round(pct / 100 * max_code)
         Y = pct / 100 * 120.0 if pct > 0 else 0.01
         rows.append((v, v, v, Y, 0.3127, 0.3290))
     return rows
@@ -963,6 +968,32 @@ class TestStepNavigation:
         assert resp.status_code == 200
         assert resp.json()["step"] == "luminance"
 
+    def test_repeated_patches_do_not_advance_pre_grayscale(self, client, session_id):
+        # #735: 11 rows covering only 3 levels must not pass the ramp gate.
+        self._setup(client, session_id)
+        rows = []
+        for pct, times in ((0, 4), (50, 4), (100, 3)):
+            v = round(pct / 100 * 255)
+            rows += [(v, v, v, pct / 100 * 120.0, 0.3127, 0.3290)] * times
+        resp = _upload_csv(client, session_id, _make_zro_csv(rows))
+        assert resp.status_code == 200
+        # the wizard view must count distinct levels, not rows (#735)
+        gd = client.get(f"/api/session/{session_id}").json()["grayscale_data"]
+        assert gd["done"] == 3
+        assert gd["complete"] is False
+        resp = client.post(f"/api/session/{session_id}/next")
+        assert resp.status_code == 400
+
+    def test_complete_ramp_with_repeated_patch_advances(self, client, session_id):
+        self._setup(client, session_id)
+        rows = _grayscale_rows()
+        v = round(50 / 100 * 255)
+        rows.append((v, v, v, 60.0, 0.3127, 0.3290))
+        _upload_csv(client, session_id, _make_zro_csv(rows))
+        resp = client.post(f"/api/session/{session_id}/next")
+        assert resp.status_code == 200
+        assert resp.json()["step"] == "luminance"
+
     def test_cannot_advance_luminance_without_dedicated_luminance_reading(self, client, session_id):
         self._setup(client, session_id)
         _upload_csv(client, session_id, _make_zro_csv(_grayscale_rows()))
@@ -1200,7 +1231,9 @@ class TestHDRLuminanceGate:
     def _to_luminance(self, client, sid, mode):
         client.post(f"/api/session/{sid}/mode", json={"mode": mode})
         client.post(f"/api/session/{sid}/prepared")
-        _upload_csv(client, sid, _make_zro_csv(_grayscale_rows()))
+        code_scale = client.get(f"/api/session/{sid}").json().get("code_scale", "8bit")
+        rows = _grayscale_rows(1023 if code_scale == "10bit" else 255)
+        _upload_csv(client, sid, _make_zro_csv(rows))
         resp = client.post(f"/api/session/{sid}/next")
         assert resp.json()["step"] == "luminance"
 

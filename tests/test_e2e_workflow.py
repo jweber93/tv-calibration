@@ -40,7 +40,8 @@ def _make_zro_csv(rows):
 def _grayscale_rows(peak_nits):
     rows = []
     for pct in range(0, 101, 10):
-        v = round(pct / 100 * 235)
+        # Full-range codes: sessions default to signal_range="full" (#735).
+        v = round(pct / 100 * 255)
         Y = 0.02 if pct == 0 else peak_nits * pct / 100
         rows.append((v, v, v, Y, 0.3127, 0.3290))
     return rows
