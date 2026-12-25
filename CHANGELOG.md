@@ -27,6 +27,15 @@ changes.
 
 ### Fixed
 
+- **ΔE, gamma and CMS were scored against the configured peak (#723).** A panel
+  inside the luminance gate's 5% tolerance then failed the gamma gate, and an
+  HDR panel peaking below 1000 nits could never pass its top grayscale patches
+  or CMS primaries. Scoring now uses the measured white (PQ:
+  `min(measured, configured)`), falling back to the configured peak when there
+  is no plausible reading. Grayscale ramps use their own white. The luminance
+  gate still uses the configured target. Reports for existing sessions are
+  re-scored when viewed; ΔE already stored in history is not.
+
 - **`suggested_patches` step was a dead end (#638).** The step is in
   `STEPS_ORDER` and rendered clickable in the Phase rail (reachable via
   `jump_to_step` from report), but `next_step` had no branch for it and
