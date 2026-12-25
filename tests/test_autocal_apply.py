@@ -58,13 +58,32 @@ class TestManualApplyTarget:
 
         first = target.apply(_correction(step=-1, new_value=-1, control="Saturation"), colour="Red")
         assert first.requires_user_action is True
-        assert "Lower Saturation to -1" in first.message
+        assert "Lower Saturation by 1 from current" in first.message
+        assert "to -1" not in first.message
         assert "reset" in first.message.lower()
-        assert "-1" in first.message
+        assert "0" in first.message
 
         second = target.apply(_correction(step=-1, new_value=-2, control="Saturation"), colour="Red")
-        assert "Lower Saturation to -2" in second.message
+        assert "Lower Saturation by 1 from current" in second.message
+        assert "to -2" not in second.message
         assert "reset" not in second.message.lower()
+
+    def test_assumed_zero_keeps_subsequent_instructions_relative(self):
+        # Probe scenario from #697 review: TV starts at -4 (unknown to autocal).
+        # Step 1 (-1) moves TV -4 -> -5; Step 2 (-1) must NOT tell the user
+        # "Lower Saturation to -2" (which would raise the slider by +3).
+        target = ManualApplyTarget(assumed_zero=[("Red", "Saturation")])
+
+        first = target.apply(_correction(step=-1, new_value=-1, control="Saturation"), colour="Red")
+        second = target.apply(_correction(step=-1, new_value=-2, control="Saturation"), colour="Red")
+        third = target.apply(_correction(step=2, new_value=0, control="Saturation"), colour="Red")
+
+        assert "Lower Saturation by 1 from current" in second.message
+        assert "to -2" not in second.message
+        assert "Lower Saturation by 1 from current" in first.message
+        assert "to -1" not in first.message
+        assert "Raise Saturation by 2 from current" in third.message
+        assert "to 0" not in third.message
 
     def test_fallback_notice_prepended_once_on_first_actionable_instruction(self):
         target = ManualApplyTarget(
@@ -79,10 +98,13 @@ class TestManualApplyTarget:
 
         first = target.apply(_correction(step=-1, new_value=-1, control="Saturation"), colour="Red")
         assert first.message.startswith("ADB CMS read-back failed (offline); falling back to manual")
+        assert "Lower Saturation by 1 from current" in first.message
         assert "reset" in first.message.lower()
 
         second = target.apply(_correction(step=-1, new_value=-2, control="Saturation"), colour="Red")
         assert "falling back to manual" not in second.message.lower()
+        assert "Lower Saturation by 1 from current" in second.message
+        assert "to -2" not in second.message
 
 
 class TestAdbApplyTarget:

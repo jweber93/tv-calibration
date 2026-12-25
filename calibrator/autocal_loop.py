@@ -173,6 +173,11 @@ class AutocalLoop:
                         f"initial_values missing integer value for {colour}/{control}; "
                         "refusing to assume 0"
                     )
+                if not (self.config.control_min <= val <= self.config.control_max):
+                    raise ValueError(
+                        f"initial_values for {colour}/{control} ({val}) is outside "
+                        f"supported range [{self.config.control_min}, {self.config.control_max}]"
+                    )
 
         results: Dict[str, ColourResult] = {}
         for colour in colours:

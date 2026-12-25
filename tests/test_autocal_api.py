@@ -860,8 +860,13 @@ class TestAutocalInitialValues:
         assert len(sat_events) >= 2
         assert "reset" in sat_events[0]["apply_message"].lower()
         assert "0" in sat_events[0]["apply_message"]
-        # Subsequent iteration for the same control should not repeat the reset banner.
+        assert "from current" in sat_events[0]["apply_message"].lower()
+        assert f"to {sat_events[0]['new_value']}" not in sat_events[0]["apply_message"]
+        # Subsequent iteration for the same control must stay relative (not absolute)
+        # and not repeat the reset banner.
         assert "reset" not in sat_events[1]["apply_message"].lower()
+        assert "from current" in sat_events[1]["apply_message"].lower()
+        assert f"to {sat_events[1]['new_value']}" not in sat_events[1]["apply_message"]
 
     def test_manual_mode_partial_tv_settings_seeds_known_and_warns_unknown(self, client, session_id):
         client.post(
@@ -1011,3 +1016,351 @@ class TestAutocalInitialValues:
         sat_event = next(e for e in history if e["control"] == "Saturation")
         assert sat_event["new_value"] == -4 + sat_event["step"]
         assert "reset" not in sat_event["apply_message"].lower()
+
+    def test_manual_second_run_uses_confirmed_values_from_first_run(self, client, session_id):
+        """Finding 2: confirmed manual changes must be persisted back to session so
+        run 2 continues from the new TV state instead of reusing stale saved values."""
+        client.post(
+            f"/api/session/{session_id}/tv-settings",
+            json={"cms_sliders": {"Red": {"Hue": 0, "Saturation": 0, "Brightness": 0}}},
+        )
+        session = server_module.store.get(session_id)
+        off1, on = _red_measurements(session["target"], sat_dx=0.025)
+        off2, _ = _red_measurements(session["target"], sat_dx=0.018)
+
+        # Subscribe before run 1 so we can wait deterministically on autocal_waiting.
+        ev_queue = server_module._autocal_subscribe(session_id)
+        try:
+            def _wait_for_waiting():
+                deadline = time.monotonic() + 5.0
+                while time.monotonic() < deadline:
+                    try:
+                        msg = ev_queue.get(timeout=0.05)
+                    except Exception:
+                        continue
+                    if msg.get("event") == "autocal_waiting":
+                        return True
+                return False
+
+            # Run 1: two off-target measurements then converged.
+            run1_calls = {"n": 0}
+
+            def fake_measure_run1(self, patch_obj):
+                run1_calls["n"] += 1
+                if run1_calls["n"] == 1:
+                    return off1
+                if run1_calls["n"] == 2:
+                    return off2
+                return on
+
+            with patch("server._SessionCmsMeasurementSource.measure", fake_measure_run1):
+                r1 = client.post(
+                    f"/api/session/{session_id}/autocal/run",
+                    json={"colours": ["Red"], "apply_mode": "manual", "damping": 0.3, "max_iterations": 4},
+                )
+                assert r1.status_code == 200
+                assert _wait_for_waiting()
+                assert client.post(f"/api/session/{session_id}/autocal/confirm").status_code == 200
+                assert _wait_for_waiting()
+                assert client.post(f"/api/session/{session_id}/autocal/confirm").status_code == 200
+                assert _wait_until(lambda: session_id not in server_module._autocal_loops)
+
+            run1_history = client.get(f"/api/session/{session_id}/autocal/history").json()["colours"]["Red"]["history"]
+            run1_sat = [e for e in run1_history if e["control"] == "Saturation" and e["requires_user_action"]]
+            assert len(run1_sat) == 2
+            run1_final_sat = run1_sat[-1]["new_value"]
+            assert -10 < run1_final_sat < 0
+
+            saved_sliders = server_module.store.get(session_id)["tv_settings"]["cms_sliders"]
+            assert saved_sliders["Red"]["Saturation"] == run1_final_sat
+            assert saved_sliders["Red"]["Hue"] == 0
+            assert saved_sliders["Red"]["Brightness"] == 0
+
+            # Run 2: starts from run1_final_sat, NOT stale 0.
+            run2_calls = {"n": 0}
+
+            def fake_measure_run2(self, patch_obj):
+                run2_calls["n"] += 1
+                return off2 if run2_calls["n"] == 1 else on
+
+            with patch("server._SessionCmsMeasurementSource.measure", fake_measure_run2):
+                r2 = client.post(
+                    f"/api/session/{session_id}/autocal/run",
+                    json={"colours": ["Red"], "apply_mode": "manual", "damping": 0.3, "max_iterations": 3},
+                )
+                assert r2.status_code == 200
+                assert _wait_for_waiting()
+                assert client.post(f"/api/session/{session_id}/autocal/confirm").status_code == 200
+                assert _wait_until(lambda: session_id not in server_module._autocal_loops)
+
+            run2_history = client.get(f"/api/session/{session_id}/autocal/history").json()["colours"]["Red"]["history"]
+            run2_sat = next(e for e in run2_history if e["control"] == "Saturation" and e["requires_user_action"])
+            assert run2_sat["step"] < 0
+            expected_run2_sat = run1_final_sat + run2_sat["step"]
+            assert run2_sat["new_value"] == expected_run2_sat
+            assert f"Lower Saturation to {expected_run2_sat}" in run2_sat["apply_message"]
+            assert "reset" not in run2_sat["apply_message"].lower()
+            assert (
+                server_module.store.get(session_id)["tv_settings"]["cms_sliders"]["Red"]["Saturation"]
+                == expected_run2_sat
+            )
+        finally:
+            server_module._autocal_unsubscribe(session_id, ev_queue)
+
+    def test_manual_cancelled_unconfirmed_step_marks_control_unknown(self, client, session_id):
+        """Finding 2: stopping before confirming a manual step must mark that control
+        unknown (not keep the stale value and not invent the unconfirmed target)."""
+        client.post(
+            f"/api/session/{session_id}/tv-settings",
+            json={"cms_sliders": {"Red": {"Hue": 2, "Saturation": 0, "Brightness": 1}}},
+        )
+        session = server_module.store.get(session_id)
+        off_sat_only, on = _red_measurements(session["target"], sat_dx=0.02)
+        off_sat_and_hue, _ = _red_measurements(session["target"], hue_dy=0.04, sat_dx=0.02)
+
+        ev_queue = server_module._autocal_subscribe(session_id)
+        try:
+            def _wait_for_waiting():
+                deadline = time.monotonic() + 5.0
+                while time.monotonic() < deadline:
+                    try:
+                        msg = ev_queue.get(timeout=0.05)
+                    except Exception:
+                        continue
+                    if msg.get("event") == "autocal_waiting":
+                        return True
+                return False
+
+            # Run 1: Saturation instruction emitted, then user stops without confirming.
+            with patch("server._SessionCmsMeasurementSource.measure", return_value=off_sat_only):
+                r1 = client.post(
+                    f"/api/session/{session_id}/autocal/run",
+                    json={"colours": ["Red"], "apply_mode": "manual", "max_iterations": 4},
+                )
+                assert r1.status_code == 200
+                assert _wait_for_waiting()
+                assert client.post(f"/api/session/{session_id}/autocal/stop").status_code == 200
+                assert _wait_until(lambda: session_id not in server_module._autocal_loops)
+
+            saved_red = server_module.store.get(session_id)["tv_settings"]["cms_sliders"]["Red"]
+            assert "Saturation" not in saved_red
+            assert saved_red["Hue"] == 2
+            assert saved_red["Brightness"] == 1
+
+            # Run 2: Saturation must now be treated as unknown (relative + reset warning),
+            # while untouched Hue still seeds from saved value 2.
+            run2_calls = {"n": 0}
+
+            def fake_measure_run2(self, patch_obj):
+                run2_calls["n"] += 1
+                return off_sat_and_hue if run2_calls["n"] == 1 else on
+
+            with patch("server._SessionCmsMeasurementSource.measure", fake_measure_run2):
+                r2 = client.post(
+                    f"/api/session/{session_id}/autocal/run",
+                    json={"colours": ["Red"], "apply_mode": "manual", "max_iterations": 3},
+                )
+                assert r2.status_code == 200
+                assert _wait_for_waiting()
+                assert client.post(f"/api/session/{session_id}/autocal/confirm").status_code == 200
+                assert _wait_until(lambda: session_id not in server_module._autocal_loops)
+
+            run2_history = client.get(f"/api/session/{session_id}/autocal/history").json()["colours"]["Red"]["history"]
+            by_ctrl = {e["control"]: e for e in run2_history}
+            assert "reset" in by_ctrl["Saturation"]["apply_message"].lower()
+            assert "from current" in by_ctrl["Saturation"]["apply_message"].lower()
+            assert by_ctrl["Hue"]["new_value"] == 2 + by_ctrl["Hue"]["step"]
+            assert "reset" not in by_ctrl["Hue"]["apply_message"].lower()
+        finally:
+            server_module._autocal_unsubscribe(session_id, ev_queue)
+
+    def test_manual_confirmed_then_cancelled_second_step_marks_control_unknown(
+        self, client, session_id
+    ):
+        """Finding 2: confirming iteration 1 then cancelling unconfirmed iteration 2
+        must mark that control unknown instead of reverting to iter 1 or saving iter 2."""
+        client.post(
+            f"/api/session/{session_id}/tv-settings",
+            json={"cms_sliders": {"Red": {"Hue": 0, "Saturation": 0, "Brightness": 0}}},
+        )
+        session = server_module.store.get(session_id)
+        off, _ = _red_measurements(session["target"], sat_dx=0.02)
+
+        ev_queue = server_module._autocal_subscribe(session_id)
+        try:
+            def _wait_for_waiting():
+                deadline = time.monotonic() + 5.0
+                while time.monotonic() < deadline:
+                    try:
+                        msg = ev_queue.get(timeout=0.05)
+                    except Exception:
+                        continue
+                    if msg.get("event") == "autocal_waiting":
+                        return True
+                return False
+
+            with patch("server._SessionCmsMeasurementSource.measure", return_value=off):
+                r1 = client.post(
+                    f"/api/session/{session_id}/autocal/run",
+                    json={"colours": ["Red"], "apply_mode": "manual", "max_iterations": 4},
+                )
+                assert r1.status_code == 200
+                # Confirm iteration 1, then stop on unconfirmed iteration 2.
+                assert _wait_for_waiting()
+                assert client.post(f"/api/session/{session_id}/autocal/confirm").status_code == 200
+                assert _wait_for_waiting()
+                assert client.post(f"/api/session/{session_id}/autocal/stop").status_code == 200
+                assert _wait_until(lambda: session_id not in server_module._autocal_loops)
+
+            saved_red = server_module.store.get(session_id)["tv_settings"]["cms_sliders"]["Red"]
+            assert "Saturation" not in saved_red
+            assert saved_red["Hue"] == 0
+            assert saved_red["Brightness"] == 0
+        finally:
+            server_module._autocal_unsubscribe(session_id, ev_queue)
+
+    def test_manual_assumed_zero_run_does_not_invent_saved_values(self, client, session_id):
+        """Finding 2: when starting values were unknown (relative steps), confirming
+        a step must NOT invent an absolute saved value in tv_settings.cms_sliders."""
+        session = server_module.store.get(session_id)
+        off, on = _red_measurements(session["target"], sat_dx=0.02)
+        calls = {"n": 0}
+
+        def fake_measure(self, patch_obj):
+            calls["n"] += 1
+            return off if calls["n"] == 1 else on
+
+        ev_queue = server_module._autocal_subscribe(session_id)
+        try:
+            def _wait_for_waiting():
+                deadline = time.monotonic() + 5.0
+                while time.monotonic() < deadline:
+                    try:
+                        msg = ev_queue.get(timeout=0.05)
+                    except Exception:
+                        continue
+                    if msg.get("event") == "autocal_waiting":
+                        return True
+                return False
+
+            with patch("server._SessionCmsMeasurementSource.measure", fake_measure):
+                r1 = client.post(
+                    f"/api/session/{session_id}/autocal/run",
+                    json={"colours": ["Red"], "apply_mode": "manual", "max_iterations": 3},
+                )
+                assert r1.status_code == 200
+                assert _wait_for_waiting()
+                assert client.post(f"/api/session/{session_id}/autocal/confirm").status_code == 200
+                assert _wait_until(lambda: session_id not in server_module._autocal_loops)
+
+            tv_settings = server_module.store.get(session_id).get("tv_settings") or {}
+            assert not (tv_settings.get("cms_sliders") or {})
+        finally:
+            server_module._autocal_unsubscribe(session_id, ev_queue)
+
+    def test_manual_flat_shorthand_keys_updated_on_confirm_and_cleared_on_cancel(
+        self, client, session_id
+    ):
+        """Finding 2: flat shorthand cms_sliders keys (e.g. red_sat) must not stay
+        stale after a confirmed manual run or a cancelled unconfirmed step."""
+        client.post(
+            f"/api/session/{session_id}/tv-settings",
+            json={"cms_sliders": {"red_sat": 0, "red_hue": 2, "red_bri": 1}},
+        )
+        session = server_module.store.get(session_id)
+        off, on = _red_measurements(session["target"], sat_dx=0.02)
+
+        ev_queue = server_module._autocal_subscribe(session_id)
+        try:
+            def _wait_for_waiting():
+                deadline = time.monotonic() + 5.0
+                while time.monotonic() < deadline:
+                    try:
+                        msg = ev_queue.get(timeout=0.05)
+                    except Exception:
+                        continue
+                    if msg.get("event") == "autocal_waiting":
+                        return True
+                return False
+
+            # Run 1: confirm step -> stale red_sat=0 must be replaced with confirmed value.
+            calls = {"n": 0}
+
+            def fake_measure_run1(self, patch_obj):
+                calls["n"] += 1
+                return off if calls["n"] == 1 else on
+
+            with patch("server._SessionCmsMeasurementSource.measure", fake_measure_run1):
+                r1 = client.post(
+                    f"/api/session/{session_id}/autocal/run",
+                    json={"colours": ["Red"], "apply_mode": "manual", "max_iterations": 3},
+                )
+                assert r1.status_code == 200
+                assert _wait_for_waiting()
+                assert client.post(f"/api/session/{session_id}/autocal/confirm").status_code == 200
+                assert _wait_until(lambda: session_id not in server_module._autocal_loops)
+
+            r1_sat = next(
+                e
+                for e in client.get(f"/api/session/{session_id}/autocal/history").json()["colours"]["Red"]["history"]
+                if e["control"] == "Saturation"
+            )
+            confirmed_val = r1_sat["new_value"]
+            assert confirmed_val < 0
+            sliders = server_module.store.get(session_id)["tv_settings"]["cms_sliders"]
+            assert "red_sat" not in sliders
+            assert sliders["Red"]["Saturation"] == confirmed_val
+
+            # Run 2: cancel unconfirmed step -> Saturation cleared, red_hue preserved.
+            with patch("server._SessionCmsMeasurementSource.measure", return_value=off):
+                r2 = client.post(
+                    f"/api/session/{session_id}/autocal/run",
+                    json={"colours": ["Red"], "apply_mode": "manual", "max_iterations": 3},
+                )
+                assert r2.status_code == 200
+                assert _wait_for_waiting()
+                assert client.post(f"/api/session/{session_id}/autocal/stop").status_code == 200
+                assert _wait_until(lambda: session_id not in server_module._autocal_loops)
+
+            sliders = server_module.store.get(session_id)["tv_settings"]["cms_sliders"]
+            assert "red_sat" not in sliders
+            assert "Red" not in sliders or "Saturation" not in sliders["Red"]
+            assert sliders["red_hue"] == 2
+        finally:
+            server_module._autocal_unsubscribe(session_id, ev_queue)
+
+    @pytest.mark.parametrize("bad_value", [-15, 20])
+    def test_manual_mode_rejects_out_of_range_saved_cms_values(self, client, session_id, bad_value):
+        """Finding 3: saved CMS values outside [-10, 10] must be rejected with HTTP 400,
+        never silently clamped in the wrong direction or fallen back to assumed zero."""
+        client.post(
+            f"/api/session/{session_id}/tv-settings",
+            json={"cms_sliders": {"Red": {"Hue": 0, "Saturation": bad_value, "Brightness": 0}}},
+        )
+        resp = client.post(
+            f"/api/session/{session_id}/autocal/run",
+            json={"colours": ["Red"], "apply_mode": "manual", "max_iterations": 3},
+        )
+        assert resp.status_code == 400
+        detail = resp.json()["detail"]
+        assert str(bad_value) in detail
+        assert "-10" in detail and "10" in detail
+        assert session_id not in server_module._autocal_loops
+        assert client.get(f"/api/session/{session_id}").status_code == 200
+
+    @pytest.mark.parametrize("bad_value", [-15, 20])
+    def test_manual_mode_rejects_flat_out_of_range_saved_cms_values(
+        self, client, session_id, bad_value
+    ):
+        """Finding 3: flat shorthand keys outside [-10, 10] are also rejected with HTTP 400."""
+        client.post(
+            f"/api/session/{session_id}/tv-settings",
+            json={"cms_sliders": {"red_sat": bad_value}},
+        )
+        resp = client.post(
+            f"/api/session/{session_id}/autocal/run",
+            json={"colours": ["Red"], "apply_mode": "manual", "max_iterations": 3},
+        )
+        assert resp.status_code == 400
+        assert str(bad_value) in resp.json()["detail"]
+        assert session_id not in server_module._autocal_loops

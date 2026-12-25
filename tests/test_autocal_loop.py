@@ -335,3 +335,16 @@ class TestInitialValuesContract:
         assert sat_event.correction.new_value == -4 + sat_event.correction.step
         # Seed dict stored on loop is preserved across runs.
         assert seed["Red"]["Saturation"] == -4
+
+    def test_run_rejects_out_of_range_initial_values(self):
+        import pytest
+
+        true_optimal = {"Red": {"Hue": 0, "Saturation": -6, "Brightness": 0}}
+        for bad_val in (-15, 20):
+            state = {"Red": {"Hue": 0, "Saturation": bad_val, "Brightness": 0}}
+            source = SyntheticCmsSource(state, true_optimal)
+            loop = AutocalLoop(
+                source, RecordingApplyTarget(), TARGET, CMS_CONTROLS, max_iterations=2
+            )
+            with pytest.raises(ValueError, match="range"):
+                loop.run(["Red"], _patch_for_colour, initial_values=state)

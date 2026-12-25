@@ -25,7 +25,7 @@ import threading
 from contextlib import asynccontextmanager, suppress as context_suppress
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Literal, Optional, Tuple, Union
+from typing import Any, Callable, Dict, Iterable, List, Literal, Optional, Tuple, Union
 from urllib.parse import urlparse
 
 import anyio
@@ -3176,13 +3176,15 @@ def _seed_cms_values_from_session(
     session: Dict[str, Any],
     colours: List[str],
     controls: List[str],
+    config: ControllerConfig,
 ) -> Tuple[Dict[str, Dict[str, int]], List[Tuple[str, str]]]:
     """Seed manual-mode CMS values from session tv_settings.cms_sliders (#697).
 
     Returns ``(initial_values, assumed_zero)`` where ``assumed_zero`` lists each
     ``(colour, canonical_control)`` pair that had no stored integer value and
-    therefore defaulted to 0 so the first manual instruction states the reset
-    assumption explicitly.
+    therefore defaulted to 0 so manual instructions stay relative and state the
+    reset assumption explicitly. Raises HTTP 400 if any saved integer value is
+    outside ``[config.control_min, config.control_max]``.
     """
     tv_settings = session.get("tv_settings")
     raw_sliders = tv_settings.get("cms_sliders") if isinstance(tv_settings, dict) else None
@@ -3218,12 +3220,109 @@ def _seed_cms_values_from_session(
                         found = candidate
                         break
             if found is not None:
+                if not (config.control_min <= found <= config.control_max):
+                    raise HTTPException(
+                        400,
+                        f"Saved CMS value for {colour} {control} ({found}) is outside "
+                        f"supported range [{config.control_min}, {config.control_max}].",
+                    )
                 colour_map[control] = found
             else:
                 colour_map[control] = 0
                 assumed_zero.append((colour, canonical))
         seeded[colour] = colour_map
     return seeded, assumed_zero
+
+
+def _cms_control_aliases(control: str) -> set[str]:
+    canonical = CONTROL_CANONICAL_NAME.get(control, control)
+    return {control.lower(), *_CMS_CONTROL_ALIASES.get(canonical, ())}
+
+
+def _strip_cms_slider_control(
+    cms_sliders: Dict[str, Any], colour: str, control: str
+) -> bool:
+    """Remove all nested and flat alias entries for (colour, control) from cms_sliders."""
+    changed = False
+    aliases = _cms_control_aliases(control)
+    colour_lower = colour.lower()
+    flat_targets = {f"{colour_lower}_{alias}" for alias in aliases}
+
+    for key in list(cms_sliders.keys()):
+        if not isinstance(key, str):
+            continue
+        key_lower = key.lower()
+        if key_lower in flat_targets:
+            del cms_sliders[key]
+            changed = True
+        elif key_lower == colour_lower and isinstance(cms_sliders[key], dict):
+            nested = cms_sliders[key]
+            for ctrl_key in list(nested.keys()):
+                if isinstance(ctrl_key, str) and ctrl_key.lower() in aliases:
+                    del nested[ctrl_key]
+                    changed = True
+            if not nested:
+                del cms_sliders[key]
+    return changed
+
+
+def _update_session_cms_sliders(
+    sid: str,
+    *,
+    confirmed: Optional[Dict[Tuple[str, str], int]] = None,
+    unknown: Iterable[Tuple[str, str]] = (),
+) -> None:
+    """Persist user-confirmed manual CMS values and clear unconfirmed ones (#697)."""
+    confirmed = confirmed or {}
+    unknown_list = list(unknown)
+    if not confirmed and not unknown_list:
+        return
+
+    with store._lock:
+        session = store.sessions.get(sid)
+        if session is None:
+            return
+        tv_settings = session.get("tv_settings")
+        if not isinstance(tv_settings, dict):
+            if not confirmed:
+                return
+            tv_settings = {}
+            session["tv_settings"] = tv_settings
+        cms_sliders = tv_settings.get("cms_sliders")
+        if not isinstance(cms_sliders, dict):
+            if not confirmed:
+                return
+            cms_sliders = {}
+            tv_settings["cms_sliders"] = cms_sliders
+
+        changed = False
+        for (colour, control), value in confirmed.items():
+            existing_colour_keys = [
+                k
+                for k, v in cms_sliders.items()
+                if isinstance(k, str) and k.lower() == colour.lower() and isinstance(v, dict)
+            ]
+            if colour in existing_colour_keys:
+                target_colour_key = colour
+            elif existing_colour_keys:
+                target_colour_key = existing_colour_keys[0]
+            else:
+                target_colour_key = colour
+
+            _strip_cms_slider_control(cms_sliders, colour, control)
+            colour_dict = cms_sliders.get(target_colour_key)
+            if not isinstance(colour_dict, dict):
+                colour_dict = {}
+                cms_sliders[target_colour_key] = colour_dict
+            colour_dict[control] = value
+            changed = True
+
+        for colour, control in unknown_list:
+            if _strip_cms_slider_control(cms_sliders, colour, control):
+                changed = True
+
+        if changed:
+            _save_session(sid)
 
 
 def _run_autocal_background(
@@ -3242,7 +3341,20 @@ def _run_autocal_background(
     if starting.cancelled:
         loop.cancel()
 
+    is_manual = isinstance(loop.apply_target, ManualApplyTarget)
+    # Pending actionable manual instructions in the current iteration: maps
+    # (colour, profile_control) -> new_value when the starting value was known,
+    # or None when the control started from an unknown (assumed-zero) value.
+    pending_manual: Dict[Tuple[str, str], Optional[int]] = {}
+
     def on_iteration(event: Any) -> None:
+        if is_manual and event.apply_result.ok and event.apply_result.requires_user_action:
+            is_assumed = loop.apply_target.is_assumed_zero(
+                event.colour, event.correction.control
+            )
+            pending_manual[(event.colour, event.control)] = (
+                None if is_assumed else event.correction.new_value
+            )
         _autocal_broadcast(sid, {"event": "autocal_iteration", "data": _iteration_event_to_dict(event)})
 
     def on_waiting(colour: str, iteration: int) -> None:
@@ -3254,11 +3366,21 @@ def _run_autocal_background(
     def confirm_step() -> bool:
         # Poll rather than wait indefinitely so a stop request (which only
         # sets loop.cancel(), not this event) is noticed within ~1s.
+        confirmed = False
         while not loop.cancelled:
             if confirm_event.wait(timeout=1.0):
                 confirm_event.clear()
-                return True
-        return False
+                confirmed = True
+                break
+        if is_manual and pending_manual:
+            if confirmed:
+                to_save = {k: v for k, v in pending_manual.items() if v is not None}
+                if to_save:
+                    _update_session_cms_sliders(sid, confirmed=to_save)
+            else:
+                _update_session_cms_sliders(sid, unknown=list(pending_manual.keys()))
+            pending_manual.clear()
+        return confirmed
 
     loop.on_iteration = on_iteration
     loop.on_waiting = on_waiting
@@ -3301,6 +3423,9 @@ def _run_autocal_background(
             }
         _autocal_broadcast(sid, {"event": "autocal_error", "data": str(exc)})
     finally:
+        if is_manual and pending_manual:
+            _update_session_cms_sliders(sid, unknown=list(pending_manual.keys()))
+            pending_manual.clear()
         with _autocal_loops_lock:
             _autocal_loops.pop(sid, None)
         with _autocal_confirm_lock:
@@ -3424,7 +3549,7 @@ def autocal_run(sid: str, req: AutocalRunReq):
 
         if apply_mode == "manual":
             initial_values, assumed_zero = _seed_cms_values_from_session(
-                session, colours, admitted_controls
+                session, colours, admitted_controls, config
             )
             apply_target = ManualApplyTarget(
                 assumed_zero=assumed_zero,
