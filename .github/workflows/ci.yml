@@ -204,6 +204,19 @@ jobs:
       - name: Build
         run: npm run build
 
+      # The Docker image and `python server.py` serve the committed bundle, not
+      # a fresh build, so a stale static/ ships old UI with every check green.
+      - name: Check that static/ matches the source
+        if: matrix.node-version == env.NODE_DEFAULT
+        working-directory: .
+        run: |
+          changes="$(git status --porcelain -- static)"
+          if [[ -n "$changes" ]]; then
+            echo "::error::static/ is out of date. Run 'npm ci && npm run build' in frontend/ and commit static/."
+            echo "$changes"
+            exit 1
+          fi
+
   playwright-e2e:
     name: Playwright E2E
     # Playwright 1.59 has no chromium build for ubuntu-latest (26.04); pin until it does.
