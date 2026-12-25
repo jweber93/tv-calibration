@@ -100,6 +100,35 @@ describe('AutocalCard', () => {
     expect(api.autocalConfirm).toHaveBeenCalledWith(sid);
   });
 
+  it('shows every actionable instruction for the waiting iteration', async () => {
+    render(<AutocalCard sid={sid} colours={['Red']} />);
+    await screen.findByText('Not started');
+    await userEvent.click(screen.getByText('Start Autocal'));
+    await screen.findByText('Stop');
+
+    const es = MockEventSource.instances[0];
+    act(() => {
+      es.emit('autocal_iteration', {
+        colour: 'Red', control: 'Hue', iteration: 1, error: 0.05, delta_e: 4.2,
+        apply_ok: true, apply_message: 'Red: Raise Hue to 3', requires_user_action: true,
+      });
+      es.emit('autocal_iteration', {
+        colour: 'Red', control: 'Saturation', iteration: 1, error: -0.01, delta_e: 4.2,
+        apply_ok: true, apply_message: 'Red: Lower Saturation to 3', requires_user_action: true,
+      });
+      es.emit('autocal_iteration', {
+        colour: 'Red', control: 'Brightness', iteration: 1, error: 0, delta_e: 4.2,
+        apply_ok: true, apply_message: 'Red Brightness: no change needed (within deadband)', requires_user_action: false,
+      });
+      es.emit('autocal_waiting', { colour: 'Red', iteration: 1 });
+    });
+
+    expect(await screen.findByText('Waiting on you')).toBeInTheDocument();
+    expect(screen.getByText('Red: Raise Hue to 3')).toBeInTheDocument();
+    expect(screen.getByText('Red: Lower Saturation to 3')).toBeInTheDocument();
+    expect(screen.queryByText(/no change needed/)).not.toBeInTheDocument();
+  });
+
   it('marks a colour converged on autocal_colour_done', async () => {
     render(<AutocalCard sid={sid} colours={['Red']} />);
     await screen.findByText('Not started');
