@@ -275,6 +275,32 @@ class TestImport:
         assert "measurement_start" in li
         assert "measurement_end" in li
 
+    def test_event_includes_import_warnings(self, tmp_path):
+        session = _make_session()
+        handler = fw._ZROHandler(lambda: session, lambda: None)
+        csv_file = tmp_path / "ambiguous.csv"
+        csv_file.write_text(
+            "Date and time\tR\tG\tB\tY\tx\ty\tmsec\n"
+            "11/12/2026 10:00:00\t128\t128\t128\t20\t0.313\t0.329\t360ms\n"
+            "12/12/2026 10:01:00\t128\t128\t128\t20\t0.313\t0.329\t360ms\n"
+        )
+        event_queue = fw.subscribe()
+        try:
+            handler._do_import_file(str(csv_file))
+            event = event_queue.get(timeout=1)
+            assert event["type"] == "import"
+            assert any(
+                "ambiguous" in warning.lower()
+                for warning in event["import_warnings"]
+            )
+            last_import = fw.get_status()["last_import"]
+            assert any(
+                "ambiguous" in warning.lower()
+                for warning in last_import["import_warnings"]
+            )
+        finally:
+            fw.unsubscribe(event_queue)
+
     def test_specific_csv_watch_ignores_other_csv_files(self, tmp_path):
         session = _make_session()
         watched_csv = tmp_path / "watch-me.csv"
