@@ -1993,10 +1993,17 @@ class SessionStore:
                 raise HTTPException(400, "Not in select_mode step")
             if mode not in TARGETS:
                 raise HTTPException(400, f"Unknown mode: {mode}")
+            old_mode = session.get("mode")
+            # Validate before committing the new mode: a rejected request must
+            # not leave the session graded against a mode it never accepted.
+            if (
+                mode == "SDR"
+                and sdr_peak_nits is not None
+                and not (50 <= sdr_peak_nits <= 400)
+            ):
+                raise HTTPException(400, "sdr_peak_nits must be between 50 and 400")
             session["mode"] = mode
             if mode == "SDR" and sdr_peak_nits is not None:
-                if not (50 <= sdr_peak_nits <= 400):
-                    raise HTTPException(400, "sdr_peak_nits must be between 50 and 400")
                 session["target"] = dc_replace(
                     SDR_TARGET, peak_luminance_nits=sdr_peak_nits
                 )
@@ -2004,6 +2011,26 @@ class SessionStore:
             else:
                 session["target"] = TARGETS[mode]
                 session.setdefault("sdr_peak_nits", None)
+            if old_mode is not None and old_mode != mode:
+                # #722: measurements taken under old_mode must not be graded
+                # against the new target, so discard them. prev_step keeps the
+                # mode across Back, so old_mode is always known here.
+                for bucket in (
+                    "pre_measurements",
+                    "post_measurements",
+                    "wb_measurements",
+                    "lum_measurements",
+                    "gamma_measurements",
+                    "cms_measurements",
+                ):
+                    session[bucket] = []
+                session["tv_settings"] = {}
+                session["peak_luminance"] = 0.0
+                session["repass_count"] = 0
+                session["repass_phase_counts"] = {}
+                session["llm_adjustment_rounds"] = []
+                session["repass_decision"] = {}
+                session["_history_recorded"] = False
             if not session.get("code_scale_explicit"):
                 session["code_scale"] = recommended_code_scale(
                     session.get("pattern_generator", "lightspace_connect"),
@@ -2261,9 +2288,6 @@ class SessionStore:
             step = session["step"]
             if step not in transitions:
                 raise HTTPException(400, f"No back transition from step '{step}'")
-            if step == "prepare":
-                session["mode"] = None
-                session["target"] = None
             session["step"] = transitions[step]
             self.save_session(sid)
         return session
