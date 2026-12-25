@@ -1994,10 +1994,16 @@ class SessionStore:
             if mode not in TARGETS:
                 raise HTTPException(400, f"Unknown mode: {mode}")
             old_mode = session.get("mode")
+            # Validate before committing the new mode: a rejected request must
+            # not leave the session graded against a mode it never accepted.
+            if (
+                mode == "SDR"
+                and sdr_peak_nits is not None
+                and not (50 <= sdr_peak_nits <= 400)
+            ):
+                raise HTTPException(400, "sdr_peak_nits must be between 50 and 400")
             session["mode"] = mode
             if mode == "SDR" and sdr_peak_nits is not None:
-                if not (50 <= sdr_peak_nits <= 400):
-                    raise HTTPException(400, "sdr_peak_nits must be between 50 and 400")
                 session["target"] = dc_replace(
                     SDR_TARGET, peak_luminance_nits=sdr_peak_nits
                 )

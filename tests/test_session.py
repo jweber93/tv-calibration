@@ -593,3 +593,15 @@ class TestModeChangeDiscardsStaleMeasurements:
         assert s["peak_luminance"] == 100.0
         assert s["repass_count"] == 1
         assert s["_history_recorded"] is True
+
+    def test_rejected_peak_leaves_mode_unchanged(self, store):
+        # #722 review: the SDR peak range check must run before the new mode
+        # is committed, or a rejected request leaves the session graded as SDR.
+        sid = self._sdr_session_with_ramp(store)
+        store.jump_to_step(sid, 0)
+        store.select_mode(sid, "HDR10")
+        store.jump_to_step(sid, 0)
+        with pytest.raises(HTTPException) as exc:
+            store.select_mode(sid, "SDR", sdr_peak_nits=500)
+        assert exc.value.status_code == 400
+        assert store.get(sid)["mode"] == "HDR10"
