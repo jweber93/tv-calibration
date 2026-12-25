@@ -1,6 +1,6 @@
 import logging
 from typing import List, Dict, Any, Optional
-from datetime import datetime, timezone
+from datetime import datetime
 
 from calcore.models import Patch
 from calibrator.session import CalibrationTarget
@@ -107,7 +107,10 @@ def patches_to_session_buckets(
         "post_measurements": [],
     }
 
-    now_iso = datetime.now(timezone.utc).isoformat()
+    # Stamp with offset-aware local time so browsers convert to their own
+    # timezone even on UTC servers; parse_measurement_timestamp normalizes
+    # aware values when comparing against naive ZRO rows (#721).
+    now_iso = datetime.now().astimezone().isoformat()
     decode_range = "full10" if (signal_range == "full" and code_scale == "10bit") else signal_range
 
     for patch in patches:
