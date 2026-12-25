@@ -14,6 +14,8 @@ updates:
 
   - package-ecosystem: pip
     directories: ["/", "/.github"]
+    # requirements.txt sets minimums, so new releases install without a bump.
+    versioning-strategy: increase-if-necessary
     schedule: {interval: weekly}
     cooldown: {default-days: 7}
     groups:
