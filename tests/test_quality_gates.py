@@ -221,7 +221,7 @@ class TestGammaGate:
 
 class TestColorTunerGate:
     def _colour_m(self, name, x, y, Y=40.0):
-        from server import CMS_PATCHES as _patches
+        from calibrator.session import CMS_PATCHES as _patches
         rgb = _patches.get(name, (235, 16, 16))
         return Measurement(
             x=x, y=y, Y=Y, X=1.0, Z=1.0,

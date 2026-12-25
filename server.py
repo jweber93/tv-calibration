@@ -88,7 +88,6 @@ from calibrator.reports import (
 )
 from calibrator.osd import translate_from_adjustment_plan as _osd_translate
 from calibrator.session import (
-    CMS_PATCHES,
     cms_patches as _cms_patches,
     cv as _cv,
     MODE_OPTIONS,
@@ -2452,44 +2451,70 @@ class RepassReq(BaseModel):
         return v
 
 
-def _label_to_rgb(label: str, signal_range: str, code_scale: str = "8bit") -> List[int]:
-    """Convert a patch label to RGB code values for ZRO bridge dispatch."""
+_REPATCH_CHANNEL_MASKS = {
+    "red": (True, False, False),
+    "green": (False, True, False),
+    "blue": (False, False, True),
+    "cyan": (False, True, True),
+    "magenta": (True, False, True),
+    "yellow": (True, True, False),
+}
+
+
+def _label_to_rgb(label: str, signal_range: str, code_scale: str = "8bit") -> Optional[List[int]]:
+    """Convert a patch label to RGB code values for ZRO bridge dispatch.
+
+    Parses "<color> [level%]" (e.g. "Red 75%") by scaling the colour's
+    channels between the range's black and white codes, and accepts bare
+    r,g,b triplets. Returns None for labels that cannot be parsed so the
+    caller skips and reports them instead of guessing (#733).
+    """
     import re
     label_lower = label.lower().strip()
 
-    cms_map = CMS_PATCHES
-    if signal_range == "full" and code_scale == "10bit":
-        cms_map = {
-            "red": (1023, 0, 0), "green": (0, 1023, 0), "blue": (0, 0, 1023),
-            "cyan": (0, 1023, 1023), "magenta": (1023, 0, 1023), "yellow": (1023, 1023, 0),
-        }
-    elif signal_range == "full":
-        cms_map = {
-            "red": (255, 0, 0), "green": (0, 255, 0), "blue": (0, 0, 255),
-            "cyan": (0, 255, 255), "magenta": (255, 0, 255), "yellow": (255, 255, 0),
-        }
-    for name, rgb in cms_map.items():
-        if name.lower() == label_lower:
-            return list(rgb)
+    inner = label_lower
+    if inner.startswith("rgb(") and inner.endswith(")"):
+        inner = inner[4:-1]
+    parts = [p.strip() for p in inner.split(",")]
+    if len(parts) == 3 and all(re.fullmatch(r"\d+", p) for p in parts):
+        rgb = [int(p) for p in parts]
+        code_max = 1023 if code_scale == "10bit" else 255
+        return rgb if all(v <= code_max for v in rgb) else None
 
-    if label_lower.startswith("rgb(") and ")" in label_lower:
-        inner = label_lower[4:label_lower.index(")")]
-        parts = [p.strip() for p in inner.split(",")]
-        if len(parts) == 3:
-            try:
-                return [int(p) for p in parts]
-            except ValueError:
-                pass
-
+    black, white = _cv(0, signal_range, code_scale), _cv(100, signal_range, code_scale)
+    color_match = re.search(
+        r"\b(black|white|red|green|blue|cyan|magenta|yellow)\b", label_lower
+    )
     pct_match = re.search(r"(\d+(?:\.\d+)?)\s*%", label_lower)
-    if pct_match:
-        pct = float(pct_match.group(1))
-        cv_val = _cv(pct, signal_range, code_scale)
-        return [cv_val, cv_val, cv_val]
+    if not color_match and not pct_match:
+        return None
 
-    if code_scale == "10bit":
-        return [1023, 1023, 1023]
-    return [235, 235, 235]
+    if not color_match:
+        gray = round(
+            black
+            + min(100.0, max(0.0, float(pct_match.group(1)))) / 100 * (white - black)
+        )
+        return [gray, gray, gray]
+
+    name = color_match.group(1)
+    if name in ("black", "white"):
+        # "Black"/"White" map to the range codes; a level suffix scales gray.
+        base = white if name == "white" else black
+        if pct_match:
+            base = round(
+                black
+                + min(100.0, max(0.0, float(pct_match.group(1)))) / 100
+                * (white - black)
+            )
+        return [base, base, base]
+
+    level = white
+    if pct_match:
+        level = round(
+            black
+            + min(100.0, max(0.0, float(pct_match.group(1)))) / 100 * (white - black)
+        )
+    return [level if mask else black for mask in _REPATCH_CHANNEL_MASKS[name]]
 
 
 @app.post("/api/session/{sid}/repass")
@@ -2505,10 +2530,14 @@ def post_repass(sid: str, req: RepassReq):
     )
 
     dogegen_dispatched = False
+    skipped_labels: List[str] = []
     if req.action == "repatch" and req.patches:
         patches_for_bridge = []
         for label in req.patches:
             rgb = _label_to_rgb(label, signal_range, code_scale)
+            if rgb is None:
+                skipped_labels.append(label)
+                continue
             patches_for_bridge.append({
                 "r": rgb[0], "g": rgb[1], "b": rgb[2],
                 "label": label, "nits": 100.0,
@@ -2534,6 +2563,7 @@ def post_repass(sid: str, req: RepassReq):
             "reason": req.reason, "ceiling_reason": req.ceiling_reason,
             "repass_count": session.get("repass_count", 0),
             "dogegen_dispatched": dogegen_dispatched,
+            "skipped_labels": skipped_labels,
         },
     }
 
