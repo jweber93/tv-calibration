@@ -336,6 +336,7 @@ def gamma_recommendations(
     code_scale: str = "8bit",
     levels: Optional[Tuple[int, ...]] = None,
     eotf: str = "gamma",
+    black_nits: float = 0.0,
 ) -> List[str]:
     pq = is_pq_eotf(eotf)
     # PQ has no power-law gamma; eotf_from_luminance reports tracking relative to
@@ -376,7 +377,7 @@ def gamma_recommendations(
         # Mark that we saw at least one non-above-knee point, regardless of
         # whether its reading succeeded.
         saw_below_knee = True
-        eff_gamma = eotf_from_luminance(m.Y, peak_nits, eval_pct, eotf)
+        eff_gamma = eotf_from_luminance(m.Y, peak_nits, eval_pct, eotf, black_nits)
         if eff_gamma is not None:
             gammas.append({"stimulus_pct": region_pct, "effective_gamma": eff_gamma})
     if not gammas:
@@ -454,6 +455,7 @@ def u8g_gamma_control_plan(
     code_scale: str = "8bit",
     levels: Optional[Tuple[int, ...]] = None,
     eotf: str = "gamma",
+    black_nits: float = 0.0,
 ) -> List[Dict[str, Any]]:
     # PQ tracks against the ST.2084 reference (1.0 == perfect), not target_gamma.
     pq = is_pq_eotf(eotf)
@@ -465,7 +467,7 @@ def u8g_gamma_control_plan(
         if nominal_pct is None or eval_pct is None:
             continue
         stim_label = f"{round(nominal_pct):.0f}%"
-        eff_gamma = eotf_from_luminance(m.Y, peak_nits, eval_pct, eotf)
+        eff_gamma = eotf_from_luminance(m.Y, peak_nits, eval_pct, eotf, black_nits)
         # A failed/missing reading (Y <= 0 -> eff_gamma is None) is omitted
         # rather than reported as a confirmed "hold", so the operator isn't
         # told a point is fine when it was never measured.
@@ -529,6 +531,7 @@ def preset_gamma_control_plan(
     code_scale: str = "8bit",
     levels: Optional[Tuple[int, ...]] = None,
     eotf: str = "gamma",
+    black_nits: float = 0.0,
 ) -> List[Dict[str, Any]]:
     pq = is_pq_eotf(eotf)
     # PQ tracks against the ST.2084 reference (1.0 == perfect), not target_gamma.
@@ -567,7 +570,7 @@ def preset_gamma_control_plan(
         # Mark that we saw at least one non-above-knee point, regardless of
         # whether its reading succeeded.
         saw_below_knee = True
-        eff = eotf_from_luminance(m.Y, peak_nits, eval_pct, eotf)
+        eff = eotf_from_luminance(m.Y, peak_nits, eval_pct, eotf, black_nits)
         if eff is not None:
             gammas.append(eff)
     if not gammas:

@@ -26,7 +26,11 @@ QG_GAMMA_THRESHOLD = 0.05
 QG_LUMINANCE_PCT = 5.0
 
 
-def step_quality(session: Dict[str, Any], tv: Optional[TVProfile]) -> Dict[str, Any]:
+def step_quality(
+    session: Dict[str, Any],
+    tv: Optional[TVProfile],
+    black_nits: Optional[float] = None,
+) -> Dict[str, Any]:
     target: Optional[CalibrationTarget] = session.get("target")
     signal_range = session.get("signal_range", "auto")
     code_scale = session.get("code_scale", "8bit")
@@ -60,16 +64,27 @@ def step_quality(session: Dict[str, Any], tv: Optional[TVProfile]) -> Dict[str, 
             }
 
     # Only the luminance gate above judges absolute level. The gates below score
-    # against the measured white so its error isn't counted twice (#723).
+    # against the measured white so its error isn't counted twice (#723), and
+    # share the panel's measured black floor with session_view (#724).
     score_target = scoring_target(session, target) if target else None
+    if black_nits is None:
+        black_nits = measured_black_nits(session)
 
     wb = session.get("wb_measurements", [])
     if wb and score_target:
         latest_wb = latest_wb_measurements(wb)
         gain_m = latest_wb.get("gain")
         offset_m = latest_wb.get("offset")
-        gain_de = m_to_dict(gain_m, score_target, signal_range, code_scale)["delta_e"] if gain_m else None
-        offset_de = m_to_dict(offset_m, score_target, signal_range, code_scale)["delta_e"] if offset_m else None
+        gain_de = (
+            m_to_dict(gain_m, score_target, signal_range, code_scale, black_nits=black_nits)["delta_e"]
+            if gain_m
+            else None
+        )
+        offset_de = (
+            m_to_dict(offset_m, score_target, signal_range, code_scale, black_nits=black_nits)["delta_e"]
+            if offset_m
+            else None
+        )
         scores = [x for x in (gain_de, offset_de) if x is not None]
         if scores:
             worst = max(scores)
@@ -95,7 +110,6 @@ def step_quality(session: Dict[str, Any], tv: Optional[TVProfile]) -> Dict[str, 
         if latest_pass:
             peak_nits = score_target.peak_luminance_nits
             target_gamma = score_target.gamma
-            black_nits = measured_black_nits(session)
             deltas = []
             for measurement in latest_pass:
                 stim_pct = measurement_stimulus_pct(measurement, signal_range, code_scale)
@@ -124,7 +138,10 @@ def step_quality(session: Dict[str, Any], tv: Optional[TVProfile]) -> Dict[str, 
             if colour in expected_colours:
                 latest_per_colour[colour] = measurement
         if latest_per_colour:
-            de_map = {c: m_to_dict(m, score_target, signal_range, code_scale)["delta_e"] for c, m in latest_per_colour.items()}
+            de_map = {
+                c: m_to_dict(m, score_target, signal_range, code_scale, black_nits=black_nits)["delta_e"]
+                for c, m in latest_per_colour.items()
+            }
             # Drop colours whose latest reading was invalid (ΔE is None) before
             # aggregating; comparing None against floats raises TypeError in
             # max() and would 500 the whole session view (cf. WB gate above).

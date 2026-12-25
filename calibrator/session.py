@@ -22,7 +22,7 @@ from calcore.models import (
     Measurement,
     SDR_TARGET,
 )
-from calcore.eotf import pq_target_nits
+from calcore.eotf import bt1886_eotf, pq_target_nits
 from .file_watcher import _merge_measurement, _measurement_signature
 from .profiles import TV_PROFILES, TVProfile
 from .guidance import (
@@ -55,6 +55,7 @@ from .utils import (
     atomic_write_text,
     delta_xy,
     eotf_from_luminance,
+    is_bt1886_eotf,
     is_pq_eotf,
     stimulus_pct_from_code_value,
 )
@@ -967,8 +968,10 @@ def measured_black_nits(session: Dict[str, Any]) -> float:
         for key in ("pre_measurements", "post_measurements")
         for m in (session.get(key) or [])
         if getattr(m, "Y", None) is not None
+        and math.isfinite(m.Y)
         and m.Y >= 0
         and m.stimulus_rgb
+        and m.stimulus_rgb[0] == m.stimulus_rgb[1] == m.stimulus_rgb[2]
         and stimulus_pct_from_code_value(m.stimulus_rgb[0], decode_range) <= 0.5
     ]
     return min(ys) if ys else 0.0
@@ -1022,11 +1025,14 @@ def m_to_dict(
     target: CalibrationTarget,
     signal_range: str = "auto",
     code_scale: str = "8bit",
+    black_nits: float = 0.0,
 ) -> Dict[str, Any]:
     """Score one measurement against *target*.
 
     ``target.peak_luminance_nits`` is the reference white, so session callers
     should pass ``scoring_target(...)``, not the configured target (#723).
+    Pass ``black_nits=measured_black_nits(session)`` so BT.1886 targets and
+    ``effective_gamma`` account for the panel's black floor (#724).
     """
     stim_pct = 100.0
     if m.stimulus_rgb:
@@ -1036,6 +1042,12 @@ def m_to_dict(
             else signal_range
         )
         stim_pct = stimulus_pct_from_code_value(m.stimulus_rgb[0], decode_range)
+
+    floor = (
+        black_nits
+        if black_nits is not None and math.isfinite(black_nits) and black_nits > 0
+        else 0.0
+    )
 
     cms_colour_names = {"Red", "Green", "Blue", "Cyan", "Magenta", "Yellow"}
     colour_name = (m.label or "") if (m.label or "") in cms_colour_names else None
@@ -1058,7 +1070,12 @@ def m_to_dict(
         ref_Y = None
     elif is_grayscale_patch and target.gamma > 0 and target.peak_luminance_nits > 0:
         ref_xy = target.white_point_xy
-        ref_Y = target.peak_luminance_nits * (stim_pct / 100.0) ** target.gamma
+        n = stim_pct / 100.0
+        ref_Y = (
+            bt1886_eotf(n, target.peak_luminance_nits, floor, target.gamma)
+            if is_bt1886_eotf(target.eotf)
+            else target.peak_luminance_nits * (n ** target.gamma)
+        )
     elif is_grayscale_patch and target.eotf.lower().startswith("pq") and target.peak_luminance_nits > 0:
         ref_xy = target.white_point_xy
         n = stim_pct / 100.0
@@ -1099,7 +1116,9 @@ def m_to_dict(
         and m.Y > 0
         and target.peak_luminance_nits > 0
     ):
-        g = eotf_from_luminance(m.Y, target.peak_luminance_nits, stim_pct, target.eotf)
+        g = eotf_from_luminance(
+            m.Y, target.peak_luminance_nits, stim_pct, target.eotf, floor
+        )
         eff_gamma = round(g, 3) if g is not None else None
     rating = (
         "invalid"
@@ -1509,6 +1528,7 @@ def session_view(s: Dict[str, Any]) -> Dict[str, Any]:
     mode = s.get("mode")
     signal_range = s.get("signal_range", "limited")
     code_scale = s.get("code_scale", "8bit")
+    black_nits = measured_black_nits(s)
 
     view: Dict[str, Any] = {
         "id": s["id"],
@@ -1533,7 +1553,7 @@ def session_view(s: Dict[str, Any]) -> Dict[str, Any]:
         "lightspace_tier": s.get("lightspace_tier", "free"),
         "pattern_generator": s.get("pattern_generator", "lightspace_connect"),
         "grayscale_ramp_steps": s.get("grayscale_ramp_steps", 11),
-        "quality_gates": step_quality(s, tv),
+        "quality_gates": step_quality(s, tv, black_nits=black_nits),
         "sequence_reading_count": len(s.get("sequence_readings", [])),
         "repass_count": s.get("repass_count", 0),
         "adjustment_round_count": len(s.get("llm_adjustment_rounds", [])),
@@ -1625,7 +1645,10 @@ def session_view(s: Dict[str, Any]) -> Dict[str, Any]:
         )
         ramp_target = scoring_target_for_step(s, target, step) if target else None
         measurement_dicts = (
-            [m_to_dict(m, ramp_target, signal_range, code_scale) for m in meas]
+            [
+                m_to_dict(m, ramp_target, signal_range, code_scale, black_nits=black_nits)
+                for m in meas
+            ]
             if ramp_target
             else []
         )
@@ -1681,7 +1704,9 @@ def session_view(s: Dict[str, Any]) -> Dict[str, Any]:
             wb_hints(wb[-1], target.white_point_xy) if wb and target else None
         )
         last_wb_de = (
-            m_to_dict(wb[-1], score_target, signal_range, code_scale)["delta_e"]
+            m_to_dict(
+                wb[-1], score_target, signal_range, code_scale, black_nits=black_nits
+            )["delta_e"]
             if wb and score_target
             else None
         )
@@ -1691,15 +1716,22 @@ def session_view(s: Dict[str, Any]) -> Dict[str, Any]:
             "notes": list(tv.WB_NOTES),
             "iterations": len(wb),
             "measurements": [
-                m_to_dict(m, score_target, signal_range, code_scale) for m in wb[-4:]
+                m_to_dict(m, score_target, signal_range, code_scale, black_nits=black_nits)
+                for m in wb[-4:]
             ]
             if score_target
             else [],
-            "gain_measurement": m_to_dict(latest_gain, score_target, signal_range, code_scale)
+            "gain_measurement": m_to_dict(
+                latest_gain, score_target, signal_range, code_scale, black_nits=black_nits
+            )
             if latest_gain and score_target
             else None,
             "offset_measurement": m_to_dict(
-                latest_offset, score_target, signal_range, code_scale
+                latest_offset,
+                score_target,
+                signal_range,
+                code_scale,
+                black_nits=black_nits,
             )
             if latest_offset and score_target
             else None,
@@ -1741,7 +1773,8 @@ def session_view(s: Dict[str, Any]) -> Dict[str, Any]:
                 g_meas, gamma_levels, signal_range, code_scale
             ),
             "measurements": [
-                m_to_dict(m, score_target, signal_range, code_scale) for m in latest_pass
+                m_to_dict(m, score_target, signal_range, code_scale, black_nits=black_nits)
+                for m in latest_pass
             ]
             if score_target
             else [],
@@ -1757,6 +1790,7 @@ def session_view(s: Dict[str, Any]) -> Dict[str, Any]:
                 code_scale,
                 gamma_levels,
                 target.eotf if target else "gamma",
+                black_nits=black_nits,
             ),
             "control_plan": (
                 u8g_gamma_control_plan(
@@ -1769,6 +1803,7 @@ def session_view(s: Dict[str, Any]) -> Dict[str, Any]:
                     code_scale,
                     gamma_levels,
                     target.eotf if target else "gamma",
+                    black_nits=black_nits,
                 )
                 if s["tv_key"] == "u8g" and target
                 else preset_gamma_control_plan(
@@ -1781,6 +1816,7 @@ def session_view(s: Dict[str, Any]) -> Dict[str, Any]:
                     code_scale,
                     gamma_levels,
                     target.eotf if target else "gamma",
+                    black_nits=black_nits,
                 )
                 if target
                 else []
@@ -1810,7 +1846,8 @@ def session_view(s: Dict[str, Any]) -> Dict[str, Any]:
             ],
             "notes": list(tv.CMS_NOTES),
             "measurements": [
-                m_to_dict(m, score_target, signal_range, code_scale) for m in cms
+                m_to_dict(m, score_target, signal_range, code_scale, black_nits=black_nits)
+                for m in cms
             ]
             if score_target
             else [],
