@@ -9,6 +9,12 @@ changes.
 
 ### Removed
 
+- **Removed the polling file-watcher fallback (#771).** `watchdog` is in
+  `requirements.txt`, so the fallback never ran; without `watchdog` it lost any
+  CSV written within about 0.1 s of starting a watch. The server now fails at
+  import if `watchdog` is missing. `diagnostics.first_scan_done` is gone from
+  `GET /api/watch/status`; it was always `false`.
+
 - **Breaking: removed `merge_into_session` and `ZROImportResult.mid_measurements` (#706).**
   `merge_into_session` (and its `calibrator` re-export) had no production
   caller and used a different dedup key than the live import paths. Import
