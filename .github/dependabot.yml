@@ -1,0 +1,35 @@
+version: 2
+
+# Minor and patch updates arrive as one PR per ecosystem per week; majors come
+# separately. The cooldown skips releases too new to have been vetted.
+updates:
+  - package-ecosystem: github-actions
+    directories: ["/", "/.github/actions/*"]
+    schedule: {interval: weekly}
+    cooldown: {default-days: 7}
+    groups:
+      actions:
+        patterns: ["*"]
+
+  - package-ecosystem: pip
+    directories: ["/", "/.github"]
+    schedule: {interval: weekly}
+    cooldown: {default-days: 7}
+    groups:
+      python:
+        update-types: [minor, patch]
+
+  # These change the built bundle: run `npm run build` in frontend/ on the
+  # Dependabot branch and commit static/ before merging.
+  - package-ecosystem: npm
+    directory: /frontend
+    schedule: {interval: weekly}
+    cooldown: {default-days: 7}
+    groups:
+      frontend:
+        update-types: [minor, patch]
+
+  - package-ecosystem: docker
+    directory: /
+    schedule: {interval: weekly}
+    cooldown: {default-days: 7}
