@@ -33,6 +33,7 @@ export function AutocalCard({ sid, colours }) {
   const [done, setDone] = useState(false);
   const [cancelled, setCancelled] = useState(false);
   const [confirming, setConfirming] = useState(false);
+  const [streamDisconnected, setStreamDisconnected] = useState(false);
 
   const esRef = useRef(null);
   const esGenRef = useRef(0);
@@ -66,11 +67,18 @@ export function AutocalCard({ sid, colours }) {
 
   function startStream() {
     stopStream();
+    setStreamDisconnected(false);
+    setError(null);
     const generation = esGenRef.current;
     let retryCount = 0;
 
     function connect() {
       const es = new EventSource(`/api/session/${sid}/autocal/stream`);
+      es.onopen = () => {
+        if (esGenRef.current !== generation) return;
+        retryCount = 0;
+        setStreamDisconnected(false);
+      };
 
       es.addEventListener('autocal_start', () => {
         setError(null);
@@ -154,7 +162,8 @@ export function AutocalCard({ sid, colours }) {
         if (esGenRef.current !== generation) return;
         retryCount++;
         if (retryCount >= SSE_MAX_RETRIES) {
-          setError('Autocal progress stream disconnected — reload to reconnect.');
+          setStreamDisconnected(true);
+          setError('Autocal progress stream disconnected.');
           return;
         }
         esRetryRef.current = setTimeout(connect, SSE_RETRY_DELAY_MS);
@@ -275,6 +284,7 @@ export function AutocalCard({ sid, colours }) {
       {error && (
         <div style={{ fontSize: '0.8rem', color: 'var(--red)', marginBottom: 12 }}>{String(error)}</div>
       )}
+      {streamDisconnected && <Button small primary onClick={startStream}>Reconnect stream</Button>}
       {done && !error && (
         <div style={{ fontSize: '0.8rem', color: cancelled ? 'var(--ink2)' : 'var(--green)', marginBottom: 12 }}>
           {cancelled ? 'Autocal run stopped.' : 'Autocal run finished.'}

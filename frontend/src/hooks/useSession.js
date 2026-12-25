@@ -41,6 +41,8 @@ export function useSession() {
   const [llmInsight, setLlmInsight] = useState(null);   // { text, phase, timestamp }
   const [llmStreaming, setLlmStreaming] = useState(false);
   const [llmError, setLlmError] = useState(null);
+  const [sessionStreamDown, setSessionStreamDown] = useState(false);
+  const [llmStreamDown, setLlmStreamDown] = useState(false);
 
   const sseRef = useRef(null);
   const sseRetryRef = useRef(null);
@@ -59,6 +61,7 @@ export function useSession() {
 
   function startLlmSSE(sid) {
     stopLlmSSE();
+    setLlmStreamDown(false);
     const generation = llmEsGenRef.current;
     let retryDelay = LLM_SSE_RETRY_DELAY_MS;
     let retryCount = 0;
@@ -66,6 +69,12 @@ export function useSession() {
     function connect() {
       console.log('[LLM] connecting to stream', sid);
       const es = new EventSource(`/api/session/${sid}/llm/stream`);
+      es.onopen = () => {
+        if (llmEsGenRef.current !== generation) return;
+        retryCount = 0;
+        retryDelay = LLM_SSE_RETRY_DELAY_MS;
+        setLlmStreamDown(false);
+      };
       es.addEventListener('llm_start', e => {
         try {
           const data = JSON.parse(e.data);
@@ -114,7 +123,7 @@ export function useSession() {
         retryCount++;
         if (retryCount >= LLM_SSE_MAX_RETRIES) {
           console.error('[LLM] max retries reached, giving up');
-          setLlmError('LLM stream disconnected — reload to reconnect');
+          setLlmStreamDown(true);
           return;
         }
         console.warn('[LLM] SSE connection error — retrying in', retryDelay, 'ms', err);
@@ -132,6 +141,7 @@ export function useSession() {
   function startSSE(sid) {
     clearTimeout(sseRetryRef.current);
     sseRef.current?.close();
+    setSessionStreamDown(false);
     // Increment generation so any onerror from the just-closed EventSource doesn't reconnect
     const generation = ++sseGenRef.current;
 
@@ -140,6 +150,12 @@ export function useSession() {
 
     function connect() {
       const es = new EventSource(`/events/${sid}`);
+      es.onopen = () => {
+        if (sseGenRef.current !== generation) return;
+        retryCount = 0;
+        retryDelay = SSE_RETRY_DELAY_MS;
+        setSessionStreamDown(false);
+      };
       es.addEventListener('session', e => {
         try { setSession(JSON.parse(e.data)); } catch { /* malformed SSE payload */ }
       });
@@ -153,6 +169,7 @@ export function useSession() {
         retryCount++;
         if (retryCount >= SSE_MAX_RETRIES) {
           console.error('[SSE] max retries reached, giving up');
+          setSessionStreamDown(true);
           return;
         }
         sseRetryRef.current = setTimeout(() => {
@@ -249,6 +266,14 @@ export function useSession() {
   const reload = useCallback(async () => {
     try { setSession(await api.getSession()); } catch { /* reload failure is non-fatal */ }
   }, []);
+
+  function reconnectSSE() {
+    if (session?.id) startSSE(session.id);
+  }
+
+  function reconnectLlmSSE() {
+    if (session?.id) startLlmSSE(session.id);
+  }
 
   async function deleteSession() {
     if (!session?.id) return;
@@ -487,6 +512,7 @@ export function useSession() {
     adbDeploy, adbApply, adbReset, adbSetPicture, adbGetPicture, refreshAdbStatus,
     configureLlm, getLlmStatus, saveTvSettings,
     llmInsight, llmStreaming, llmError, dismissLlmInsight,
+    sessionStreamDown, llmStreamDown, reconnectSSE, reconnectLlmSSE,
     getSuggestedPatches, runSuggestedPatches, getPredictedSettings,
     reload,
   };

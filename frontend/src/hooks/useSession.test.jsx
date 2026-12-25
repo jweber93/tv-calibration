@@ -34,6 +34,8 @@ class MockEventSource {
     // Bypass the JSON.stringify wrapper to dispatch a literal (possibly invalid) payload.
     (this.listeners[type] || []).forEach(cb => cb({ data: raw }));
   }
+  open() { this.onopen?.({}); }
+  fail() { this.onerror?.({}); }
 }
 MockEventSource.instances = [];
 
@@ -196,4 +198,89 @@ describe('useSession bridge URL on load', () => {
     expect(result.current.bridgeUrl).toBe(url);
     expect(api.saveBridgeUrl).not.toHaveBeenCalled();
   });
+});
+
+describe('useSession SSE retry reset (#728)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    MockEventSource.instances = [];
+    globalThis.EventSource = MockEventSource;
+    vi.useFakeTimers();
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    api.getSession.mockResolvedValue({
+      id: SID,
+      llm_config: { endpoint: 'http://llm.example:8080/v1', model: 'test-model' },
+    });
+    api.getProfiles.mockResolvedValue([]);
+    api.getPrefs.mockResolvedValue({});
+    api.getWatchStatus.mockResolvedValue({ watching: false });
+    api.getBridgeStatus.mockResolvedValue({});
+    api.getAdbStatus.mockResolvedValue({});
+    api.getDogegenStatus.mockResolvedValue({ running: false });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  async function renderSession() {
+    const rendered = renderHook(() => useSession());
+    await act(async () => {});
+    return rendered;
+  }
+
+  function streams(url) {
+    return MockEventSource.instances.filter(es => es.url === url);
+  }
+
+  it.each([['session', `/events/${SID}`], ['LLM', LLM_STREAM_URL]])(
+    '%s stream still reconnects after 12 open-then-drop cycles',
+    async (_label, url) => {
+      const { unmount } = await renderSession();
+      try {
+        expect(streams(url)).toHaveLength(1);
+        for (let i = 0; i < 12; i++) {
+          const es = streams(url).at(-1);
+          act(() => {
+            es.open();
+            es.fail();
+          });
+          await act(async () => { await vi.runOnlyPendingTimersAsync(); });
+        }
+        expect(streams(url)).toHaveLength(13);
+      } finally {
+        unmount();
+      }
+    }
+  );
+
+  it.each([
+    ['session', `/events/${SID}`, 'sessionStreamDown', 'reconnectSSE'],
+    ['LLM', LLM_STREAM_URL, 'llmStreamDown', 'reconnectLlmSSE'],
+  ])(
+    '%s stream gives up after 10 consecutive failures and offers a reconnect action (#728)',
+    async (_label, url, downKey, reconnectKey) => {
+      const { result, unmount } = await renderSession();
+      try {
+        for (let i = 0; i < 10; i++) {
+          const es = streams(url).at(-1);
+          act(() => { es.fail(); });
+          if (i < 9) {
+            await act(async () => { await vi.runOnlyPendingTimersAsync(); });
+          }
+        }
+        expect(streams(url)).toHaveLength(10);
+        expect(result.current[downKey]).toBe(true);
+        act(() => { result.current[reconnectKey](); });
+        await act(async () => {});
+        expect(streams(url)).toHaveLength(11);
+        expect(result.current[downKey]).toBe(false);
+      } finally {
+        unmount();
+      }
+    }
+  );
 });
