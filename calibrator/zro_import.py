@@ -323,6 +323,45 @@ def _classify(r: int, g: int, b: int) -> str:
     return "unknown"
 
 
+def _rgb_to_colour_name(
+    r: int,
+    g: int,
+    b: int,
+    signal_range: str = "auto",
+    code_scale: str = "8bit",
+) -> Optional[str]:
+    """Return the canonical CMS label for an exact RGB triplet."""
+    from .session import cms_patches
+
+    patch_maps = (
+        [cms_patches(signal_range, code_scale)]
+        if signal_range != "auto"
+        else [
+            cms_patches("limited", "8bit"),
+            cms_patches("full", "8bit"),
+            cms_patches("full", "10bit"),
+        ]
+    )
+    for patch_map in patch_maps:
+        for name, rgb in patch_map.items():
+            if (r, g, b) == rgb:
+                return name
+    return None
+
+
+def _colour_label(r: int, g: int, b: int) -> Optional[str]:
+    """Label exact CMS codes, retaining ZRO's tolerant classification fallback."""
+    label = _rgb_to_colour_name(r, g, b)
+    if label is not None:
+        return label
+    patch_type = _classify(r, g, b)
+    if patch_type == "white":
+        return "White (100%)"
+    if patch_type in {"red", "green", "blue", "cyan", "magenta", "yellow"}:
+        return patch_type.capitalize()
+    return None
+
+
 # ---------------------------------------------------------------------------
 # ABL / anomaly detection
 # ---------------------------------------------------------------------------
@@ -558,16 +597,6 @@ def parse_zro_csv(source: str | bytes | io.IOBase) -> ZROImportResult:
 # Group processors
 # ---------------------------------------------------------------------------
 
-_COLOUR_LABELS = {
-    "red": "Red",
-    "green": "Green",
-    "blue": "Blue",
-    "cyan": "Cyan",
-    "magenta": "Magenta",
-    "yellow": "Yellow",
-}
-
-
 def _extract_colour_rows(group: List[_Row], result: ZROImportResult) -> None:
     """Add any primary/secondary colour rows from a group to cms_measurements.
 
@@ -576,30 +605,22 @@ def _extract_colour_rows(group: List[_Row], result: ZROImportResult) -> None:
     """
     for row in group:
         patch_type = _classify(row.r, row.g, row.b)
-        label = _COLOUR_LABELS.get(patch_type)
+        if patch_type in {"white", "unknown"}:
+            continue
+        label = _colour_label(row.r, row.g, row.b)
         if label is not None:
             result.cms_measurements.append(_to_measurement(row, label))
 
 
 def _process_colour_group(group: List[_Row], result: ZROImportResult) -> None:
     """Classify and store primary/secondary colour patches."""
-    COLOUR_LABELS = {
-        "red": "Red",
-        "green": "Green",
-        "blue": "Blue",
-        "cyan": "Cyan",
-        "magenta": "Magenta",
-        "yellow": "Yellow",
-        "white": "White (100%)",
-    }
     for row in group:
-        patch_type = _classify(row.r, row.g, row.b)
-        label = COLOUR_LABELS.get(patch_type)
+        label = _colour_label(row.r, row.g, row.b)
         if label is None:
             result.unknown_rows += 1
             continue
         m = _to_measurement(row, label)
-        if patch_type == "white":
+        if label == "White (100%)":
             result.lum_measurements.append(m)
         else:
             result.cms_measurements.append(m)
