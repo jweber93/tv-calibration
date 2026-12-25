@@ -3,11 +3,25 @@ import { Button } from './Button';
 import { api } from '../api/client';
 
 export function DogegenCard({ dogegenStatus, session, onSaveConfig, onStart, onStop }) {
-  const [path, setPath] = useState(dogegenStatus?.path || '');
-  const [resolveHost, setResolveHost] = useState(dogegenStatus?.resolve_host || '');
-  const [windowPct, setWindowPct] = useState(dogegenStatus?.window_pct || 10);
-  const [maxcll, setMaxcll] = useState(dogegenStatus?.maxcll || 1000);
-  const [agentUrl, setAgentUrl] = useState(dogegenStatus?.agent_url || '');
+  // Only what the user has typed. Everything else follows the status payload,
+  // whose values may come from env vars or the remote agent and must not be
+  // saved back. Status polling never overwrites an edit.
+  const [edits, setEdits] = useState({});
+  const current = {
+    path: dogegenStatus?.path || '',
+    resolve_host: dogegenStatus?.resolve_host || '',
+    window_pct: dogegenStatus?.window_pct || 10,
+    maxcll: dogegenStatus?.maxcll || 1000,
+    agent_url: dogegenStatus?.agent_url || '',
+  };
+  const {
+    path,
+    resolve_host: resolveHost,
+    window_pct: windowPct,
+    maxcll,
+    agent_url: agentUrl,
+  } = { ...current, ...edits };
+  const edit = (field, value) => setEdits(prev => ({ ...prev, [field]: value }));
   const [showSettings, setShowSettings] = useState(false);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState('');
@@ -16,11 +30,6 @@ export function DogegenCard({ dogegenStatus, session, onSaveConfig, onStart, onS
 
   useEffect(() => {
     setMsg('');
-    setPath(dogegenStatus?.path || '');
-    setResolveHost(dogegenStatus?.resolve_host || '');
-    setWindowPct(dogegenStatus?.window_pct || 10);
-    setMaxcll(dogegenStatus?.maxcll || 1000);
-    setAgentUrl(dogegenStatus?.agent_url || '');
     setTestResult(null);
   }, [dogegenStatus]);
 
@@ -33,13 +42,16 @@ export function DogegenCard({ dogegenStatus, session, onSaveConfig, onStart, onS
     setBusy(true);
     setMsg('');
     try {
-      await onSaveConfig({
-        path,
-        resolve_host: resolveHost,
-        window_pct: Number(windowPct),
-        maxcll: Number(maxcll),
-        agent_url: agentUrl,
-      });
+      const changed = Object.fromEntries(
+        Object.entries(edits)
+          .map(([field, value]) => [
+            field,
+            field === 'window_pct' || field === 'maxcll' ? Number(value) : value,
+          ])
+          .filter(([field, value]) => value !== current[field])
+      );
+      await onSaveConfig(changed);
+      setEdits({});
       setMsg('Dogegen settings saved');
       setShowSettings(false);
     } catch (e) {
@@ -141,7 +153,7 @@ export function DogegenCard({ dogegenStatus, session, onSaveConfig, onStart, onS
             <input
               type="text"
               value={agentUrl}
-              onChange={e => { setAgentUrl(e.target.value); setTestResult(null); }}
+              onChange={e => { edit('agent_url', e.target.value); setTestResult(null); }}
               placeholder="http://<windows-pc>:7071"
             />
             <Button small onClick={handleTestAgentUrl} disabled={testing}>
@@ -162,7 +174,7 @@ export function DogegenCard({ dogegenStatus, session, onSaveConfig, onStart, onS
             <input
               type="text"
               value={path}
-              onChange={e => setPath(e.target.value)}
+              onChange={e => edit('path', e.target.value)}
               placeholder="C:\Program Files\Dogegen\Dogegen.exe"
               disabled={isRemote}
             />
@@ -172,7 +184,7 @@ export function DogegenCard({ dogegenStatus, session, onSaveConfig, onStart, onS
             <input
               type="text"
               value={resolveHost}
-              onChange={e => setResolveHost(e.target.value)}
+              onChange={e => edit('resolve_host', e.target.value)}
               placeholder="127.0.0.1"
               disabled={isRemote}
             />
@@ -183,7 +195,7 @@ export function DogegenCard({ dogegenStatus, session, onSaveConfig, onStart, onS
               min={1}
               max={100}
               value={windowPct}
-              onChange={e => setWindowPct(Number(e.target.value))}
+              onChange={e => edit('window_pct', e.target.value)}
               style={{ width: 120 }}
               disabled={isRemote}
             />
@@ -192,7 +204,7 @@ export function DogegenCard({ dogegenStatus, session, onSaveConfig, onStart, onS
               type="number"
               min={1}
               value={maxcll}
-              onChange={e => setMaxcll(Number(e.target.value))}
+              onChange={e => edit('maxcll', e.target.value)}
               style={{ width: 140, marginLeft: 8 }}
               disabled={isRemote}
             />
