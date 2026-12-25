@@ -10,7 +10,7 @@ const SSE_MAX_RETRIES = 5;
 function initialColourState(colours) {
   const state = {};
   for (const c of colours) {
-    state[c] = { status: 'pending', deltaE: null, waiting: false, lastMessage: null, iterations: 0 };
+    state[c] = { status: 'pending', deltaE: null, waiting: false, lastMessage: null, instructions: [], iterations: 0 };
   }
   return state;
 }
@@ -81,17 +81,25 @@ export function AutocalCard({ sid, colours }) {
       es.addEventListener('autocal_iteration', e => {
         try {
           const d = JSON.parse(e.data);
-          setColourState(prev => ({
-            ...prev,
-            [d.colour]: {
-              ...(prev[d.colour] || {}),
-              status: 'running',
-              deltaE: d.delta_e ?? prev[d.colour]?.deltaE ?? null,
-              lastMessage: d.apply_message,
-              iterations: d.iteration,
-              waiting: false,
-            },
-          }));
+          setColourState(prev => {
+            const previous = prev[d.colour] || {};
+            const instructions = previous.iterations === d.iteration
+              ? [...(previous.instructions || [])]
+              : [];
+            if (d.requires_user_action && d.apply_message) instructions.push(d.apply_message);
+            return {
+              ...prev,
+              [d.colour]: {
+                ...previous,
+                status: 'running',
+                deltaE: d.delta_e ?? previous.deltaE ?? null,
+                lastMessage: d.apply_message,
+                instructions,
+                iterations: d.iteration,
+                waiting: false,
+              },
+            };
+          });
         } catch { /* malformed SSE payload */ }
       });
 
@@ -213,6 +221,10 @@ export function AutocalCard({ sid, colours }) {
     );
   };
 
+  const waitingInstructions = waiting && colourState[waiting.colour]?.iterations === waiting.iteration
+    ? colourState[waiting.colour]?.instructions || []
+    : [];
+
   return (
     <Card title="Autocal — guided measure / correct / apply loop">
       <div className="text-sm muted" style={{ marginBottom: 14 }}>
@@ -272,7 +284,17 @@ export function AutocalCard({ sid, colours }) {
       {waiting && (
         <div style={{ display: 'flex', alignItems: 'center', gap: 12, padding: '10px 14px', marginBottom: 14, background: 'var(--yellow-dim)', border: '1px solid var(--yellow)', borderRadius: 'var(--radius)' }}>
           <div style={{ flex: 1, fontSize: '0.84rem' }}>
-            <strong>{waiting.colour}:</strong> {colourState[waiting.colour]?.lastMessage || 'Apply the shown change on the TV'}, then confirm.
+            <strong>{waiting.colour}:</strong>
+            {waitingInstructions.length > 0 ? (
+              <>
+                <ul style={{ margin: '4px 0', paddingLeft: 20 }}>
+                  {waitingInstructions.map(message => <li key={message}>{message}</li>)}
+                </ul>
+                <div style={{ marginTop: 4 }}>then confirm.</div>
+              </>
+            ) : (
+              <>Apply the shown change on the TV, then confirm.</>
+            )}
           </div>
           <Button small primary onClick={handleConfirm} disabled={confirming}>
             {confirming ? 'Confirming…' : 'I made the change — Remeasure'}
