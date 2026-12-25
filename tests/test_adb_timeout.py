@@ -10,6 +10,7 @@ Covers:
 import subprocess
 from unittest.mock import MagicMock, patch
 
+import pytest
 
 import calibrator.adb_control as adb_mod
 
@@ -103,6 +104,19 @@ class TestPushCmsToolTimeout:
             result = adb_mod.push_cms_tool()
         assert "timed out" in result["stderr"]
         assert "30s" in result["stderr"]
+
+    @pytest.mark.parametrize(
+        ("output", "expected_stdout"),
+        [(None, ""), ("partial output", "partial output"), (b"partial output", "partial output")],
+    )
+    def test_timeout_output_types_do_not_raise(self, output, expected_stdout):
+        exc = subprocess.TimeoutExpired(cmd=["adb", "push"], timeout=30, output=output)
+        with patch("subprocess.run", side_effect=exc), \
+             patch("pathlib.Path.exists", return_value=True):
+            result = adb_mod.push_cms_tool()
+        assert result["ok"] is False
+        assert result["stdout"] == expected_stdout
+        assert "timed out" in result["stderr"]
 
     def test_normal_call_still_works(self):
         mock = _completed(returncode=0, stdout="1 file pushed", stderr="")
