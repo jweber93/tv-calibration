@@ -305,6 +305,21 @@ class TestAutocalHistory:
         assert red["delta_e"] < 3.0
         assert red["history"] == []  # converged on the first measurement; no corrections needed
 
+    def test_history_recorded_after_failed_run(self, client, session_id):
+        server_module._zro_bridge.set("")
+        resp = client.post(
+            f"/api/session/{session_id}/autocal/run",
+            json={"colours": ["Red"], "max_iterations": 1},
+        )
+        assert resp.status_code == 200
+        assert _wait_until(lambda: session_id not in server_module._autocal_loops)
+
+        resp = client.get(f"/api/session/{session_id}/autocal/history")
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["available"] is True
+        assert "ZRO Bridge URL not configured" in body["error"]
+
 
 class TestAutocalPrefs:
     def test_get_prefs_includes_autocal_defaults(self, client):

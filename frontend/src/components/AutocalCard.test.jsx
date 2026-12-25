@@ -10,6 +10,7 @@ vi.mock('../api/client', () => ({
     autocalRun: vi.fn(),
     autocalStop: vi.fn(),
     autocalConfirm: vi.fn(),
+    autocalHistory: vi.fn(),
     savePrefs: vi.fn(),
   },
 }));
@@ -43,6 +44,7 @@ describe('AutocalCard', () => {
     api.autocalRun.mockResolvedValue({ status: 'running' });
     api.autocalStop.mockResolvedValue({ status: 'stopping' });
     api.autocalConfirm.mockResolvedValue({ status: 'confirmed' });
+    api.autocalHistory.mockResolvedValue({ available: false });
     api.savePrefs.mockResolvedValue({ ok: true });
   });
 
@@ -229,6 +231,43 @@ describe('AutocalCard', () => {
     rerender(<AutocalCard sid={sid} colours={['Red']} />);
 
     expect(screen.getByText('Converged')).toBeInTheDocument();
+  });
+
+  it('subscribes before the run POST resolves', async () => {
+    let resolveRun;
+    api.autocalRun.mockImplementation(() => new Promise(resolve => { resolveRun = resolve; }));
+    render(<AutocalCard sid={sid} colours={['Red']} />);
+    await screen.findByText('Not started');
+    fireEvent.click(screen.getByText('Start Autocal'));
+    await act(async () => {});
+    try {
+      expect(MockEventSource.instances).toHaveLength(1);
+      expect(api.autocalRun).toHaveBeenCalledWith(sid, { colours: ['Red'], apply_mode: 'manual', max_iterations: 8 });
+    } finally {
+      resolveRun?.({ status: 'running' });
+      await act(async () => {});
+    }
+  });
+
+  it('clears running and shows a message when Stop reports not_running', async () => {
+    api.autocalStop.mockResolvedValue({ status: 'not_running' });
+    render(<AutocalCard sid={sid} colours={['Red']} />);
+    await screen.findByText('Not started');
+    await userEvent.click(screen.getByText('Start Autocal'));
+    await userEvent.click(await screen.findByText('Stop'));
+
+    expect(await screen.findByText('Autocal is not running.')).toBeInTheDocument();
+    expect(screen.getByText('Start Autocal')).toBeInTheDocument();
+  });
+
+  it('shows a recorded error when history reconciliation finds a failed run', async () => {
+    api.autocalHistory.mockResolvedValue({ available: true, error: '400: ZRO Bridge URL not configured' });
+    render(<AutocalCard sid={sid} colours={['Red']} />);
+    await screen.findByText('Not started');
+    await userEvent.click(screen.getByText('Start Autocal'));
+
+    expect(await screen.findByText('400: ZRO Bridge URL not configured')).toBeInTheDocument();
+    expect(screen.getByText('Start Autocal')).toBeInTheDocument();
   });
 
   it('reconnects after 12 open-then-drop cycles (#728)', async () => {

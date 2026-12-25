@@ -3159,6 +3159,12 @@ def _run_autocal_background(
         _autocal_broadcast(sid, {"event": "autocal_done", "data": {"cancelled": result.cancelled}})
     except Exception as exc:
         logger.error("Autocal run failed  sid=%s error=%s", sid, exc, exc_info=True)
+        with _autocal_history_lock:
+            _autocal_last_run[sid] = {
+                "colours": {},
+                "cancelled": loop.cancelled,
+                "error": str(exc),
+            }
         _autocal_broadcast(sid, {"event": "autocal_error", "data": str(exc)})
     finally:
         with _autocal_loops_lock:
