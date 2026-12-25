@@ -3,14 +3,14 @@ name: Docker Publish
 # Publishes calcore-server to ghcr.io/jweber93/tv-calibration.
 #
 # Triggers:
-#   push to main  → ghcr.io/jweber93/tv-calibration:latest
-#   v* tag        → ghcr.io/jweber93/tv-calibration:v1.2.3  (+ latest)
-#   workflow_dispatch → manual publish of current branch/tag
+#   ci.yml, once every check has passed:
+#     push to main  → ghcr.io/jweber93/tv-calibration:latest
+#     v* tag        → ghcr.io/jweber93/tv-calibration:v1.2.3
+#   workflow_dispatch → manual publish of current branch/tag, without waiting
+#                       for CI (escape hatch)
 
 on:
-  push:
-    branches: [main]
-    tags: ["v*"]
+  workflow_call:
   workflow_dispatch:
 
 permissions:

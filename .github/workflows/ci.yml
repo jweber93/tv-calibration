@@ -334,67 +334,71 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
-      - name: Verify image runs and responds
+      - name: Start container
         run: |
-          docker run --rm -d --name calcore-test \
+          # No --rm: a container that crashes on startup must keep its logs.
+          docker run -d --name calcore-test \
             -p 8000:8000 \
             -e LITELLM_ENDPOINT= \
             -e LITELLM_MODEL= \
             -e ZRO_BRIDGE_URL= \
             -e DOGEGEN_PATH= \
             tv-calibration/calcore-server:ci-${{ github.run_id }}
-          # Wait for the server to become healthy and verify frontend is served
           for _ in $(seq 1 30); do
-            API_OK=false
-            FRONTEND_OK=false
-            if curl -sf http://localhost:8000/api/profiles > /dev/null 2>&1; then
-              API_OK=true
-            fi
-            if grep -q '<!DOCTYPE\|<html' <<< "$(curl -sf http://localhost:8000/)"; then
-              FRONTEND_OK=true
-            fi
-            if $API_OK && $FRONTEND_OK; then
-              echo "Server is healthy (API + frontend verified)"
+            if curl -sf http://localhost:8000/api/profiles > /dev/null; then
+              echo "API is up"
               exit 0
+            fi
+            if [[ "$(docker inspect -f '{{.State.Running}}' calcore-test)" != "true" ]]; then
+              echo "::error::Container exited during startup"
+              exit 1
             fi
             sleep 2
           done
-          echo "Server failed to start or serve frontend within 60s"
-          docker logs calcore-test
+          echo "::error::Server did not respond within 60s"
           exit 1
 
-      - name: Stop and inspect container
-        if: always()
+      - name: Verify the frontend and every asset it references
         run: |
-          docker stop calcore-test || true
-          docker rm calcore-test || true
-
-# ── Stage 5: Versioning ───────────────────────────────────────────────────────
-  version:
-    name: Compute version
-    runs-on: ubuntu-latest
-    if: github.event_name == 'push'
-    needs: [backend-tests, frontend-checks]
-    outputs:
-      tag: ${{ steps.ver.outputs.tag }}
-      sha_short: ${{ steps.ver.outputs.sha_short }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0  # needed for git describe
-
-      - id: ver
-        name: Derive version tag
-        run: |
-          SHA_SHORT="${GITHUB_SHA::8}"
-          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
-            TAG="${GITHUB_REF#refs/tags/}"
-          else
-            TAG="$(git describe --tags --always --dirty 2>/dev/null || echo "0.0.0-${SHA_SHORT}")"
+          page="$(curl -sf http://localhost:8000/)"
+          assets="$(grep -oE '(src|href)="/[^"]+"' <<< "$page" | cut -d'"' -f2)"
+          if [[ -z "$assets" ]]; then
+            echo "::error::Index page references no assets"
+            exit 1
           fi
-          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
-          echo "sha_short=${SHA_SHORT}" >> "$GITHUB_OUTPUT"
-          echo "Computed version: ${TAG}"
+          while read -r asset; do
+            echo "$asset"
+            curl -sf -o /dev/null "http://localhost:8000$asset"
+          done <<< "$assets"
+
+      # WeasyPrint loads its native libraries on first use, so a missing
+      # apt package only shows up when a report is exported.
+      - name: Verify PDF rendering inside the image
+        run: |
+          docker exec -i calcore-test python - <<'PYEOF'
+          from calibrator.report_samples import build_sample_report
+          from calibrator.reports import render_report_pdf
+
+          pdf = render_report_pdf(build_sample_report())
+          assert pdf.startswith(b"%PDF"), pdf[:20]
+          print(f"Rendered {len(pdf)} bytes")
+          PYEOF
+
+      - name: Show container logs
+        if: failure()
+        run: docker logs calcore-test
+
+# ── Stage 5: Publish ──────────────────────────────────────────────────────────
+  publish:
+    name: Publish image
+    needs: [merge-gate]
+    # Spelled out because the implicit success() also looks at skipped jobs
+    # further up the chain, which would silently skip publishing.
+    if: ${{ !cancelled() && github.event_name == 'push' && needs.merge-gate.result == 'success' }}
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/docker-publish.yml
 
 # ── Merge Gate ────────────────────────────────────────────────────────────────
   merge-gate:
