@@ -13,6 +13,7 @@
  */
 
 import { useEffect, useState } from 'react';
+import { LlmInsightCard } from './LlmInsightCard';
 
 const SCOPE_BADGE = {
   global: { label: 'Global', color: 'var(--accent)' },
