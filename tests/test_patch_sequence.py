@@ -134,6 +134,33 @@ def test_repass_batches_and_reports_partial_dispatch(client):
         assert [len(b) for b, _ in fake.calls] == [5, 2]
 
 
+def _post_patch(client, sid, rgb, fake):
+    patches = [{
+        "nits": 100, "r": rgb[0], "g": rgb[1], "b": rgb[2],
+        "priority": "high", "label": "probe",
+    }]
+    with patch("server.httpx.post", side_effect=fake):
+        return client.post(f"/api/session/{sid}/suggested-patches/run", json={"patches": patches})
+
+
+def test_10bit_codes_reach_the_bridge_unchanged(client):
+    sid = client.post("/api/session", json={"tv_key": "u8g"}).json()["id"]
+    client.post(f"/api/session/{sid}/code-scale", json={"code_scale": "10bit"})
+    fake = FakeBridge()
+    r = _post_patch(client, sid, (512, 512, 512), fake)
+    assert r.status_code == 200
+    sent = fake.calls[0][0][0]
+    assert (sent["r"], sent["g"], sent["b"]) == (512, 512, 512)
+
+
+def test_8bit_code_above_max_is_rejected(client):
+    sid = client.post("/api/session", json={"tv_key": "u8g"}).json()["id"]
+    fake = FakeBridge()
+    r = _post_patch(client, sid, (512, 0, 0), fake)
+    assert r.status_code == 400
+    assert fake.calls == []
+
+
 def test_batching_stops_when_caller_is_gone():
     fake = FakeBridge()
     patches = [{"label": str(i)} for i in range(20)]
