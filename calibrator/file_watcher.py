@@ -30,125 +30,8 @@ import time
 from datetime import datetime, timezone
 from typing import Callable, Dict, List, Optional, Set
 
-try:
-    from watchdog.events import FileSystemEvent, FileSystemEventHandler
-    from watchdog.observers import Observer
-
-    _WATCHDOG_AVAILABLE = True
-except ModuleNotFoundError:
-    _WATCHDOG_AVAILABLE = False
-
-    class FileSystemEvent:
-        """Minimal watchdog-compatible event used by the polling fallback."""
-
-        def __init__(self, src_path: str, is_directory: bool = False) -> None:
-            self.src_path = src_path
-            self.is_directory = is_directory
-
-    class FileSystemEventHandler:
-        """Compatibility shim for environments without watchdog installed."""
-
-        def on_created(self, event: FileSystemEvent) -> None:
-            return None
-
-        def on_modified(self, event: FileSystemEvent) -> None:
-            return None
-
-    class Observer:
-        """
-        Tiny polling-based replacement for watchdog.Observer.
-
-        This keeps auto-import working in minimal environments where the
-        optional watchdog dependency is not installed, including CI.
-        """
-
-        POLL_INTERVAL_SECONDS = 0.1
-
-        def __init__(self) -> None:
-            self.daemon = True
-            self._handler: Optional[FileSystemEventHandler] = None
-            self._path: Optional[str] = None
-            self._thread: Optional[threading.Thread] = None
-            self._stop_event = threading.Event()
-            self._known_mtimes: Dict[str, float] = {}
-            self._first_scan_done = threading.Event()
-
-        def schedule(
-            self, handler: FileSystemEventHandler, path: str, recursive: bool = False
-        ) -> None:
-            del recursive
-            self._handler = handler
-            self._path = path
-
-        def start(self) -> None:
-            if self._handler is None or self._path is None:
-                raise RuntimeError("Observer must be scheduled before start()")
-            self._stop_event.clear()
-            self._thread = threading.Thread(target=self._poll_loop, daemon=self.daemon)
-            self._thread.start()
-
-        def stop(self) -> None:
-            self._stop_event.set()
-
-        def join(self, timeout: Optional[float] = None) -> None:
-            if self._thread is not None:
-                self._thread.join(timeout=timeout)
-
-        def is_alive(self) -> bool:
-            return self._thread is not None and self._thread.is_alive()
-
-        def _poll_loop(self) -> None:
-            global _watcher_error
-
-            assert self._handler is not None
-            assert self._path is not None
-
-            # First scan: record baseline mtimes, don't fire events
-            # (matches watchdog behavior — only report changes after observation starts)
-            is_first_scan = True
-
-            while not self._stop_event.wait(self.POLL_INTERVAL_SECONDS):
-                try:
-                    current: Dict[str, float] = {}
-                    for entry in os.scandir(self._path):
-                        if not entry.is_file() or not entry.name.lower().endswith(
-                            ".csv"
-                        ):
-                            continue
-                        mtime = entry.stat().st_mtime
-                        current[entry.path] = mtime
-
-                        # Only fire events after the first scan
-                        if not is_first_scan:
-                            previous_mtime = self._known_mtimes.get(entry.path)
-                            event = FileSystemEvent(entry.path, is_directory=False)
-                            if previous_mtime is None:
-                                self._handler.on_created(event)
-                            elif previous_mtime != mtime:
-                                self._handler.on_modified(event)
-                    if is_first_scan:
-                        is_first_scan = False
-                        self._first_scan_done.set()
-                    self._known_mtimes = current
-                except FileNotFoundError:
-                    msg = f"Watched directory temporarily unavailable: {self._path}"
-                    logger.warning(msg)
-                    with _lock:
-                        _watcher_error = msg
-                    # Keep polling; clear error once directory reappears.
-                    continue
-                except OSError:
-                    with _lock:
-                        _watcher_error = None
-                    pass
-                else:
-                    # Directory is back — clear the transient error.
-                    with _lock:
-                        if _watcher_error and "temporarily unavailable" in (
-                            _watcher_error or ""
-                        ):
-                            _watcher_error = None
-
+from watchdog.events import FileSystemEvent, FileSystemEventHandler
+from watchdog.observers import Observer
 
 from .zro_import import ZROImportResult, parse_zro_csv
 
@@ -773,14 +656,9 @@ def get_status() -> Dict:
         "pending_files": 0,
         "last_event": None,
         "last_attempt": None,
-        "first_scan_done": False,
     }
 
     handler = _handler
-    observer = _observer
-    if observer is not None and hasattr(observer, "_first_scan_done"):
-        diagnostics["first_scan_done"] = observer._first_scan_done.is_set()
-
     if handler is not None:
         diagnostics["pending_files"] = len(handler._timers)
         if handler._watched_file:
