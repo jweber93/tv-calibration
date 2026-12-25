@@ -2024,6 +2024,7 @@ class SessionStore:
                     "cms_measurements",
                 ):
                     session[bucket] = []
+                session["tv_settings"] = {}
                 session["peak_luminance"] = 0.0
                 session["repass_count"] = 0
                 session["repass_phase_counts"] = {}

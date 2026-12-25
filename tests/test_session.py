@@ -605,3 +605,12 @@ class TestModeChangeDiscardsStaleMeasurements:
             store.select_mode(sid, "SDR", sdr_peak_nits=500)
         assert exc.value.status_code == 400
         assert store.get(sid)["mode"] == "HDR10"
+
+    def test_mode_change_clears_tv_settings(self, store):
+        # #722 review: slider values typed for the old mode must not be
+        # recorded under the new mode's history entry.
+        sid = self._sdr_session_with_ramp(store)
+        store.sessions[sid]["tv_settings"] = {"two_point_wb": {"r_gain": 7}}
+        store.jump_to_step(sid, 0)
+        store.select_mode(sid, "HDR10")
+        assert store.get(sid)["tv_settings"] == {}
