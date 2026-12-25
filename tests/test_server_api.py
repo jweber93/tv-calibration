@@ -977,6 +977,10 @@ class TestStepNavigation:
             rows += [(v, v, v, pct / 100 * 120.0, 0.3127, 0.3290)] * times
         resp = _upload_csv(client, session_id, _make_zro_csv(rows))
         assert resp.status_code == 200
+        # the wizard view must count distinct levels, not rows (#735)
+        gd = client.get(f"/api/session/{session_id}").json()["grayscale_data"]
+        assert gd["done"] == 3
+        assert gd["complete"] is False
         resp = client.post(f"/api/session/{session_id}/next")
         assert resp.status_code == 400
 

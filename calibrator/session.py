@@ -1586,11 +1586,16 @@ def session_view(s: Dict[str, Any]) -> Dict[str, Any]:
             if ramp_target
             else []
         )
+        # done/complete track distinct ramp levels (#735), matching the gate
+        # and /next; repeated patches do not advance the wizard.
+        done_levels, _missing_levels = grayscale_levels_covered(
+            raw_meas, levels, signal_range, code_scale
+        )
         view["grayscale_data"] = {
             "phase": "Pre-Cal" if step == "pre_grayscale" else "Post-Cal",
-            "done": len(meas),
+            "done": done_levels,
             "total": len(levels),
-            "complete": len(meas) >= len(levels),
+            "complete": done_levels >= len(levels),
             "measurements": measurement_dicts,
             "warnings": measurement_warning_messages(measurement_dicts),
         }
