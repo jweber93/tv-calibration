@@ -288,7 +288,13 @@ export function useSession() {
     if (!session?.id) return;
     stopLlmSSE();
     stopSSE();
-    await api.deleteSession(session.id);
+    try {
+      await api.deleteSession(session.id);
+    } catch (err) {
+      reconnectSSE();
+      reconnectLlmSSE();
+      throw err;
+    }
     setSession(null);
     setLlmInsight(null);
     setLlmError(null);

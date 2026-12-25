@@ -404,4 +404,68 @@ describe('useSession SSE retry reset (#728)', () => {
     unmount();
     expect(initialEs.closeCallCount).toBe(1);
   });
+
+  it('restarts session and LLM streams and rethrows when deleteSession fails', async () => {
+    const sessionUrl = `/events/${SID}`;
+    const err = new Error('delete failed');
+    api.deleteSession.mockRejectedValueOnce(err);
+    const { result, unmount } = await renderSession();
+    try {
+      expect(streams(sessionUrl)).toHaveLength(1);
+      expect(streams(LLM_STREAM_URL)).toHaveLength(1);
+      const initialSessionEs = streams(sessionUrl).at(-1);
+      const initialLlmEs = streams(LLM_STREAM_URL).at(-1);
+
+      let caught;
+      await act(async () => {
+        try {
+          await result.current.deleteSession();
+        } catch (e) {
+          caught = e;
+        }
+      });
+
+      expect(caught).toBe(err);
+      expect(result.current.session?.id).toBe(SID);
+      expect(initialSessionEs.closeCallCount).toBe(1);
+      expect(initialLlmEs.closeCallCount).toBe(1);
+      expect(streams(sessionUrl)).toHaveLength(2);
+      expect(streams(LLM_STREAM_URL)).toHaveLength(2);
+      expect(streams(sessionUrl).at(-1).closeCallCount).toBe(0);
+      expect(streams(LLM_STREAM_URL).at(-1).closeCallCount).toBe(0);
+    } finally {
+      unmount();
+    }
+  });
+
+  it('restarts only session stream when deleteSession fails without LLM config', async () => {
+    const sessionUrl = `/events/${SID}`;
+    const err = new Error('delete failed');
+    api.getSession.mockResolvedValue({ id: SID, llm_config: {} });
+    api.deleteSession.mockRejectedValueOnce(err);
+    const { result, unmount } = await renderSession();
+    try {
+      expect(streams(sessionUrl)).toHaveLength(1);
+      expect(streams(LLM_STREAM_URL)).toHaveLength(0);
+      const initialSessionEs = streams(sessionUrl).at(-1);
+
+      let caught;
+      await act(async () => {
+        try {
+          await result.current.deleteSession();
+        } catch (e) {
+          caught = e;
+        }
+      });
+
+      expect(caught).toBe(err);
+      expect(result.current.session?.id).toBe(SID);
+      expect(initialSessionEs.closeCallCount).toBe(1);
+      expect(streams(sessionUrl)).toHaveLength(2);
+      expect(streams(LLM_STREAM_URL)).toHaveLength(0);
+      expect(streams(sessionUrl).at(-1).closeCallCount).toBe(0);
+    } finally {
+      unmount();
+    }
+  });
 });
