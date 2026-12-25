@@ -519,7 +519,8 @@ def _load_prefs() -> None:
         # was added doesn't silently drop the field for the rest of the run.
         _prefs["autocal"] = {**_AUTOCAL_DEFAULTS, **saved["autocal"]}
     for field in ("path", "resolve_host", "window_pct", "maxcll"):
-        if field in _prefs.get("dogegen", {}):
+        # A blank value means unset, so it must not hide the env var.
+        if _prefs.get("dogegen", {}).get(field) not in (None, ""):
             _dogegen_config[field] = _prefs["dogegen"][field]
     if _prefs.get("bridge_url"):
         _zro_bridge.set(_prefs["bridge_url"])
@@ -529,9 +530,9 @@ def _load_prefs() -> None:
 
 def _save_prefs() -> None:
     """Snapshot current globals into _prefs and write atomically."""
-    _prefs["dogegen"] = dict(_dogegen_config)
     _prefs["bridge_url"] = _zro_bridge.get()
-    _prefs["dogegen_agent_url"] = _dogegen_agent.get()
+    # Dogegen settings are only written by POST /api/dogegen/config: snapshotting
+    # the live values here would pin DOGEGEN_* into prefs on any unrelated save.
     payload = json.dumps(_prefs, indent=2)
     try:
         try:
@@ -1182,7 +1183,7 @@ def _run_llm_background(
         history_block: Optional[str] = None
         if tv_key:
             try:
-                hist = _load_history(tv_key, limit=3)
+                hist = _load_history(tv_key, limit=10)
                 baseline = _load_baseline(tv_key)
                 if hist:
                     history_block = _build_history_block(hist, baseline)
@@ -1453,18 +1454,21 @@ def dogegen_status(url: Optional[str] = Query(None)):
 
 @app.post("/api/dogegen/config")
 def dogegen_config(req: DogegenConfigReq):
+    # Validate everything before applying, so a rejected request changes nothing.
+    updates: Dict[str, Any] = {}
     if req.path is not None:
-        _dogegen_config["path"] = req.path.strip()
+        updates["path"] = req.path.strip()
     if req.resolve_host is not None:
-        _dogegen_config["resolve_host"] = req.resolve_host.strip()
+        updates["resolve_host"] = req.resolve_host.strip()
     if req.window_pct is not None:
         if not (1 <= req.window_pct <= 100):
             raise HTTPException(400, "window_pct must be between 1 and 100")
-        _dogegen_config["window_pct"] = int(req.window_pct)
+        updates["window_pct"] = int(req.window_pct)
     if req.maxcll is not None:
         if req.maxcll <= 0:
             raise HTTPException(400, "maxcll must be greater than 0")
-        _dogegen_config["maxcll"] = int(req.maxcll)
+        updates["maxcll"] = int(req.maxcll)
+    agent_url = None
     if req.agent_url is not None:
         agent_url = req.agent_url.strip().rstrip("/")
         if agent_url:
@@ -1473,7 +1477,11 @@ def dogegen_config(req: DogegenConfigReq):
                 raise HTTPException(
                     400, "agent_url must be a valid http(s) URL, e.g. http://192.168.1.50:7071"
                 )
+    _dogegen_config.update(updates)
+    _prefs["dogegen"] = {**_prefs.get("dogegen", {}), **updates}
+    if agent_url is not None:
         _dogegen_agent.set(agent_url)
+        _prefs["dogegen_agent_url"] = agent_url
     _save_prefs()
     return {"ok": True, **_dogegen_status_payload()}
 
@@ -2235,7 +2243,7 @@ def get_predicted_settings(sid: str, phase: Optional[str] = None):
         return {"predicted": None, "reason": "LLM not configured"}
 
     tv_key = session.get("tv_key", "unknown")
-    history = _load_history(tv_key, limit=3)
+    history = _load_history(tv_key, limit=10)
     baseline = _load_baseline(tv_key)
 
     tv_schema: Optional[Dict[str, Any]] = None
@@ -2899,7 +2907,12 @@ def zro_bridge_select_instrument(body: ZroBridgeInstrumentBody):
 
 @app.get("/api/prefs")
 def get_prefs():
-    return _prefs
+    # The Dogegen values in use, which may come from env vars rather than saved prefs.
+    return {
+        **_prefs,
+        "dogegen": dict(_dogegen_config),
+        "dogegen_agent_url": _dogegen_agent.get(),
+    }
 
 
 @app.post("/api/prefs")
@@ -2945,7 +2958,7 @@ def save_prefs_endpoint(req: PrefsReq):
             raise HTTPException(400, "autocal_bridge_poll_interval must be between 0.05 and 5 seconds")
         autocal_prefs["bridge_poll_interval"] = req.autocal_bridge_poll_interval
     _save_prefs()
-    return {"ok": True, **_prefs}
+    return {"ok": True, **get_prefs()}
 
 
 def _trigger_bridge_measure(url: Optional[str] = None) -> Dict[str, Any]:
