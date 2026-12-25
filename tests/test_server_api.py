@@ -1717,6 +1717,60 @@ class TestWatchConfig:
         assert chunk is not None
         assert session_id in chunk
 
+    def test_session_events_pushes_watch_status_on_change(
+        self, client, session_id, tmp_path, monkeypatch
+    ):
+        """session_events pushes watch_status on poll timeout when state changes, else keep-alive."""
+        from server import session_events
+
+        monkeypatch.setattr(server_module, "_WATCH_ROOT", tmp_path.resolve())
+        monkeypatch.setattr(server_module, "_SESSION_EVENTS_POLL_INTERVAL", 0.05)
+
+        start = client.post(
+            "/api/watch/config",
+            json={"path": str(tmp_path), "sid": session_id},
+        )
+        assert start.status_code == 200
+        assert start.json()["watching"] is True
+
+        def _parse_watch_status(chunk: str) -> dict:
+            assert chunk.startswith("event: watch_status\ndata: "), f"unexpected chunk: {chunk!r}"
+            return json.loads(chunk.split("data: ", 1)[1])
+
+        async def _run():
+            resp = await session_events(session_id)
+            aiter = resp.body_iterator
+            try:
+                first = await asyncio.wait_for(aiter.__anext__(), timeout=1.0)
+                assert first.startswith("event: session\n")
+
+                initial_chunk = await asyncio.wait_for(aiter.__anext__(), timeout=1.0)
+                initial = _parse_watch_status(initial_chunk)
+                assert initial["watching"] is True
+                assert initial["session_id"] == session_id
+
+                # Unchanged state on timeout emits keep-alive instead of duplicating watch_status.
+                keepalive = await asyncio.wait_for(aiter.__anext__(), timeout=1.0)
+                assert keepalive == ": keep-alive\n\n"
+
+                # Stopping the watcher does not broadcast an import event; the next poll
+                # tick must detect the change and emit an updated watch_status event.
+                stop = client.post("/api/watch/stop")
+                assert stop.status_code == 200
+
+                updated_chunk = await asyncio.wait_for(aiter.__anext__(), timeout=1.0)
+                updated = _parse_watch_status(updated_chunk)
+                assert updated["watching"] is False
+                assert updated["session_id"] is None
+
+                # Subsequent unchanged tick returns to keep-alive.
+                keepalive_after = await asyncio.wait_for(aiter.__anext__(), timeout=1.0)
+                assert keepalive_after == ": keep-alive\n\n"
+            finally:
+                await aiter.aclose()
+
+        asyncio.run(_run())
+
     def test_watch_rejects_path_outside_home(self, client, session_id, monkeypatch):
         monkeypatch.setattr(server_module, "_WATCH_ROOT", Path("/tmp").resolve())
         resp = client.post("/api/watch/config",
