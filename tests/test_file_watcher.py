@@ -7,6 +7,7 @@ Covers:
 - Duplicate suppression: same file + same mtime → not re-imported
 - New mtime → re-imported
 - Malformed CSV → error recorded in status, watcher keeps running
+- Watched directory deleted, renamed or replaced → status says so, watch recovers
 - GET /api/watch/status returns correct shape
 - POST /api/watch/config with non-existent path returns 400
 - DELETE /api/watch/config stops watcher and clears status
@@ -14,6 +15,7 @@ Covers:
 from __future__ import annotations
 
 import os
+import shutil
 import time
 from pathlib import Path
 from typing import Callable, Dict, Optional
@@ -805,6 +807,160 @@ class TestDuplicateSuppression:
         assert len(session["pre_measurements"]) == first_count
         assert len(session["zro_imports"]) == first_import_count
         assert fw.get_status()["diagnostics"]["last_attempt"]["status"] == "no_new_rows"
+
+
+class TestDirectoryLoss:
+    """The watch recovers when its directory is deleted, renamed or remounted."""
+
+    @pytest.fixture(autouse=True)
+    def short_check(self, monkeypatch):
+        monkeypatch.setattr(fw, "WATCH_CHECK_SECONDS", 0.05)
+
+    @staticmethod
+    def _csv(second: int) -> str:
+        """One row whose content differs per *second*, so each file imports."""
+        return MINIMAL_ZRO_CSV.splitlines()[0] + (
+            f"\n15/03/2026 11:00:{second:02d}\t16\t16\t16\t0.31\t0.309\t0.318\t 862ms\n"
+        )
+
+    @staticmethod
+    def _filenames(session: Dict) -> list:
+        return [entry["filename"] for entry in session["zro_imports"]]
+
+    def _watch(self, tmp_path):
+        """Watch a folder that holds an old CSV and has imported one new one."""
+        watch_dir = tmp_path / "watch"
+        watch_dir.mkdir()
+        (watch_dir / "old.csv").write_text(self._csv(1))
+        session = _make_session()
+        fw.start_watching(watch_dir, lambda: session, lambda: None)
+        (watch_dir / "before.csv").write_text(self._csv(2))
+        assert _wait_for_import(session)
+        return watch_dir, session
+
+    def test_status_reports_outage_and_recovery(self, tmp_path):
+        watch_dir, _ = self._watch(tmp_path)
+        shutil.rmtree(watch_dir)
+
+        assert _wait_until(lambda: not fw.get_status()["watching"])
+        status = fw.get_status()
+        assert "unavailable" in status["error"]
+        assert status["path"] == str(watch_dir)
+
+        watch_dir.mkdir()
+        assert _wait_until(lambda: fw.get_status()["watching"])
+        assert fw.get_status()["error"] is None
+
+    def test_imports_after_delete_and_recreate(self, tmp_path):
+        watch_dir, session = self._watch(tmp_path)
+        shutil.rmtree(watch_dir)
+        assert _wait_until(lambda: not fw.get_status()["watching"])
+
+        watch_dir.mkdir()
+        (watch_dir / "gap.csv").write_text(self._csv(3))
+        assert _wait_for_import(session, count=2)
+        (watch_dir / "later.csv").write_text(self._csv(4))
+        assert _wait_for_import(session, count=3)
+        assert self._filenames(session) == ["before.csv", "gap.csv", "later.csv"]
+
+    def test_imports_when_recreated_between_checks(self, tmp_path):
+        """The new directory may even reuse the inode number of the old one."""
+        watch_dir, session = self._watch(tmp_path)
+        shutil.rmtree(watch_dir)
+        watch_dir.mkdir()
+        (watch_dir / "gap.csv").write_text(self._csv(3))
+
+        _wait_for_import(session, count=2)
+        assert self._filenames(session) == ["before.csv", "gap.csv"]
+
+    def test_imports_when_another_directory_takes_the_path(self, tmp_path):
+        """As with a remount: the old directory still exists, just elsewhere."""
+        watch_dir, session = self._watch(tmp_path)
+        watch_dir.rename(tmp_path / "away")
+        watch_dir.mkdir()
+        (watch_dir / "gap.csv").write_text(self._csv(3))
+
+        _wait_for_import(session, count=2)
+        assert self._filenames(session) == ["before.csv", "gap.csv"]
+
+    def test_old_files_are_not_imported_when_the_same_directory_returns(self, tmp_path):
+        watch_dir, session = self._watch(tmp_path)
+        away = tmp_path / "away"
+        watch_dir.rename(away)
+        assert _wait_until(lambda: not fw.get_status()["watching"])
+        (away / "gap.csv").write_text(self._csv(3))
+        away.rename(watch_dir)
+
+        _wait_for_import(session, count=2)
+        assert self._filenames(session) == ["before.csv", "gap.csv"]
+        assert str(watch_dir / "old.csv") not in fw._handler._imported
+        assert str(watch_dir / "old.csv") not in fw._handler._timers
+
+    def test_file_whose_read_failed_during_the_outage_is_imported(self, tmp_path):
+        """A share that drops mid-read must not leave the file marked as done."""
+        watch_dir, session = self._watch(tmp_path)
+        away = tmp_path / "away"
+        with patch.object(fw, "_read_bytes_with_retry", side_effect=OSError("share gone")):
+            (watch_dir / "cut.csv").write_text(self._csv(3))
+            assert _wait_until(lambda: _last_attempt_status() == "error")
+            watch_dir.rename(away)
+            assert _wait_until(lambda: not fw.get_status()["watching"])
+        away.rename(watch_dir)
+
+        _wait_for_import(session, count=2)
+        assert self._filenames(session) == ["before.csv", "cut.csv"]
+
+    def test_keeps_retrying_when_attaching_fails(self, tmp_path):
+        watch_dir, session = self._watch(tmp_path)
+        real_attach = fw._SupervisedObserver._attach
+        attempts = []
+
+        def flaky_attach(observer):
+            attempts.append(1)
+            if len(attempts) < 3:
+                raise RuntimeError("cannot attach yet")
+            real_attach(observer)
+
+        with patch.object(fw._SupervisedObserver, "_attach", flaky_attach):
+            shutil.rmtree(watch_dir)
+            watch_dir.mkdir()
+            (watch_dir / "gap.csv").write_text(self._csv(3))
+            _wait_for_import(session, count=2)
+
+        assert len(attempts) == 3
+        assert self._filenames(session) == ["before.csv", "gap.csv"]
+        assert fw.get_status()["watching"] is True
+
+    def test_stop_during_outage(self, tmp_path):
+        watch_dir, session = self._watch(tmp_path)
+        observer = fw._observer
+        shutil.rmtree(watch_dir)
+        assert _wait_until(lambda: not fw.get_status()["watching"])
+
+        fw.stop_watching()
+        assert not observer.is_alive()
+        assert observer._observer is None
+        status = fw.get_status()
+        assert (status["watching"], status["path"], status["error"]) == (False, None, None)
+
+    def test_stop_leaves_no_watchdog_threads(self, tmp_path):
+        self._watch(tmp_path)
+        inner = fw._observer._observer
+        fw.stop_watching()
+        assert not inner.is_alive()
+
+    def test_single_file_watch_ignores_other_files_after_recovery(self, tmp_path):
+        watch_dir = tmp_path / "watch"
+        watch_dir.mkdir()
+        session = _make_session()
+        fw.start_watching(watch_dir / "log.csv", lambda: session, lambda: None)
+        watch_dir.rename(tmp_path / "away")
+        watch_dir.mkdir()
+        (watch_dir / "other.csv").write_text(self._csv(3))
+        (watch_dir / "log.csv").write_text(self._csv(4))
+
+        _wait_for_import(session)
+        assert self._filenames(session) == ["log.csv"]
 
 
 class TestErrorHandling:
