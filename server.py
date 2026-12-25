@@ -2529,9 +2529,15 @@ def post_repass(sid: str, req: RepassReq):
         reason=req.reason, ceiling_reason=req.ceiling_reason,
     )
 
+    # store.repass can downgrade a repatch to a ceiling once the phase's
+    # budget is spent (#734); dispatch and answer from the effective decision,
+    # not the caller's requested action.
+    decision = session.get("repass_decision", {})
+    effective_action = decision.get("action", req.action)
+
     dogegen_dispatched = False
     skipped_labels: List[str] = []
-    if req.action == "repatch" and req.patches:
+    if effective_action == "repatch" and req.patches:
         patches_for_bridge = []
         for label in req.patches:
             rgb = _label_to_rgb(label, signal_range, code_scale)
@@ -2559,8 +2565,16 @@ def post_repass(sid: str, req: RepassReq):
     return {
         "session": _session_view(session),
         "decision": {
-            "action": req.action, "patches": req.patches,
-            "reason": req.reason, "ceiling_reason": req.ceiling_reason,
+            "action": effective_action, "patches": req.patches,
+            "reason": decision.get("reason", req.reason),
+            # ceiling_reason describes a ceiling decision only; the stored
+            # record is updated in place, so echo the request for accept and
+            # repatch instead of leaking an earlier ceiling's reason (#734).
+            "ceiling_reason": (
+                decision.get("ceiling_reason")
+                if effective_action == "ceiling"
+                else req.ceiling_reason
+            ),
             "repass_count": session.get("repass_count", 0),
             "dogegen_dispatched": dogegen_dispatched,
             "skipped_labels": skipped_labels,
