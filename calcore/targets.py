@@ -33,8 +33,9 @@ def _linear_fraction_of_peak(
       0..1 fraction the other branches return.
     - BT.1886: bt1886_eotf(v, lw, lb, gamma) expects white/black levels
       (lw/lb) in the same units. Passing lw=1.0 and lb=black_frac (the
-      display's measured black normalized to *peak* = 1.0) returns the
-      fractional curve directly — algebraically identical to calling
+      display's confirmed near-black floor normalized to *peak* = 1.0, or 0.0
+      when no confirmed-black patch was measured) returns the fractional curve
+      directly — algebraically identical to calling
       bt1886_eotf(n, peak, measured_black_y, gamma) and then dividing by
       peak, just without the extra division.
     - gamma: n**gamma is already a 0..1 fraction of peak (n=1 -> 1.0), no
@@ -68,6 +69,9 @@ def target_xyz_for_patch(
     For color patches, converts the target RGB to XYZ via the target color space matrix.
 
     Args:
+        measured_black_y: Confirmed near-black floor luminance in nits (from a
+            patch at n <= 0.5%, or 0.0 when no confirmed-black patch was
+            measured — never an unguarded minimum across midtones; issue #700).
         white_point_xy: Chromaticity (x, y) of the target white point. Defaults to
             D65 (0.3127, 0.3290). Pass the session target's white_point_xy for
             non-D65 calibrations so grayscale targets are placed correctly.

@@ -333,6 +333,154 @@ class AnalyzeTests(unittest.TestCase):
 
         self.assertEqual(determine_phase(summary, "cms"), "verify")
 
+    def test_bt1886_partial_subset_without_zero_patch_avoids_midtone_black_floor(self):
+        # Issue #700: analyze() derived confirmed-black floor (n <= 0.5%) for
+        # the gamma fit, but still passed raw min(gray_measured_y) to
+        # target_xyz_for_patch(). On a partial BT.1886 sweep with no 0% patch
+        # (e.g. 20/40/60/80/100%), the 20% midtone luminance was fed into
+        # bt1886_eotf as lb, lifting every target and producing false dE ~6.5+.
+        from calcore.colour import D65_xy, xyY_to_xyz
+        from calcore.eotf import bt1886_eotf
+
+        cfg = AnalysisConfig(mode="sdr", eotf="bt1886", target_space="bt709", code_max=100)
+        peak = 100.0
+        gamma = 2.2
+
+        def make_ramp(codes, lb):
+            out = []
+            for code in codes:
+                y = bt1886_eotf(code / 100.0, peak, lb, gamma)
+                xyz = xyY_to_xyz(D65_xy[0], D65_xy[1], y)
+                out.append(
+                    Patch(
+                        f"{code}%",
+                        code,
+                        code,
+                        code,
+                        xyz,
+                        (y, D65_xy[0], D65_xy[1]),
+                        kind="grayscale",
+                    )
+                )
+            return out
+
+        # Perfect BT.1886 panels whose true black floor is negligible (0.0 and
+        # 0.005 nits): without a 0% patch, targets fall back to lb=0.0 rather
+        # than the 20% midtone (~2.9–3.2 nits), keeping avg dE < 0.5.
+        for lb in (0.0, 0.005):
+            with self.subTest(lb=lb):
+                subset = analyze(make_ramp((20, 40, 60, 80, 100), lb), cfg)
+                self.assertIsNotNone(subset.grayscale_avg_de)
+                self.assertLess(subset.grayscale_avg_de, 0.5)
+                self.assertEqual(subset.grayscale_over_3, 0)
+
+        # Exact issue #700 failure scenario (Lw=100, Lb=0.05, gamma=2.2):
+        # full 0-100% ramp tracks BT.1886 exactly (avg dE == 0.0); 20-100%
+        # subset has no confirmed-black patch so targets must match the lb=0.0
+        # fallback rather than using the 20% reading (~3.77 nits) as lb (which
+        # previously gave avg dE ~6.90, max ~14.41).
+        full_005 = analyze(make_ramp(range(0, 101, 10), 0.05), cfg)
+        self.assertIsNotNone(full_005.grayscale_avg_de)
+        self.assertLess(full_005.grayscale_avg_de, 1e-6)
+
+        sub_005 = analyze(make_ramp((20, 40, 60, 80, 100), 0.05), cfg)
+        for row, code in zip(sub_005.grayscale_rows, (20, 40, 60, 80, 100)):
+            expected_y = bt1886_eotf(code / 100.0, peak, 0.0, gamma)
+            self.assertAlmostEqual(row["target_xyz"][1], expected_y, places=6)
+        # Raw minimum is still preserved in meta for reporting.
+        self.assertAlmostEqual(
+            sub_005.meta["measured_black_y"],
+            bt1886_eotf(0.20, peak, 0.05, gamma),
+            places=6,
+        )
+        # Irreducible lb=0.05 vs lb=0.0 gap is ~1.12 avg / ~2.28 max, far below
+        # the buggy ~6.90 avg / ~14.41 max when 3.77 nits was used as lb.
+        self.assertIsNotNone(sub_005.grayscale_avg_de)
+        self.assertLess(sub_005.grayscale_avg_de, 1.5)
+        self.assertLess(sub_005.grayscale_max_de, 2.5)
+
+    def test_bt1886_partial_subset_color_targets_ignore_midtone_black_floor(self):
+        # Issue #700: the color target_xyz_for_patch() call in analyze() also
+        # received the unguarded min(gray_measured_y), leaking the darkest
+        # midtone into zero channels of primary colors (e.g. G=0, B=0 of Red).
+        from calcore.eotf import bt1886_eotf
+        from calcore.spaces import BT709_RGB_TO_XYZ
+
+        cfg = AnalysisConfig(mode="sdr", eotf="bt1886", target_space="bt709", code_max=255)
+        peak = 100.0
+        gamma = 2.2
+
+        def ideal_xyz(r, g, b):
+            lin = [bt1886_eotf(c / 255.0, 1.0, 0.0, gamma=gamma) for c in (r, g, b)]
+            return tuple(
+                peak * sum(BT709_RGB_TO_XYZ[row][i] * lin[i] for i in range(3))
+                for row in range(3)
+            )
+
+        patches = [
+            Patch(f"{c}", c, c, c, ideal_xyz(c, c, c), kind="grayscale")
+            for c in (51, 102, 153, 204, 255)
+        ] + [
+            Patch("191,0,0", 191, 0, 0, ideal_xyz(191, 0, 0), kind="color"),
+            Patch("0,191,0", 0, 191, 0, ideal_xyz(0, 191, 0), kind="color"),
+            Patch("0,0,191", 0, 0, 191, ideal_xyz(0, 0, 191), kind="color"),
+            Patch("255,0,0", 255, 0, 0, ideal_xyz(255, 0, 0), kind="color"),
+        ]
+
+        summary = analyze(patches, cfg)
+        self.assertIsNotNone(summary.grayscale_avg_de)
+        self.assertLess(summary.grayscale_avg_de, 0.5)
+        self.assertIsNotNone(summary.color_75_avg_de)
+        self.assertLess(summary.color_75_avg_de, 0.5)
+        self.assertIsNotNone(summary.color_100_avg_de)
+        self.assertLess(summary.color_100_avg_de, 0.5)
+
+    def test_bt1886_confirmed_black_patch_still_used_for_targets_full_and_limited(self):
+        # When a confirmed near-black patch (n <= 0.5%) IS present — either
+        # code 0 in full range or code 16 in limited range — BT.1886 targets
+        # must still incorporate its measured black floor.
+        from calcore.colour import D65_xy, xyY_to_xyz
+        from calcore.eotf import bt1886_eotf
+        from calcore.models import _normalize_code
+
+        peak = 100.0
+        lb = 0.5
+        gamma = 2.2
+
+        cases = [
+            ("full", 255, (0, 51, 102, 153, 204, 255)),
+            ("limited", 255, (16, 60, 104, 148, 192, 235)),
+        ]
+        for signal_range, code_max, codes in cases:
+            with self.subTest(signal_range=signal_range):
+                cfg = AnalysisConfig(
+                    mode="sdr",
+                    eotf="bt1886",
+                    target_space="bt709",
+                    code_max=code_max,
+                    signal_range=signal_range,
+                )
+                patches = []
+                for code in codes:
+                    n = _normalize_code(code, signal_range) / code_max
+                    y = bt1886_eotf(n, peak, lb, gamma)
+                    xyz = xyY_to_xyz(D65_xy[0], D65_xy[1], y)
+                    patches.append(
+                        Patch(
+                            str(code),
+                            code,
+                            code,
+                            code,
+                            xyz,
+                            (y, D65_xy[0], D65_xy[1]),
+                            kind="grayscale",
+                        )
+                    )
+                summary = analyze(patches, cfg)
+                self.assertIsNotNone(summary.grayscale_avg_de)
+                self.assertLess(summary.grayscale_avg_de, 1e-6)
+                self.assertAlmostEqual(summary.gamma_midtones, gamma, places=2)
+
 
 class DeterminePhaseTests(unittest.TestCase):
     def make_summary(self, **overrides):
