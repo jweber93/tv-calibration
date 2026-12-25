@@ -144,7 +144,7 @@ jobs:
 
   report-layout-regression:
     name: Report Layout Regression
-    # Playwright 1.59 has no chromium build for ubuntu-latest (26.04); pin until it does.
+    # Pinned when Playwright had no chromium build for ubuntu-latest (26.04).
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     needs: [lint-python]
@@ -194,7 +194,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        node-version: ["20", "22"]
+        node-version: ["22", "24"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -228,7 +228,7 @@ jobs:
 
   playwright-e2e:
     name: Playwright E2E
-    # Playwright 1.59 has no chromium build for ubuntu-latest (26.04); pin until it does.
+    # Pinned when Playwright had no chromium build for ubuntu-latest (26.04).
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     needs: [frontend-checks]
