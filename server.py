@@ -518,7 +518,8 @@ def _load_prefs() -> None:
         # was added doesn't silently drop the field for the rest of the run.
         _prefs["autocal"] = {**_AUTOCAL_DEFAULTS, **saved["autocal"]}
     for field in ("path", "resolve_host", "window_pct", "maxcll"):
-        if field in _prefs.get("dogegen", {}):
+        # A blank value means unset, so it must not hide the env var.
+        if _prefs.get("dogegen", {}).get(field) not in (None, ""):
             _dogegen_config[field] = _prefs["dogegen"][field]
     if _prefs.get("bridge_url"):
         _zro_bridge.set(_prefs["bridge_url"])
@@ -528,10 +529,10 @@ def _load_prefs() -> None:
 
 def _save_prefs() -> None:
     """Snapshot current globals into _prefs and write atomically."""
-    _prefs["dogegen"] = dict(_dogegen_config)
     # bridge_url is only written by POST /api/bridge/url: snapshotting the live
     # value here would pin ZRO_BRIDGE_URL into prefs on any unrelated save.
-    _prefs["dogegen_agent_url"] = _dogegen_agent.get()
+    # Dogegen settings are only written by POST /api/dogegen/config: snapshotting
+    # the live values here would pin DOGEGEN_* into prefs on any unrelated save.
     payload = json.dumps(_prefs, indent=2)
     try:
         try:
@@ -1453,18 +1454,21 @@ def dogegen_status(url: Optional[str] = Query(None)):
 
 @app.post("/api/dogegen/config")
 def dogegen_config(req: DogegenConfigReq):
+    # Validate everything before applying, so a rejected request changes nothing.
+    updates: Dict[str, Any] = {}
     if req.path is not None:
-        _dogegen_config["path"] = req.path.strip()
+        updates["path"] = req.path.strip()
     if req.resolve_host is not None:
-        _dogegen_config["resolve_host"] = req.resolve_host.strip()
+        updates["resolve_host"] = req.resolve_host.strip()
     if req.window_pct is not None:
         if not (1 <= req.window_pct <= 100):
             raise HTTPException(400, "window_pct must be between 1 and 100")
-        _dogegen_config["window_pct"] = int(req.window_pct)
+        updates["window_pct"] = int(req.window_pct)
     if req.maxcll is not None:
         if req.maxcll <= 0:
             raise HTTPException(400, "maxcll must be greater than 0")
-        _dogegen_config["maxcll"] = int(req.maxcll)
+        updates["maxcll"] = int(req.maxcll)
+    agent_url = None
     if req.agent_url is not None:
         agent_url = req.agent_url.strip().rstrip("/")
         if agent_url:
@@ -1473,7 +1477,11 @@ def dogegen_config(req: DogegenConfigReq):
                 raise HTTPException(
                     400, "agent_url must be a valid http(s) URL, e.g. http://192.168.1.50:7071"
                 )
+    _dogegen_config.update(updates)
+    _prefs["dogegen"] = {**_prefs.get("dogegen", {}), **updates}
+    if agent_url is not None:
         _dogegen_agent.set(agent_url)
+        _prefs["dogegen_agent_url"] = agent_url
     _save_prefs()
     return {"ok": True, **_dogegen_status_payload()}
 
@@ -2870,8 +2878,14 @@ def zro_bridge_select_instrument(body: ZroBridgeInstrumentBody):
 
 @app.get("/api/prefs")
 def get_prefs():
-    # The URL in use, which may come from ZRO_BRIDGE_URL rather than a saved pref.
-    return {**_prefs, "bridge_url": _zro_bridge.get()}
+    # Report the URL and Dogegen values in use, which may come from env vars
+    # rather than saved prefs.
+    return {
+        **_prefs,
+        "bridge_url": _zro_bridge.get(),
+        "dogegen": dict(_dogegen_config),
+        "dogegen_agent_url": _dogegen_agent.get(),
+    }
 
 
 @app.post("/api/prefs")
