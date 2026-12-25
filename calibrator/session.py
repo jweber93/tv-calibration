@@ -671,6 +671,24 @@ def parse_iso_dt(value: Optional[str]) -> Optional[datetime]:
         return None
 
 
+def parse_measurement_timestamp(value: Optional[str]) -> Optional[datetime]:
+    """Parse a measurement ISO timestamp to a naive local datetime (#721).
+
+    ZRO exports record naive local wall-clock times; legacy generic imports
+    wrote UTC offset-aware strings. Converting aware values to local time and
+    stripping ``tzinfo`` lets both be compared and subtracted safely.
+    """
+    if not value or not isinstance(value, str):
+        return None
+    try:
+        dt = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    if dt.tzinfo is not None:
+        dt = dt.astimezone().replace(tzinfo=None)
+    return dt
+
+
 def serialize_measurement(m: Measurement) -> Dict[str, Any]:
     data = asdict(m)
     data["stimulus_rgb"] = list(data["stimulus_rgb"])
@@ -815,6 +833,16 @@ def measurement_time_bounds(
                 timestamps.append(ts)
     if not timestamps:
         return {"measurement_start": None, "measurement_end": None}
+    parsed = [
+        (dt, ts)
+        for ts in timestamps
+        if (dt := parse_measurement_timestamp(ts)) is not None
+    ]
+    if parsed:
+        return {
+            "measurement_start": min(parsed, key=lambda item: item[0])[1],
+            "measurement_end": max(parsed, key=lambda item: item[0])[1],
+        }
     return {
         "measurement_start": min(timestamps),
         "measurement_end": max(timestamps),
@@ -1289,11 +1317,7 @@ def _latest_contiguous(
     latest_reversed: List[Measurement] = []
     prev_dt: Optional[datetime] = None
     for measurement in reversed(measurements):
-        ts = measurement.timestamp
-        try:
-            current_dt = datetime.fromisoformat(ts) if ts else None
-        except ValueError:
-            current_dt = None
+        current_dt = parse_measurement_timestamp(measurement.timestamp)
         if current_dt is None:
             if latest_reversed:
                 break

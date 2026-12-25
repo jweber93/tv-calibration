@@ -5,9 +5,14 @@ Issue #275: zero test coverage existed for this code path previously.
 """
 from __future__ import annotations
 
+import json
+from datetime import datetime, timedelta, timezone
+
 import pytest
 from fastapi.testclient import TestClient
 
+import server as server_module
+from calibrator.session import SessionStore, session_view
 from server import app, _sessions
 
 
@@ -442,3 +447,131 @@ def test_nonfinite_header_measurement_leaves_session_readable(client, session_id
     assert response.status_code == 400
     assert "non-finite" in response.json()["detail"]
     assert client.get(f"/api/session/{session_id}").status_code == 200
+
+
+class TestGenericImportAfterZroAtGamma:
+    """#721: ZRO gamma import followed by generic import must not break reads."""
+
+    ZRO_GAMMA_CSV = (
+        b"Date and time\t R\t G\t B\t Y\t x\t y\t msec\n"
+        b"15/03/2026 11:00:00\t60\t60\t60\t3.5\t0.3127\t0.3290\t 360ms\n"
+        b"15/03/2026 11:00:03\t104\t104\t104\t16.0\t0.3127\t0.3290\t 360ms\n"
+        b"15/03/2026 11:00:06\t147\t147\t147\t39.0\t0.3127\t0.3290\t 360ms\n"
+        b"15/03/2026 11:00:09\t191\t191\t191\t74.0\t0.3127\t0.3290\t 360ms\n"
+    )
+
+    def test_zro_gamma_then_generic_import_keeps_session_readable(self, client, session_id):
+        client.post(f"/api/session/{session_id}/mode", json={"mode": "SDR", "sdr_peak_nits": 120})
+        client.post(f"/api/session/{session_id}/prepared")
+        client.post(f"/api/session/{session_id}/signal-range", json={"signal_range": "limited"})
+        _sessions[session_id]["step"] = "gamma"
+        _sessions[session_id]["peak_luminance"] = 120.0
+
+        zro_resp = client.post(
+            f"/api/session/{session_id}/import/zro",
+            files={"file": ("gamma.csv", self.ZRO_GAMMA_CSV, "text/csv")},
+        )
+        assert zro_resp.status_code == 200
+        assert client.get(f"/api/session/{session_id}").status_code == 200
+
+        generic_csv = (
+            "0,60,60,60,3.6,0.3127,0.3290\n"
+            "1,104,104,104,16.2,0.3127,0.3290\n"
+        )
+        gen_resp = _upload_generic(client, session_id, generic_csv.encode(), fmt="xyY")
+        assert gen_resp.status_code == 200
+
+        # Every session read path must stay 200 after the mixed-source import.
+        assert client.get(f"/api/session/{session_id}").status_code == 200
+        assert client.get("/api/session").status_code == 200
+        assert client.get(f"/api/session/{session_id}/report").status_code == 200
+
+    def test_mixed_naive_and_aware_bucket_on_disk_deserializes_cleanly(
+        self, client, monkeypatch, tmp_path
+    ):
+        """A session already persisted on disk with mixed naive ZRO and aware
+        UTC generic timestamps must reload and render cleanly (#721)."""
+        monkeypatch.setattr(server_module, "SESSION_STORE_DIR", tmp_path)
+
+        base_local = datetime(2026, 4, 19, 14, 30, 0)
+        aware_60 = (base_local + timedelta(seconds=6)).astimezone(timezone.utc)
+        aware_80 = (base_local + timedelta(seconds=9)).astimezone(timezone.utc)
+        created_at = datetime.now(timezone.utc).isoformat()
+
+        sid = "mixed721"
+        disk_payload = {
+            "id": sid,
+            "tv_key": "u8g",
+            "tv_name": "Hisense 65U8G",
+            "step": "gamma",
+            "mode": "SDR",
+            "gamma_workflow": "quick",
+            "signal_range": "limited",
+            "code_scale": "8bit",
+            "sdr_peak_nits": 120.0,
+            "peak_luminance": 120.0,
+            "created_at": created_at,
+            "last_accessed_at": created_at,
+            "gamma_measurements": [
+                {
+                    "x": 0.3127,
+                    "y": 0.3290,
+                    "Y": 3.5,
+                    "X": 3.33,
+                    "Z": 3.81,
+                    "timestamp": base_local.isoformat(),
+                    "label": "Gamma 20%",
+                    "stimulus_rgb": [60, 60, 60],
+                },
+                {
+                    "x": 0.3127,
+                    "y": 0.3290,
+                    "Y": 16.0,
+                    "X": 15.2,
+                    "Z": 17.4,
+                    "timestamp": (base_local + timedelta(seconds=3)).isoformat(),
+                    "label": "Gamma 40%",
+                    "stimulus_rgb": [104, 104, 104],
+                },
+                {
+                    "x": 0.3127,
+                    "y": 0.3290,
+                    "Y": 39.0,
+                    "X": 37.1,
+                    "Z": 42.5,
+                    "timestamp": aware_60.isoformat(),
+                    "label": "Patch 3",
+                    "stimulus_rgb": [147, 147, 147],
+                },
+                {
+                    "x": 0.3127,
+                    "y": 0.3290,
+                    "Y": 74.0,
+                    "X": 70.3,
+                    "Z": 80.6,
+                    "timestamp": aware_80.isoformat(),
+                    "label": "Patch 4",
+                    "stimulus_rgb": [191, 191, 191],
+                },
+            ],
+        }
+        (tmp_path / f"{sid}.json").write_text(json.dumps(disk_payload))
+
+        reloaded = SessionStore(
+            session_dir_getter=lambda: tmp_path,
+            ttl_getter=lambda: timedelta(days=7),
+            watched_session_id_getter=lambda: None,
+        )
+        reloaded.load_sessions()
+        session = reloaded.get(sid)
+        view = session_view(session)
+        assert view["step"] == "gamma"
+        assert view["gamma_data"]["ready_to_continue"] is True
+        assert len(view["gamma_data"]["measurements"]) == 4
+
+        # Also verify the live HTTP endpoints over the reloaded session.
+        _sessions[sid] = session
+        assert client.get(f"/api/session/{sid}").status_code == 200
+        assert client.get("/api/session").status_code == 200
+        assert client.get(f"/api/session/{sid}/report").status_code == 200
+        assert client.post(f"/api/session/{sid}/next").status_code == 200
