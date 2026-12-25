@@ -2,22 +2,35 @@
 
 import os
 import threading
+from dataclasses import replace as dc_replace
 from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock
 
 import pytest
 from fastapi import HTTPException
 
-from calibrator import Measurement
+from calcore.eotf import pq_eotf
+from calibrator import HDR10_TARGET, Measurement, SDR_TARGET
+from calibrator.guidance import (
+    FINE_GAMMA_TRACKING_LEVELS,
+    GAMMA_TRACKING_LEVELS,
+    gamma_recommendations,
+    gamma_target_for_measurement,
+    preset_gamma_control_plan,
+    u8g_gamma_control_plan,
+)
 from calibrator.session import (
     SessionStore,
     _latest_contiguous,
     deserialize_session,
     deserialize_measurement,
     grayscale_levels_for_ramp,
+    latest_gamma_pass,
+    m_to_dict,
     measurement_time_bounds,
     parse_measurement_timestamp,
     serialize_session,
+    session_view,
 )
 
 
@@ -693,3 +706,258 @@ class TestMeasurementTimestampNormalization:
         )
         assert bounds["measurement_start"] == "a-raw"
         assert bounds["measurement_end"] == "b-raw"
+
+
+class TestLatestGammaPassSelection:
+    """#699: quick gamma pass over 5%-step data selects nearest patch and evaluates real stimulus."""
+
+    @staticmethod
+    def _perfect_sdr_measurement(
+        code: int,
+        second: int,
+        *,
+        peak_nits: float = 100.0,
+        gamma: float = 2.2,
+        signal_range: str = "full",
+        code_scale: str = "8bit",
+        label: str = "",
+    ) -> Measurement:
+        if signal_range == "full" and code_scale == "10bit":
+            norm = code / 1023.0
+        elif signal_range == "full":
+            norm = code / 255.0
+        else:
+            norm = max(0.0, min(1.0, (code - 16) / (235 - 16)))
+        y_nits = peak_nits * (norm ** gamma)
+        x, y = 0.3127, 0.3290
+        return Measurement(
+            x=x,
+            y=y,
+            Y=y_nits,
+            X=x / y * y_nits if y_nits > 0 else 0.0,
+            Z=(1 - x - y) / y * y_nits if y_nits > 0 else 0.0,
+            label=label or f"{round(norm * 100)}% Gray",
+            stimulus_rgb=(code, code, code),
+            timestamp=f"2026-04-19T12:00:{second:02d}",
+        )
+
+    def _five_percent_ramp(
+        self,
+        *,
+        peak_nits: float = 100.0,
+        signal_range: str = "full",
+        code_scale: str = "8bit",
+        include_endpoints: bool = False,
+        reverse: bool = False,
+    ):
+        pcts = list(range(0, 101, 5)) if include_endpoints else list(range(5, 100, 5))
+        if reverse:
+            pcts = list(reversed(pcts))
+        measurements = []
+        for idx, pct in enumerate(pcts):
+            if signal_range == "full" and code_scale == "10bit":
+                code = round(pct / 100.0 * 1023)
+            elif signal_range == "full":
+                code = round(pct / 100.0 * 255)
+            else:
+                code = round(16 + pct / 100.0 * (235 - 16))
+            measurements.append(
+                self._perfect_sdr_measurement(
+                    code,
+                    idx,
+                    peak_nits=peak_nits,
+                    signal_range=signal_range,
+                    code_scale=code_scale,
+                    label=f"Gamma {pct}%",
+                )
+            )
+        return measurements
+
+    def test_quick_gamma_over_five_percent_ramp_selects_nearest_codes(self):
+        """#699: 5%-step full-range 8-bit ramp + (20,40,60,80) picks 51/102/153/204 and gamma ≈ 2.2."""
+        target = dc_replace(SDR_TARGET, peak_luminance_nits=100.0, gamma=2.2)
+        meas = self._five_percent_ramp(peak_nits=100.0, signal_range="full", code_scale="8bit")
+
+        selected = latest_gamma_pass(meas, GAMMA_TRACKING_LEVELS, "full", "8bit")
+
+        assert [m.stimulus_rgb[0] for m in selected] == [51, 102, 153, 204]
+        assert [m.label for m in selected] == [
+            "Gamma 20%",
+            "Gamma 40%",
+            "Gamma 60%",
+            "Gamma 80%",
+        ]
+        scored = [m_to_dict(m, target, "full", "8bit") for m in selected]
+        for item in scored:
+            assert item["effective_gamma"] == pytest.approx(2.2, abs=0.01)
+            assert item["delta_e"] < 0.1
+
+    def test_quick_gamma_over_descending_five_percent_ramp_selects_nearest_codes(self):
+        meas = self._five_percent_ramp(
+            peak_nits=100.0, signal_range="full", code_scale="8bit", reverse=True
+        )
+        selected = latest_gamma_pass(meas, GAMMA_TRACKING_LEVELS, "full", "8bit")
+        assert [m.stimulus_rgb[0] for m in selected] == [51, 102, 153, 204]
+
+    def test_quick_gamma_limited_8bit_and_full_10bit_select_nearest_codes(self):
+        lim_meas = self._five_percent_ramp(
+            peak_nits=100.0, signal_range="limited", code_scale="8bit"
+        )
+        lim_selected = latest_gamma_pass(lim_meas, GAMMA_TRACKING_LEVELS, "limited", "8bit")
+        assert [m.stimulus_rgb[0] for m in lim_selected] == [60, 104, 147, 191]
+
+        bit10_meas = self._five_percent_ramp(
+            peak_nits=100.0, signal_range="full", code_scale="10bit"
+        )
+        bit10_selected = latest_gamma_pass(bit10_meas, GAMMA_TRACKING_LEVELS, "full", "10bit")
+        assert [m.stimulus_rgb[0] for m in bit10_selected] == [205, 409, 614, 818]
+
+    def test_latest_gamma_pass_ties_prefer_later_measurement(self):
+        # Exact same code repeated later in the same pass -> later wins.
+        first = self._perfect_sdr_measurement(51, 0, peak_nits=100.0)
+        later = dc_replace(self._perfect_sdr_measurement(51, 5, peak_nits=100.0), Y=3.1)
+        selected = latest_gamma_pass([first, later], (20,), "full", "8bit")
+        assert len(selected) == 1
+        assert selected[0].Y == 3.1
+
+        # Equidistant off-target codes (14.9% and 25.1%, both 5.1% from 20%) -> later wins.
+        low_tie = self._perfect_sdr_measurement(38, 0, peak_nits=100.0)
+        high_tie = self._perfect_sdr_measurement(64, 5, peak_nits=100.0)
+        tie_selected = latest_gamma_pass([low_tie, high_tie], (20,), "full", "8bit")
+        assert len(tie_selected) == 1
+        assert tie_selected[0].stimulus_rgb[0] == 64
+
+    def test_off_nominal_relabeled_gamma_evaluates_real_stimulus(self):
+        """Even if only 25/45/65/85% are present and snapped to 20/40/60/80%,
+        ΔE, effective_gamma, and guidance plans evaluate the patch's real stimulus."""
+        target = dc_replace(SDR_TARGET, peak_luminance_nits=100.0, gamma=2.2)
+        off_codes = [64, 115, 166, 217]  # 25.1%, 45.1%, 65.1%, 85.1%
+        meas = [
+            self._perfect_sdr_measurement(c, idx, peak_nits=100.0)
+            for idx, c in enumerate(off_codes)
+        ]
+
+        selected = latest_gamma_pass(meas, GAMMA_TRACKING_LEVELS, "full", "8bit")
+        assert [m.stimulus_rgb[0] for m in selected] == off_codes
+        assert [m.label for m in selected] == [
+            "Gamma 20%",
+            "Gamma 40%",
+            "Gamma 60%",
+            "Gamma 80%",
+        ]
+
+        scored = [m_to_dict(m, target, "full", "8bit") for m in selected]
+        for item, expected_pct in zip(scored, [25.1, 45.1, 65.1, 85.1]):
+            assert item["stimulus_pct"] == expected_pct
+            assert item["effective_gamma"] == pytest.approx(2.2, abs=0.01)
+            assert item["delta_e"] < 0.2
+
+        u8g_plan = u8g_gamma_control_plan(
+            selected, 2.2, 100.0, "full", "8bit", GAMMA_TRACKING_LEVELS
+        )
+        assert [p["control"] for p in u8g_plan] == ["20%", "40%", "60%", "80%"]
+        assert all(p["direction"] == "hold" for p in u8g_plan)
+        assert all(p["effective_gamma"] == pytest.approx(2.2, abs=0.01) for p in u8g_plan)
+
+        preset_plan = preset_gamma_control_plan(
+            selected, 2.2, 100.0, "full", "8bit", GAMMA_TRACKING_LEVELS
+        )
+        assert preset_plan[0]["direction"] == "hold"
+
+        recs = gamma_recommendations(
+            selected, 2.2, 100.0, "u8g", "quick", "full", "8bit", GAMMA_TRACKING_LEVELS
+        )
+        joined = " ".join(recs).lower()
+        assert "close" in joined
+        assert "too bright" not in joined
+        assert "too dark" not in joined
+
+    def test_fine_gamma_over_21_step_ramp_ignores_black_and_white_endpoints(self):
+        """0% black and 100% white in a 21-step ramp must not overwrite 5%/95%."""
+        ramp = self._five_percent_ramp(
+            peak_nits=100.0, signal_range="full", code_scale="8bit", include_endpoints=True
+        )
+        assert gamma_target_for_measurement(ramp[0], FINE_GAMMA_TRACKING_LEVELS, "full", "8bit") is None
+        assert gamma_target_for_measurement(ramp[-1], FINE_GAMMA_TRACKING_LEVELS, "full", "8bit") is None
+
+        selected = latest_gamma_pass(ramp, FINE_GAMMA_TRACKING_LEVELS, "full", "8bit")
+        assert len(selected) == len(FINE_GAMMA_TRACKING_LEVELS)
+        assert selected[0].stimulus_rgb[0] == round(0.05 * 255)
+        assert selected[-1].stimulus_rgb[0] == round(0.95 * 255)
+
+    def test_session_view_quick_gamma_over_five_percent_ramp_passes_end_to_end(self):
+        """Switching from fine to quick over a 5%-step ramp scores 20/40/60/80 accurately."""
+        session = deserialize_session(
+            {
+                "id": "gamma-699",
+                "tv_key": "u8g",
+                "tv_name": "Hisense U8G",
+                "step": "gamma",
+                "mode": "SDR",
+                "sdr_peak_nits": 100.0,
+                "signal_range": "full",
+                "code_scale": "8bit",
+                "gamma_workflow": "quick",
+                "peak_luminance": 100.0,
+            }
+        )
+        session["gamma_measurements"] = self._five_percent_ramp(
+            peak_nits=100.0, signal_range="full", code_scale="8bit", include_endpoints=True
+        )
+
+        view = session_view(session)
+        gamma_data = view["gamma_data"]
+        assert [m["stimulus_rgb"][0] for m in gamma_data["measurements"]] == [51, 102, 153, 204]
+        assert all(
+            m["effective_gamma"] == pytest.approx(2.2, abs=0.01) and m["delta_e"] < 0.1
+            for m in gamma_data["measurements"]
+        )
+        assert [p["control"] for p in gamma_data["control_plan"]] == ["20%", "40%", "60%", "80%"]
+        assert all(p["direction"] == "hold" for p in gamma_data["control_plan"])
+        assert view["quality_gates"]["gamma"]["passed"] is True
+
+    def test_off_nominal_pq_patch_uses_real_stimulus_for_knee_and_tracking(self):
+        """75% PQ (~983 nits) snapped to Gamma 80% on a 1000-nit panel is below the knee."""
+        code_75 = round(0.75 * 1023)
+        y_on_target = pq_eotf(0.75)
+        m_on = Measurement(
+            x=0.3127,
+            y=0.3290,
+            Y=y_on_target,
+            X=0.3127 / 0.3290 * y_on_target,
+            Z=(1 - 0.3127 - 0.3290) / 0.3290 * y_on_target,
+            label="Gamma 80%",
+            stimulus_rgb=(code_75, code_75, code_75),
+            timestamp="2026-04-19T12:00:00",
+        )
+        scored = m_to_dict(m_on, HDR10_TARGET, "full", "10bit")
+        assert scored["stimulus_pct"] == 75.0
+        assert scored["effective_gamma"] == pytest.approx(1.0, abs=0.01)
+        assert scored["delta_e"] < 0.2
+
+        # Half reference luminance at 75% is genuinely too dark (below the 1000-nit knee)
+        # and must emit "up" rather than being suppressed as an above-knee 80% patch.
+        m_dark = dc_replace(m_on, Y=y_on_target * 0.5)
+        plan = u8g_gamma_control_plan(
+            [m_dark], 0.0, 1000.0, "full", "10bit", GAMMA_TRACKING_LEVELS, "PQ (ST.2084)"
+        )
+        assert len(plan) == 1
+        assert plan[0]["control"] == "80%"
+        assert plan[0]["direction"] == "up"
+
+    def test_empty_stimulus_rgb_skipped_in_pass_and_falls_back_in_guidance(self):
+        empty_rgb = Measurement(
+            x=0.3127,
+            y=0.3290,
+            Y=100.0 * (0.20 ** 2.2),
+            label="Gamma 20%",
+            stimulus_rgb=(),
+            timestamp="2026-04-19T12:00:00",
+        )
+        assert latest_gamma_pass([empty_rgb], GAMMA_TRACKING_LEVELS, "full", "8bit") == []
+        plan = u8g_gamma_control_plan(
+            [empty_rgb], 2.2, 100.0, "full", "8bit", GAMMA_TRACKING_LEVELS
+        )
+        assert len(plan) == 1
+        assert plan[0]["control"] == "20%"
+        assert plan[0]["direction"] == "hold"

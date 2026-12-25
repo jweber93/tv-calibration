@@ -53,12 +53,25 @@ def gamma_target_for_measurement(
     code_scale: str = "8bit",
 ) -> Optional[int]:
     stim_pct = measurement_stimulus_pct(m, signal_range, code_scale)
-    if stim_pct is None:
+    if stim_pct is None or stim_pct <= 0 or stim_pct >= 100:
         return None
     matches = [target_pct for target_pct in levels if abs(stim_pct - target_pct) <= STIMULUS_TOLERANCE_PCT]
     if not matches:
         return None
     return min(matches, key=lambda target_pct: abs(stim_pct - target_pct))
+
+
+def _gamma_eval_stimulus_pct(
+    m: Measurement,
+    signal_range: str = "auto",
+    code_scale: str = "8bit",
+    levels: Optional[Tuple[int, ...]] = None,
+) -> Optional[float]:
+    """Real stimulus % for EOTF/gamma math, falling back to nominal slot (#699)."""
+    actual_pct = measurement_stimulus_pct(m, signal_range, code_scale)
+    if actual_pct is not None:
+        return actual_pct
+    return gamma_nominal_pct(m, signal_range, code_scale, levels)
 
 
 def gamma_nominal_pct(
@@ -348,22 +361,24 @@ def gamma_recommendations(
     saw_above_knee = False
     saw_below_knee = False
     for m in measurements:
-        stim_pct = gamma_nominal_pct(m, signal_range, code_scale, levels)
-        if stim_pct is None:
+        nominal_pct = gamma_nominal_pct(m, signal_range, code_scale, levels)
+        eval_pct = _gamma_eval_stimulus_pct(m, signal_range, code_scale, levels)
+        if eval_pct is None:
             continue
+        region_pct = nominal_pct if nominal_pct is not None else eval_pct
         # Skip points whose PQ reference exceeds panel peak — firmware tone
         # mapping is active there and they would skew the aggregate advice
         # toward "too dark" forever (issue #548). Below-knee points keep normal
         # treatment so genuine midtone errors are still surfaced.
-        if pq and pq_point_above_knee(stim_pct, peak_nits):
+        if pq and pq_point_above_knee(eval_pct, peak_nits):
             saw_above_knee = True
             continue
         # Mark that we saw at least one non-above-knee point, regardless of
         # whether its reading succeeded.
         saw_below_knee = True
-        eff_gamma = eotf_from_luminance(m.Y, peak_nits, stim_pct, eotf)
+        eff_gamma = eotf_from_luminance(m.Y, peak_nits, eval_pct, eotf)
         if eff_gamma is not None:
-            gammas.append({"stimulus_pct": stim_pct, "effective_gamma": eff_gamma})
+            gammas.append({"stimulus_pct": region_pct, "effective_gamma": eff_gamma})
     if not gammas:
         # Only attribute the empty result to the tone-mapping region when
         # every measured point was above the knee. If any below-knee point
@@ -445,11 +460,12 @@ def u8g_gamma_control_plan(
     effective_target = 1.0 if pq else target_gamma
     plan: List[Dict[str, Any]] = []
     for m in measurements:
-        stim_pct = gamma_nominal_pct(m, signal_range, code_scale, levels)
-        if stim_pct is None:
+        nominal_pct = gamma_nominal_pct(m, signal_range, code_scale, levels)
+        eval_pct = _gamma_eval_stimulus_pct(m, signal_range, code_scale, levels)
+        if nominal_pct is None or eval_pct is None:
             continue
-        stim_label = f"{round(stim_pct):.0f}%"
-        eff_gamma = eotf_from_luminance(m.Y, peak_nits, stim_pct, eotf)
+        stim_label = f"{round(nominal_pct):.0f}%"
+        eff_gamma = eotf_from_luminance(m.Y, peak_nits, eval_pct, eotf)
         # A failed/missing reading (Y <= 0 -> eff_gamma is None) is omitted
         # rather than reported as a confirmed "hold", so the operator isn't
         # told a point is fine when it was never measured.
@@ -461,7 +477,7 @@ def u8g_gamma_control_plan(
         # emit "raise this point" on every pass forever. Hold them instead and
         # let the operator's midtone corrections reach the knee from below
         # (issue #548 / QE_AUDIT.md tone-mapping invariant).
-        if pq and pq_point_above_knee(stim_pct, peak_nits):
+        if pq and pq_point_above_knee(eval_pct, peak_nits):
             plan.append(
                 {
                     "control": stim_label,
@@ -539,19 +555,19 @@ def preset_gamma_control_plan(
     saw_above_knee = False
     saw_below_knee = False
     for m in measurements:
-        stim_pct = gamma_nominal_pct(m, signal_range, code_scale, levels)
-        if stim_pct is None:
+        eval_pct = _gamma_eval_stimulus_pct(m, signal_range, code_scale, levels)
+        if eval_pct is None:
             continue
         # Exclude firmware tone-mapping points so the preset recommendation
         # isn't dragged toward "too dark" by an unreachable PQ reference
         # (issue #548).
-        if pq and pq_point_above_knee(stim_pct, peak_nits):
+        if pq and pq_point_above_knee(eval_pct, peak_nits):
             saw_above_knee = True
             continue
         # Mark that we saw at least one non-above-knee point, regardless of
         # whether its reading succeeded.
         saw_below_knee = True
-        eff = eotf_from_luminance(m.Y, peak_nits, stim_pct, eotf)
+        eff = eotf_from_luminance(m.Y, peak_nits, eval_pct, eotf)
         if eff is not None:
             gammas.append(eff)
     if not gammas:
