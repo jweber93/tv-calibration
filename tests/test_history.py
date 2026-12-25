@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import json
+import os
+from pathlib import Path
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -186,3 +190,37 @@ class TestBaselineStaysWithItsMode:
         # Both modes keep their own history rows.
         modes = [e["mode"] for e in load_history("u8g", limit=10)]
         assert modes == ["HDR10", "SDR"]
+
+
+class TestUnchangedReRecordKeepsOldDate:
+    """#725 review finding 2: a legacy row re-saved with identical numbers
+    must keep its original calibration date, in history and baseline."""
+
+    def test_identical_metrics_keep_old_date(self):
+        report = {"post_cal": {"avg_de": 2.5}, "peak_luminance": 120.0}
+        record_session("u8g", "sid-1", "SDR", report)
+
+        # Backdate the row and baseline, as a pre-PR save would look.
+        old_date = "2026-03-15T00:00:00+00:00"
+        hist = Path(os.environ["TVCAL_HISTORY_DIR"]) / "u8g"
+        rows = [
+            json.loads(line)
+            for line in (hist / "sessions.jsonl").read_text().splitlines()
+            if line.strip()
+        ]
+        rows[0]["date"] = old_date
+        (hist / "sessions.jsonl").write_text(
+            "\n".join(json.dumps(r) for r in rows) + "\n"
+        )
+        baseline = json.loads((hist / "baseline.json").read_text())
+        baseline["date"] = old_date
+        (hist / "baseline.json").write_text(json.dumps(baseline, indent=2))
+
+        # The one legacy re-save: no number changed, so the date must not move.
+        record_session("u8g", "sid-1", "SDR", report)
+        assert load_history("u8g", limit=10)[0]["date"] == old_date
+        assert load_baseline("u8g")["date"] == old_date
+
+        # A genuinely changed measurement still refreshes the date.
+        record_session("u8g", "sid-1", "SDR", {"post_cal": {"avg_de": 3.5}})
+        assert load_history("u8g", limit=10)[0]["date"] != old_date

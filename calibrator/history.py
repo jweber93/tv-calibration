@@ -130,6 +130,16 @@ def record_session(
                                     existing.get("session_id") == session_id
                                     and existing.get("mode") == mode
                                 ):
+                                    # Legacy rows (pre-fingerprint) get one
+                                    # re-save on the next report view; if no
+                                    # field but the date changed, keep the
+                                    # original calibration date (#725 review).
+                                    if all(
+                                        existing.get(k) == v
+                                        for k, v in entry.items()
+                                        if k != "date"
+                                    ):
+                                        entry["date"] = existing["date"]
                                     existing.update(entry)
                                     found = True
                                 entries.append(existing)
