@@ -1,0 +1,170 @@
+"""#725: history must reflect a re-measured panel, not just the first report fetch."""
+
+from __future__ import annotations
+
+import pytest
+from fastapi.testclient import TestClient
+
+import calibrator.file_watcher as fw
+from calibrator.history import load_baseline, load_history
+from server import app, _sessions
+
+
+@pytest.fixture(autouse=True)
+def clean_state(monkeypatch):
+    _sessions.clear()
+    fw.stop_watching()
+    monkeypatch.setattr(fw, "DEBOUNCE_SECONDS", 0.05)
+    monkeypatch.setattr(fw, "FILE_READ_RETRY_DELAY", 0.01)
+    yield
+    fw.stop_watching()
+    _sessions.clear()
+
+
+@pytest.fixture
+def client():
+    with TestClient(app) as c:
+        yield c
+
+
+@pytest.fixture(autouse=True)
+def _history_dir(monkeypatch, tmp_path):
+    monkeypatch.setenv("TVCAL_HISTORY_DIR", str(tmp_path / "hist"))
+
+
+def _make_zro_csv(rows, date="03/15/2026"):
+    header = "Date and time\tR\tG\tB\tY\tx\ty\tmsec"
+    lines = [header]
+    for i, (r, g, b, Y, x, y) in enumerate(rows):
+        ts = f"{date} 10:00:{i:02d}"
+        lines.append(f"{ts}\t{r}\t{g}\t{b}\t{Y:.2f}\t{x:.4f}\t{y:.4f}\t50")
+    return "\n".join(lines)
+
+
+def _grayscale_rows(peak_nits):
+    rows = []
+    for pct in range(0, 101, 10):
+        v = round(pct / 100 * 235)
+        Y = 0.02 if pct == 0 else peak_nits * pct / 100
+        rows.append((v, v, v, Y, 0.3127, 0.3290))
+    return rows
+
+
+def _upload_csv(client, sid, rows, name="test.csv", date="03/15/2026"):
+    csv_str = _make_zro_csv(rows, date=date)
+    return client.post(
+        f"/api/session/{sid}/import/zro",
+        files={"file": (name, csv_str.encode(), "text/csv")},
+    )
+
+
+def _drive_to_report(client, sid, post_peak):
+    """Drive a fresh session through the nine-step flow to the report step."""
+    assert client.post(f"/api/session/{sid}/mode", json={"mode": "SDR", "sdr_peak_nits": 140}).status_code == 200
+    assert client.post(f"/api/session/{sid}/prepared").status_code == 200
+
+    pre = _upload_csv(client, sid, _grayscale_rows(140), name="pre_gray.csv")
+    assert pre.status_code == 200
+    assert len(_sessions[sid]["pre_measurements"]) == 11
+
+    assert client.post(f"/api/session/{sid}/next").json()["step"] == "luminance"
+    assert _upload_csv(client, sid, [(235, 235, 235, 138.0, 0.3127, 0.3290)], name="luminance.csv").status_code == 200
+
+    assert client.post(f"/api/session/{sid}/next").json()["step"] == "white_balance"
+    assert _upload_csv(
+        client, sid,
+        [(188, 188, 188, 90.0, 0.3175, 0.3335), (71, 71, 71, 29.0, 0.3095, 0.3255)],
+        name="wb.csv",
+    ).status_code == 200
+
+    assert client.post(f"/api/session/{sid}/next").json()["step"] == "gamma"
+    assert _upload_csv(
+        client, sid,
+        [
+            (47, 47, 47, 8.5, 0.3127, 0.3290),
+            (94, 94, 94, 29.0, 0.3127, 0.3290),
+            (141, 141, 141, 62.0, 0.3127, 0.3290),
+            (188, 188, 188, 104.0, 0.3127, 0.3290),
+        ],
+        name="gamma.csv",
+    ).status_code == 200
+
+    assert client.post(f"/api/session/{sid}/next").json()["step"] == "color_tuner"
+    assert _upload_csv(
+        client, sid,
+        [
+            (235, 0, 0, 29.5, 0.6400, 0.3300),
+            (0, 235, 0, 99.9, 0.3000, 0.6000),
+            (0, 0, 235, 10.7, 0.1500, 0.0600),
+            (0, 235, 235, 110.0, 0.2250, 0.3290),
+            (235, 0, 235, 40.2, 0.3210, 0.1540),
+            (235, 235, 0, 129.0, 0.4190, 0.5050),
+        ],
+        name="cms.csv",
+    ).status_code == 200
+
+    assert client.post(f"/api/session/{sid}/next").json()["step"] == "post_grayscale"
+    assert _upload_csv(client, sid, _grayscale_rows(post_peak), name="post_gray.csv").status_code == 200
+
+    assert client.post(f"/api/session/{sid}/next").json()["step"] == "report"
+
+
+class TestHistoryReflectsRemeasurement:
+    def test_reimport_updates_history_row_and_baseline(self, client):
+        sid = client.post("/api/session", json={"tv_key": "u8g"}).json()["id"]
+        _drive_to_report(client, sid, post_peak=138)
+
+        report1 = client.get(f"/api/session/{sid}/report").json()
+        entries = load_history("u8g", limit=100)
+        assert len(entries) == 1
+        assert entries[0]["post_grayscale_avg_de"] == report1["post_cal"]["avg_de"]
+
+        # Go back, re-import a better post-cal ramp, return to the report.
+        assert client.post(f"/api/session/{sid}/prev").json()["step"] == "post_grayscale"
+        assert _upload_csv(client, sid, _grayscale_rows(120), name="post_gray_v2.csv", date="03/16/2026").status_code == 200
+        assert client.post(f"/api/session/{sid}/next").json()["step"] == "report"
+
+        report2 = client.get(f"/api/session/{sid}/report").json()
+        assert report2["post_cal"]["avg_de"] != report1["post_cal"]["avg_de"], "test setup: ramps must differ"
+
+        entries = load_history("u8g", limit=100)
+        assert len(entries) == 1, "re-recording must upsert, not duplicate"
+        assert entries[0]["post_grayscale_avg_de"] == report2["post_cal"]["avg_de"]
+
+        # First-ever session: the baseline points at this session, so it too
+        # must carry the corrected numbers.
+        baseline = load_baseline("u8g")
+        assert baseline is not None
+        assert baseline["post_grayscale_avg_de"] == report2["post_cal"]["avg_de"]
+
+    def test_third_get_without_changes_leaves_history_file_alone(self, client):
+        sid = client.post("/api/session", json={"tv_key": "u8g"}).json()["id"]
+        _drive_to_report(client, sid, post_peak=138)
+
+        client.get(f"/api/session/{sid}/report")
+        entries = load_history("u8g", limit=100)
+        assert len(entries) == 1
+        date_before = entries[0]["date"]
+
+        client.get(f"/api/session/{sid}/report")
+        entries_after = load_history("u8g", limit=100)
+        assert len(entries_after) == 1
+        assert entries_after[0]["date"] == date_before, "an unchanged report must not rewrite history"
+
+    def test_legacy_boolean_recorded_flag_allows_one_refresh(self, client):
+        sid = client.post("/api/session", json={"tv_key": "u8g"}).json()["id"]
+        _drive_to_report(client, sid, post_peak=138)
+
+        report1 = client.get(f"/api/session/{sid}/report").json()
+
+        # Simulate a session recorded by pre-fingerprint code: the old boolean
+        # flag is set and no fingerprint exists.
+        session = _sessions[sid]
+        session.pop("_history_fingerprint", None)
+        session["_history_recorded"] = True
+
+        client.get(f"/api/session/{sid}/report")
+        entries = load_history("u8g", limit=100)
+        assert len(entries) == 1
+        assert entries[0]["post_grayscale_avg_de"] == report1["post_cal"]["avg_de"]
+        assert "_history_fingerprint" in session

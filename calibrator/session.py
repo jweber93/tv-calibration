@@ -723,7 +723,7 @@ def serialize_session(s: Dict[str, Any]) -> Dict[str, Any]:
         "repass_phase_counts": s.get("repass_phase_counts", {}),
         "llm_adjustment_rounds": s.get("llm_adjustment_rounds", []),
         "tv_settings": s.get("tv_settings", {}),
-        "_history_recorded": s.get("_history_recorded", False),
+        "_history_fingerprint": s.get("_history_fingerprint"),
         "repass_decision": s.get("repass_decision", {}),
         "session_warnings": list(s.get("session_warnings", [])),
     }
@@ -798,7 +798,7 @@ def deserialize_session(data: Dict[str, Any]) -> Dict[str, Any]:
         "repass_phase_counts": data.get("repass_phase_counts", {}),
         "llm_adjustment_rounds": data.get("llm_adjustment_rounds", []),
         "tv_settings": data.get("tv_settings", {}),
-        "_history_recorded": data.get("_history_recorded", False),
+        "_history_fingerprint": data.get("_history_fingerprint"),
         "repass_decision": data.get("repass_decision", {}),
         "session_warnings": list(data.get("session_warnings", [])),
     }

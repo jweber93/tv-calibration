@@ -139,9 +139,21 @@ def record_session(
         # truncates the history file (#640).
         _atomic_write_lines(path, [json.dumps(e) for e in entries])
 
-        # Write baseline on the very first session only.
+        # Write baseline on the very first session only; also refresh it when
+        # re-recording the session the baseline points at, so a corrected
+        # first session does not leave stale numbers as the reference (#725).
         baseline = _baseline_path(tv_key)
-        if not baseline.exists():
+        refresh_baseline = not baseline.exists()
+        if not refresh_baseline:
+            try:
+                existing_baseline = json.loads(baseline.read_text(encoding="utf-8"))
+            except (json.JSONDecodeError, OSError):
+                existing_baseline = None
+            refresh_baseline = (
+                isinstance(existing_baseline, dict)
+                and existing_baseline.get("session_id") == session_id
+            )
+        if refresh_baseline:
             _atomic_write_text(baseline, json.dumps(entry, indent=2))
 
 

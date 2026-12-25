@@ -448,12 +448,21 @@ class TestSerializeDeserializeRoundTrip:
         deserialized = deserialize_session(serialized)
         assert deserialized["tv_settings"] == session["tv_settings"]
 
-    def test_round_trip_preserves_history_recorded(self):
+    def test_round_trip_preserves_history_fingerprint(self):
+        session = self._minimal_session()
+        session["_history_fingerprint"] = "abc123"
+        serialized = serialize_session(session)
+        deserialized = deserialize_session(serialized)
+        assert deserialized["_history_fingerprint"] == "abc123"
+
+    def test_legacy_history_recorded_boolean_does_not_leak(self):
+        # Pre-#725 sessions stored a boolean _history_recorded; it must not
+        # resurrect as a fingerprint (which would suppress the one refresh).
         session = self._minimal_session()
         session["_history_recorded"] = True
         serialized = serialize_session(session)
         deserialized = deserialize_session(serialized)
-        assert deserialized["_history_recorded"] is True
+        assert deserialized.get("_history_fingerprint") is None
 
     def test_round_trip_preserves_repass_decision(self):
         session = self._minimal_session()
@@ -471,7 +480,7 @@ class TestSerializeDeserializeRoundTrip:
         serialized = serialize_session(session)
         deserialized = deserialize_session(serialized)
         assert deserialized["tv_settings"] == {}
-        assert deserialized["_history_recorded"] is False
+        assert deserialized["_history_fingerprint"] is None
         assert deserialized["repass_decision"] == {}
 
 
