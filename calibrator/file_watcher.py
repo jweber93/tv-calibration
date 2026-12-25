@@ -446,6 +446,7 @@ class _ZROHandler(FileSystemEventHandler):
                 "grayscale_sessions": result.grayscale_sessions,
                 "session_breaks": result.session_breaks,
                 "abl_warnings": step_warnings,
+                "import_warnings": result.import_warnings,
                 "unknown_rows": result.unknown_rows,
                 "buckets_populated": counts,
                 "measurement_start": min(measurement_timestamps)

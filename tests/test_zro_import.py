@@ -503,6 +503,71 @@ class TestParseZroCsv:
 
 
 
+def _two_day_csv(first_date, second_date):
+    row = b"128\t128\t128\t20\t0.313\t0.329\t360ms"
+    return (
+        b"Date and time\tR\tG\tB\tY\tx\ty\tmsec\n"
+        + first_date.encode()
+        + b" 10:00:00\t"
+        + row
+        + b"\n"
+        + second_date.encode()
+        + b" 10:01:00\t"
+        + row
+    )
+
+
+US_AMBIGUOUS_CSV = _two_day_csv("11/12/2026", "11/13/2026")
+US_UNAMBIGUOUS_CSV = _two_day_csv("11/13/2026", "11/14/2026")
+DAY_FIRST_CSV = _two_day_csv("12/11/2026", "13/11/2026")
+AMBIGUOUS_CSV = _two_day_csv("11/12/2026", "12/12/2026")
+MIXED_CONVENTION_CSV = _two_day_csv("13/11/2026", "11/13/2026")
+
+
+class TestZroDateConvention:
+    def test_us_ambiguous_dates_split_into_two_sessions(self):
+        result = parse_zro_csv(US_AMBIGUOUS_CSV)
+        assert result.sessions_detected == 2
+        assert [row["timestamp"] for row in result.raw_rows] == [
+            "2026-11-12T10:00:00",
+            "2026-11-13T10:01:00",
+        ]
+
+    def test_us_unambiguous_dates_use_month_first(self):
+        result = parse_zro_csv(US_UNAMBIGUOUS_CSV)
+        assert result.sessions_detected == 2
+        assert [row["timestamp"] for row in result.raw_rows] == [
+            "2026-11-13T10:00:00",
+            "2026-11-14T10:01:00",
+        ]
+
+    def test_day_first_dates_use_day_first(self):
+        result = parse_zro_csv(DAY_FIRST_CSV)
+        assert result.sessions_detected == 2
+        assert [row["timestamp"] for row in result.raw_rows] == [
+            "2026-11-12T10:00:00",
+            "2026-11-13T10:01:00",
+        ]
+
+    def test_all_ambiguous_dates_warn_and_default_day_first(self):
+        result = parse_zro_csv(AMBIGUOUS_CSV)
+        assert result.sessions_detected == 2
+        assert [row["timestamp"] for row in result.raw_rows] == [
+            "2026-12-11T10:00:00",
+            "2026-12-12T10:01:00",
+        ]
+        assert any(
+            "ambiguous" in warning.lower() and "day-first" in warning.lower()
+            for warning in result.import_warnings
+        )
+
+    def test_mixed_conventions_report_conflicting_rows(self):
+        result = parse_zro_csv(MIXED_CONVENTION_CSV)
+        assert result.unknown_rows == 1
+        assert any("conflict" in error.lower() for error in result.row_errors)
+        assert any("conflict" in warning.lower() for warning in result.import_warnings)
+
+
 # ── API endpoint tests ────────────────────────────────────────────────────────
 
 @pytest.fixture(autouse=True)
@@ -586,6 +651,12 @@ class TestImportZroEndpoint:
     def test_valid_import_returns_200(self, client, session_id):
         resp = _upload(client, session_id, FULL_CSV)
         assert resp.status_code == 200
+
+    def test_ambiguous_date_warning_in_import_summary(self, client, session_id):
+        resp = _upload(client, session_id, AMBIGUOUS_CSV)
+        assert resp.status_code == 200
+        warnings = resp.json()["import_summary"]["import_warnings"]
+        assert any("ambiguous" in warning.lower() for warning in warnings)
 
     def test_response_contains_session_and_summary(self, client, session_id):
         resp = _upload(client, session_id, FULL_CSV)

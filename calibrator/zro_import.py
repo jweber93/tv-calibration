@@ -111,8 +111,9 @@ class ZROImportResult:
     colour_sessions: int = 0  # how many colour-patch groups were found
     session_breaks: List[str] = field(default_factory=list)  # ISO timestamps
 
-    # ABL / anomaly warnings
+    # ABL / anomaly and file-level import warnings
     abl_warnings: List[str] = field(default_factory=list)
+    import_warnings: List[str] = field(default_factory=list)
     unknown_rows: int = 0  # rows that could not be classified
     row_errors: List[str] = field(default_factory=list)  # per-row diagnostic (capped at 20)
 
@@ -138,15 +139,28 @@ class _Row:
 # ---------------------------------------------------------------------------
 
 
-def _parse_datetime(raw: str) -> datetime:
-    """Parse ZRO's timestamp formats, including sub-second precision."""
+def _parse_datetime(raw: str, day_first: bool = True) -> datetime:
+    """Parse ZRO timestamps using one file-wide slash-date convention."""
     raw = raw.strip()
+    date_token = raw.split(maxsplit=1)[0] if raw else ""
+    parts = date_token.split("/")
+    if len(parts) == 3:
+        try:
+            first, second = int(parts[0]), int(parts[1])
+        except ValueError:
+            pass
+        else:
+            if (day_first and second > 12) or (not day_first and first > 12):
+                raise ValueError(f"Conflicting ZRO date convention: {raw!r}")
+
+    slash_formats = (
+        ("%d/%m/%Y %H:%M:%S", "%d/%m/%Y %H:%M:%S.%f")
+        if day_first
+        else ("%m/%d/%Y %H:%M:%S", "%m/%d/%Y %H:%M:%S.%f")
+    )
     for fmt in (
-        "%d/%m/%Y %H:%M:%S",
-        "%m/%d/%Y %H:%M:%S",
+        *slash_formats,
         "%Y-%m-%d %H:%M:%S",
-        "%d/%m/%Y %H:%M:%S.%f",
-        "%m/%d/%Y %H:%M:%S.%f",
         "%Y-%m-%d %H:%M:%S.%f",
         "%Y-%m-%dT%H:%M:%S",
         "%Y-%m-%dT%H:%M:%S.%f",
@@ -156,6 +170,41 @@ def _parse_datetime(raw: str) -> datetime:
         except ValueError:
             continue
     raise ValueError(f"Unrecognised ZRO timestamp format: {raw!r}")
+
+
+def _infer_date_convention(rows: List[dict]) -> Tuple[bool, Optional[str]]:
+    """Return the file-wide slash-date convention and any import warning."""
+    saw_slash = False
+    day_evidence = False
+    month_evidence = False
+    for raw_row in rows:
+        vals = [v if isinstance(v, str) else "" for v in raw_row.values()]
+        if not vals or not vals[0].strip():
+            continue
+        date_token = vals[0].strip().split(maxsplit=1)[0]
+        parts = date_token.split("/")
+        if len(parts) != 3:
+            continue
+        try:
+            first, second = int(parts[0]), int(parts[1])
+        except ValueError:
+            continue
+        saw_slash = True
+        day_evidence = day_evidence or first > 12
+        month_evidence = month_evidence or second > 12
+
+    if not saw_slash:
+        return True, None
+    if day_evidence and month_evidence:
+        return True, (
+            "Conflicting ZRO date conventions; rows using the other convention "
+            "were skipped."
+        )
+    if not day_evidence and not month_evidence:
+        return True, "Ambiguous ZRO date convention; assumed day-first (DD/MM/YYYY)."
+    if month_evidence:
+        return False, None
+    return True, None
 
 
 def _rgb_to_stimulus_pct(val: int) -> float:
@@ -378,6 +427,10 @@ def parse_zro_csv(source: str | bytes | io.IOBase) -> ZROImportResult:
 
     # ── parse rows ───────────────────────────────────────────────────────────
     reader = csv.DictReader(io.StringIO(raw), delimiter=delimiter)
+    csv_rows = list(reader)
+    day_first, date_warning = _infer_date_convention(csv_rows)
+    if date_warning:
+        result.import_warnings.append(date_warning)
 
     # Parse rows positionally — ZRO column order is fixed:
     #   datetime | R | G | B | Y (nits) | x | y (chromaticity) | msec
@@ -386,7 +439,7 @@ def parse_zro_csv(source: str | bytes | io.IOBase) -> ZROImportResult:
     rows: List[_Row] = []
     # Keep track of total processed lines to detect if every single row failed parsing
     processed_rows = 0
-    for raw_row in reader:
+    for raw_row in csv_rows:
         processed_rows += 1
         try:
             # Normalize: csv.DictReader fills missing trailing fields with None;
@@ -400,7 +453,7 @@ def parse_zro_csv(source: str | bytes | io.IOBase) -> ZROImportResult:
                         f"(got {len(vals)}, need 7)"
                     )
                 continue
-            dt = _parse_datetime(vals[0])
+            dt = _parse_datetime(vals[0], day_first=day_first)
             r = int(vals[1])
             g = int(vals[2])
             b = int(vals[3])
