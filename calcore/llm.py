@@ -6,13 +6,16 @@ import re
 import urllib.error
 import urllib.request
 from dataclasses import asdict, dataclass
-from typing import TYPE_CHECKING, Any, Dict, List, Optional
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
 if TYPE_CHECKING:
     from .models import AnalysisConfig, LLMConfig, Summary, TVSettings
 
 # Max repasses before flagging hardware ceiling
 _REPATCH_MAX_PASSES = 3
+
+# SDR peak-luminance tolerance, shared with the luminance quality gate.
+LUMINANCE_GATE_PCT = 5.0
 
 # Conservative Round-1 correction factor for inter-node bleed (QE_AUDIT.md
 # ground truth). The prompt asks the model to self-damp; this is the
@@ -193,6 +196,7 @@ def build_llm_prompt(
     top = _top_offenders(summary)
     if top:
         summary_dict["top_offenders"] = top
+    summary_dict["meta"] = _phase_meta(summary, phase, cfg.mode)
 
     payload: Dict[str, Any] = {
         "phase": phase,
@@ -1400,6 +1404,33 @@ _DEFAULT_CONVERGENCE_THRESHOLDS: Dict[str, Dict[str, float]] = {
 }
 
 
+def _luminance_reading(summary: "Summary") -> Optional[Tuple[float, float]]:
+    """(measured, target) nits of the brightest-target gray, i.e. 100% white."""
+    if not summary.grayscale_rows:
+        return None
+    white = max(summary.grayscale_rows, key=lambda r: r["target_xyz"][1])
+    measured, target = white["measured_xyz"][1], white["target_xyz"][1]
+    return (measured, target) if target > 0 else None
+
+
+def _phase_meta(summary: "Summary", phase: str, mode: str) -> Dict[str, Any]:
+    """``summary.meta`` for a prompt.
+
+    At the SDR luminance step ``analyze()`` is normalised to the configured
+    peak, so its ``measured_peak_y`` is the target; report both values.
+    """
+    white = None
+    if (phase or "").lower() == "luminance" and mode.lower() == "sdr":
+        white = _luminance_reading(summary)
+    if not white:
+        return summary.meta
+    return {
+        **summary.meta,
+        "measured_peak_y": round(white[0], 2),
+        "target_peak_y": round(white[1], 2),
+    }
+
+
 def _phase_threshold_key(phase: str) -> str:
     """Map a calibration phase string to a ``quality_gate_thresholds`` key.
 
@@ -1531,6 +1562,13 @@ def assess_convergence(
         has_data = False
 
     converged = bool(within and has_data)
+
+    # Luminance is an absolute-level step: ΔE alone tolerates more error than
+    # the quality gate, so require the same nits tolerance the gate applies.
+    white = _luminance_reading(summary) if (phase or "").lower() == "luminance" else None
+    if white and converged:
+        measured, target_nits = white
+        converged = abs(measured - target_nits) / target_nits * 100 <= LUMINANCE_GATE_PCT
 
     rounds_remaining = max(0, round_cap - rounds_used)
 
@@ -1797,6 +1835,7 @@ def predict_next_settings(
     top = _top_offenders(summary)
     if top:
         summary_dict["top_offenders"] = top
+    summary_dict["meta"] = _phase_meta(summary, phase, cfg.mode)
 
     payload: Dict[str, Any] = {
         "phase": phase,

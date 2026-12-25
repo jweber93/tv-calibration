@@ -1505,6 +1505,16 @@ def latest_wb_measurements(
     return latest
 
 
+def latest_cms_measurements(
+    measurements: List[Measurement],
+) -> Dict[str, Measurement]:
+    """Latest reading per CMS colour, so one re-measure keeps the other five."""
+    latest: Dict[str, Measurement] = {}
+    for measurement in measurements:
+        latest[(measurement.label or "").replace(" 100%", "")] = measurement
+    return latest
+
+
 def recommended_code_scale(
     pattern_generator: str,
     signal_range: str,

@@ -534,6 +534,15 @@ The assistant system has four integrated capabilities:
 | **Predictive patch density** | `GET /api/session/{sid}/suggested-patches` analyzes per-patch ΔE residuals and returns an optimized patch list — denser where error is highest, sparser where results are within tolerance. Capped at a configurable budget (default 30). |
 | **Delta summary** | `POST /api/report/compare/delta_summary` compares two sessions and asks the LLM to write a plain-English paragraph describing what improved, what regressed, and likely causes. |
 
+The LLM paths (step guidance, `llm/run`, `suggested-patches`, `next-settings`) analyse only the current step's readings; pre- and post-calibration ramps are never mixed. A step with nothing measured yet returns `400` (the luminance step falls back to the pre-cal ramp).
+
+- **Ramps:** the latest pass only, as in the report. A partial re-measure is analysed on its own; a missing white or black is taken from the luminance step or the measured black floor, and is not scored.
+- **SDR luminance step:** white is judged against the configured peak, and counts as converged only within the quality gate's ±5%. The prompt carries both the reading and the target. HDR peak stays panel-limited.
+- **White balance:** the latest gain and offset readings. **Color Tuner:** the latest reading of each colour; `suggested-patches` also gets these.
+- **Gamma:** the latest pass, limited to the workflow's levels.
+- **White balance, gamma and Color Tuner** are normalised against the luminance step's white and the measured black floor (as in the report); neither is scored as a patch.
+- **Automatic insight and `llm/run`** wait until the step is complete: 1 reading for luminance, gain and offset for white balance, the gamma workflow's level count, 6 colours for Color Tuner, and at least 5 patches for ramps.
+
 Configure under the **AI Assistant** section on the Prepare page. All AI features are non-blocking — the workflow runs fully without an LLM endpoint configured.
 
 The **Test Connection** button on the Prepare page calls `probe_llm()` to verify that the configured endpoint is reachable and returns a valid chat response before any measurement is triggered. Errors from the LLM (HTTP errors, malformed JSON, timeouts) are logged to the server log stream and surfaced in the UI without interrupting the calibration flow.

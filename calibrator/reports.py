@@ -14,6 +14,7 @@ from .session import (
     latest_grayscale_pass,
     latest_wb_measurements,
     m_to_dict,
+    latest_cms_measurements,
     measured_black_nits,
     scoring_target,
 )
@@ -83,10 +84,7 @@ def report_payload(session: Dict[str, Any]) -> Dict[str, Any]:
             signal_range=signal_range, code_scale=code_scale, detect_sessions=False,
         )
     latest_wb = latest_wb_measurements(session["wb_measurements"])
-    latest_cms: Dict[str, Any] = {}
-    for measurement in session["cms_measurements"]:
-        colour = (measurement.label or "").replace(" 100%", "")
-        latest_cms[colour] = measurement
+    latest_cms = latest_cms_measurements(session["cms_measurements"])
     gamma_levels = gamma_levels_for_session(session)
     latest_gamma = latest_gamma_pass(
         session["gamma_measurements"], gamma_levels, signal_range, code_scale
