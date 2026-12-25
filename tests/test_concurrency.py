@@ -664,38 +664,50 @@ class TestFileWatcherAndManualUpload:
     def test_import_zro_bytes_holds_lock_across_get_mutate_save(
         self, store_with_session
     ):
-        """import_zro_bytes acquires the RLock for the full get-mutate-save span."""
+        """import_zro_bytes holds the RLock for every session read and the save."""
         store, sid = store_with_session
-        lock_held = threading.Event()
-        proceed = threading.Event()
+        probes = []
 
-        original_get = store.get
+        def lock_is_free() -> bool:
+            """Try the lock from another thread; an RLock never blocks its owner."""
+            result = []
 
-        def delaying_get(*args, **kwargs):
-            result = original_get(*args, **kwargs)
-            lock_held.set()
-            proceed.wait(timeout=5.0)
-            return result
+            def probe():
+                acquired = store._lock.acquire(blocking=False)
+                if acquired:
+                    store._lock.release()
+                result.append(acquired)
 
-        with patch.object(store, "get", delaying_get):
-            ts = "01/01/2024 12:00:00"
-            header = b"Date and time\tR\tG\tB\tY\tx\ty\tmsec\n"
-            body = f"{ts}\t50\t50\t50\t1.00\t0.3127\t0.3290\t50".encode()
-            csv_bytes = header + body
-
-            def do_import():
-                store.import_zro_bytes(sid, "test.csv", csv_bytes)
-
-            t = threading.Thread(target=do_import)
+            t = threading.Thread(target=probe)
             t.start()
-
-            assert lock_held.wait(timeout=5.0), "Lock should be held during import"
-
-            with store._lock:
-                pass
-
-            proceed.set()
             t.join(timeout=5.0)
+            return result[0]
+
+        def probed(name, original):
+            def wrapper(*args, **kwargs):
+                probes.append((name, lock_is_free()))
+                return original(*args, **kwargs)
+
+            return wrapper
+
+        csv_bytes = (
+            b"Date and time\tR\tG\tB\tY\tx\ty\tmsec\n"
+            b"01/01/2024 12:00:00\t50\t50\t50\t1.00\t0.3127\t0.3290\t50"
+        )
+
+        assert lock_is_free(), "Probe must report a free lock before the import"
+        with (
+            patch.object(store, "get", probed("get", store.get)),
+            patch.object(store, "save_session", probed("save", store.save_session)),
+        ):
+            store.import_zro_bytes(sid, "test.csv", csv_bytes)
+
+        assert probes[-1][0] == "save"
+        assert "get" in [name for name, _ in probes]
+        assert not [name for name, free in probes if free], (
+            f"Lock was free during: {probes}"
+        )
+        assert lock_is_free(), "Lock should be released after the import"
 
     def test_concurrent_zro_imports_preserve_peak_luminance(
         self, store_with_session
