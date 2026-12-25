@@ -205,6 +205,7 @@ export function AutocalCard({ sid, colours }) {
     setCancelled(false);
     setColourState(initialColourState(colours));
     setRunning(true);
+    runRequestedRef.current = false;
     try {
       startStream();
       await api.autocalRun(sid, { colours, apply_mode: applyMode, max_iterations: maxIterations });
