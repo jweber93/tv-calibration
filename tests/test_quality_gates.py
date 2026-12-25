@@ -216,6 +216,37 @@ class TestGammaGate:
         s = _base_session(pre_measurements=pre)
         assert measured_black_nits(s) == 0.4
 
+    def test_fine_workflow_over_two_percent_ramp_passes(self):
+        """#699: fine workflow over a 2% ramp scores each patch at its real stimulus."""
+        meas = []
+        for idx, pct in enumerate(range(0, 101, 2)):
+            cv = round(16 + (pct / 100.0) * (235 - 16))
+            norm = (cv - 16) / (235 - 16)
+            y_nits = SDR_TARGET.peak_luminance_nits * (norm ** SDR_TARGET.gamma)
+            meas.append(
+                Measurement(
+                    x=0.3127,
+                    y=0.3290,
+                    Y=y_nits,
+                    X=1.0,
+                    Z=1.0,
+                    label=f"{pct}% Gray",
+                    stimulus_rgb=(cv, cv, cv),
+                    timestamp=f"2026-01-01T00:{idx // 60:02d}:{idx % 60:02d}",
+                )
+            )
+        s = _base_session(
+            gamma_workflow="fine",
+            signal_range="limited",
+            code_scale="8bit",
+            peak_luminance=SDR_TARGET.peak_luminance_nits,
+            gamma_measurements=meas,
+        )
+        gates = _step_quality(s, TV)
+        assert "gamma" in gates
+        assert gates["gamma"]["passed"] is True, gates["gamma"]
+        assert gates["gamma"]["score"] == pytest.approx(0.0, abs=0.02)
+
 
 # ── Color Tuner ───────────────────────────────────────────────────────────────
 

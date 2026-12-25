@@ -6,7 +6,7 @@ from typing import Any, Dict, Optional
 
 from calcore.models import CalibrationTarget, CalMode
 from .profiles import TVProfile
-from .guidance import gamma_nominal_pct
+from .guidance import measurement_stimulus_pct
 from .session import (
     grayscale_levels_for_ramp,
     grayscale_levels_covered,
@@ -98,7 +98,7 @@ def step_quality(session: Dict[str, Any], tv: Optional[TVProfile]) -> Dict[str, 
             black_nits = measured_black_nits(session)
             deltas = []
             for measurement in latest_pass:
-                stim_pct = gamma_nominal_pct(measurement, signal_range, code_scale, gamma_levels)
+                stim_pct = measurement_stimulus_pct(measurement, signal_range, code_scale)
                 if stim_pct is None:
                     continue
                 gamma_value = gamma_from_luminance(measurement.Y, peak_nits, stim_pct, black_nits)

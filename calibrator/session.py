@@ -30,10 +30,10 @@ from .guidance import (
     GAMMA_TRACKING_LEVELS,
     GAMMA_WORKFLOW_LABELS,
     GAMMA_WORKFLOW_LEVELS,
-    gamma_nominal_pct,
     gamma_recommendations,
     gamma_target_for_measurement,
     luminance_control_plan,
+    measurement_stimulus_pct,
     preset_gamma_control_plan,
     target_nits_for_colour,
     target_xy_for_colour,
@@ -1035,11 +1035,7 @@ def m_to_dict(
             if signal_range == "full" and code_scale == "10bit"
             else signal_range
         )
-        stim_pct = (
-            gamma_nominal_pct(m)
-            if (m.label or "").startswith("Gamma ")
-            else stimulus_pct_from_code_value(m.stimulus_rgb[0], decode_range)
-        )
+        stim_pct = stimulus_pct_from_code_value(m.stimulus_rgb[0], decode_range)
 
     cms_colour_names = {"Red", "Green", "Blue", "Cyan", "Magenta", "Yellow"}
     colour_name = (m.label or "") if (m.label or "") in cms_colour_names else None
@@ -1357,17 +1353,28 @@ def latest_gamma_pass(
         latest = _latest_contiguous(measurements, stop_on_out_of_order=True)
     else:
         latest = list(measurements)
-    latest_by_target: Dict[int, Measurement] = {}
+    # Keep the closest in-tolerance patch per target level (ties -> later) so
+    # fine/5%-step ramps evaluated under quick (20/40/60/80) don't let 25%
+    # overwrite 20% (#699).
+    latest_by_target: Dict[int, Tuple[float, Measurement]] = {}
     for measurement in latest:
+        stim_pct = measurement_stimulus_pct(measurement, signal_range, code_scale)
+        if stim_pct is None:
+            continue
         target_pct = gamma_target_for_measurement(
             measurement, levels, signal_range, code_scale
         )
         if target_pct is None:
             continue
-        latest_by_target[target_pct] = dc_replace(
-            measurement, label=f"Gamma {target_pct}%"
+        distance = round(abs(stim_pct - target_pct), 6)
+        existing = latest_by_target.get(target_pct)
+        if existing is not None and distance > existing[0]:
+            continue
+        latest_by_target[target_pct] = (
+            distance,
+            dc_replace(measurement, label=f"Gamma {target_pct}%"),
         )
-    return [latest_by_target[pct] for pct in levels if pct in latest_by_target]
+    return [latest_by_target[pct][1] for pct in levels if pct in latest_by_target]
 
 
 def latest_grayscale_pass(
