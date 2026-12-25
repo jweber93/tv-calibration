@@ -2567,7 +2567,14 @@ def post_repass(sid: str, req: RepassReq):
         "decision": {
             "action": effective_action, "patches": req.patches,
             "reason": decision.get("reason", req.reason),
-            "ceiling_reason": decision.get("ceiling_reason", req.ceiling_reason),
+            # ceiling_reason describes a ceiling decision only; the stored
+            # record is updated in place, so echo the request for accept and
+            # repatch instead of leaking an earlier ceiling's reason (#734).
+            "ceiling_reason": (
+                decision.get("ceiling_reason")
+                if effective_action == "ceiling"
+                else req.ceiling_reason
+            ),
             "repass_count": session.get("repass_count", 0),
             "dogegen_dispatched": dogegen_dispatched,
             "skipped_labels": skipped_labels,

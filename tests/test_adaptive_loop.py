@@ -894,6 +894,34 @@ class TestRepassBudgetCeilingDispatch:
         assert decisions[3]["dogegen_dispatched"] is False
         assert srv._sessions[sid]["step"] == "report"
 
+    def test_ceiling_reason_not_stale_on_later_accept_and_repatch(self):
+        import server as srv
+
+        client = self._client()
+        sid = client.post("/api/session", json={"tv_key": "u8g"}).json()["id"]
+        srv._sessions[sid]["step"] = "post_grayscale"
+        srv._zro_bridge.set("")
+
+        r = client.post(
+            f"/api/session/{sid}/repass",
+            json={"action": "ceiling", "ceiling_reason": "Blue primary dE 7.2"},
+        )
+        assert r.status_code == 200
+        assert r.json()["decision"]["ceiling_reason"] == "Blue primary dE 7.2"
+
+        r = client.post(f"/api/session/{sid}/repass", json={"action": "accept"})
+        assert r.status_code == 200
+        assert r.json()["decision"]["action"] == "accept"
+        assert r.json()["decision"]["ceiling_reason"] is None
+
+        r = client.post(
+            f"/api/session/{sid}/repass",
+            json={"action": "repatch", "patches": ["White"]},
+        )
+        assert r.status_code == 200
+        assert r.json()["decision"]["action"] == "repatch"
+        assert r.json()["decision"]["ceiling_reason"] is None
+
 
 class TestLabelToRgb:
     """_label_to_rgb helper function (imported from server.py)."""
