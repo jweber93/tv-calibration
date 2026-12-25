@@ -39,6 +39,13 @@ changes.
   CSVs written in the meantime. During the outage, status reports
   `watching: false` with an error.
 
+- **A fresh `docker compose up` never started the app (#770).** The LiteLLM image
+  name did not exist, both health checks called a missing `curl`, and the app
+  waited on the optional proxy. LiteLLM now uses the pinned
+  `ghcr.io/berriai/litellm:v1.115.0`, its `fallbacks` config is valid, and its
+  port is published on loopback only. LLM calls through it need
+  `LITELLM_MASTER_KEY` set.
+
 - **ΔE, gamma and CMS were scored against the configured peak (#723).** A panel
   inside the luminance gate's 5% tolerance then failed the gamma gate, and an
   HDR panel peaking below 1000 nits could never pass its top grayscale patches
