@@ -413,6 +413,8 @@ def build_history_block(
     """Format per-TV calibration history as a compact text block for LLM context.
 
     Limits to 3 most-recent sessions + baseline to stay within ~800 tokens.
+    *history* is expected newest-first, as returned by
+    :func:`calibrator.history.load_history`.
     """
     if not history:
         return ""
@@ -446,10 +448,17 @@ def build_history_block(
         if compromises:
             lines.append(f"  Accepted compromises: {', '.join(compromises)}.")
 
-    # Compute peak luminance trend if we have 2+ sessions
-    peaks = [e.get("peak_luminance") for e in history if e.get("peak_luminance")]
+    # Peak-luminance trend within the newest session's mode only, so SDR and
+    # HDR peaks are never compared against each other (#729). `history` is
+    # newest-first, so peaks[0] is the newest measurement.
+    newest_mode = history[0].get("mode", "")
+    peaks = [
+        e["peak_luminance"]
+        for e in history
+        if e.get("peak_luminance") and e.get("mode", "") == newest_mode
+    ]
     if len(peaks) >= 2:
-        avg_drop_per_session = (peaks[-1] - peaks[0]) / (len(peaks) - 1)
+        avg_drop_per_session = (peaks[0] - peaks[-1]) / (len(peaks) - 1)
         if avg_drop_per_session < -2:
             lines.append(
                 f"TREND: Peak luminance declining ~{abs(avg_drop_per_session):.1f} nit/session "
