@@ -33,6 +33,12 @@ changes.
 
 ### Fixed
 
+- **The file watcher stopped for good when its folder went away (#775).** If the
+  watched folder was deleted, renamed or remounted, imports ended while status
+  still said `watching: true`. The watch now recovers by itself and imports
+  CSVs written in the meantime. During the outage, status reports
+  `watching: false` with an error.
+
 - **ΔE, gamma and CMS were scored against the configured peak (#723).** A panel
   inside the luminance gate's 5% tolerance then failed the gamma gate, and an
   HDR panel peaking below 1000 nits could never pass its top grayscale patches
