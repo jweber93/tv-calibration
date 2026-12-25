@@ -14,6 +14,7 @@ from .session import (
     latest_grayscale_pass,
     latest_wb_measurements,
     m_to_dict,
+    measured_black_nits,
     scoring_target,
 )
 
@@ -26,13 +27,17 @@ def report_payload(session: Dict[str, Any]) -> Dict[str, Any]:
     code_scale = session.get("code_scale", "8bit")
 
     # The configured `target` is still what the payload reports; scoring uses
-    # the measured reference peak (#723).
+    # the measured reference peak (#723) and measured black floor (#724).
     score_target = scoring_target(session, target)
+    black_nits = measured_black_nits(session)
 
     def stats(measurements: list, ref_target: Any = score_target) -> Dict[str, Any]:
         if not measurements:
             return {"avg_de": None, "max_de": None, "measurements": [], "invalid_count": 0}
-        items = [m_to_dict(m, ref_target, signal_range, code_scale) for m in measurements]
+        items = [
+            m_to_dict(m, ref_target, signal_range, code_scale, black_nits=black_nits)
+            for m in measurements
+        ]
         valid = [item["delta_e"] for item in items if item["delta_e"] is not None]
         invalid_count = sum(1 for item in items if item["invalid"])
         return {
@@ -43,7 +48,10 @@ def report_payload(session: Dict[str, Any]) -> Dict[str, Any]:
         }
 
     def gamma_stats(measurements: list) -> Dict[str, Any]:
-        items = [m_to_dict(m, score_target, signal_range, code_scale) for m in measurements]
+        items = [
+            m_to_dict(m, score_target, signal_range, code_scale, black_nits=black_nits)
+            for m in measurements
+        ]
         gammas = [item["effective_gamma"] for item in items if item.get("effective_gamma") is not None]
         return {
             "avg_gamma": round(sum(gammas) / len(gammas), 3) if gammas else None,
