@@ -2703,7 +2703,14 @@ def post_next_settings(sid: str):
             cms_sliders=raw_tv_settings.get("cms_sliders"),
         )
 
-    prior_rounds = session.get("llm_adjustment_rounds", [])
+    # Per-phase round accounting (#731): only rounds recorded for the phase
+    # being requested count toward its budget and stall detection; legacy
+    # rounds without a phase are ignored.
+    prior_rounds = [
+        r
+        for r in session.get("llm_adjustment_rounds", [])
+        if r.get("phase") == phase
+    ]
 
     llm_cfg = LLMConfig.from_dict(
         llm_cfg_dict, default_timeout=45.0, default_temperature=0.0
@@ -2735,6 +2742,7 @@ def post_next_settings(sid: str):
                 "pq_error": prediction.convergence.get("pq_error"),
             },
             suggested=prediction.adjustments,
+            phase=phase,
         )
 
     return {"next_settings": prediction.to_dict()}
