@@ -147,6 +147,12 @@ export function SuggestedPatches({ session, getSuggestedPatches, runSuggestedPat
                 <div style={{ fontWeight: 600, marginBottom: 4 }}>
                   {runResult.succeeded}/{runResult.accepted} patches measured successfully
                 </div>
+                {runResult.complete === false && (
+                  <div className="red" style={{ fontSize: '0.8rem', marginTop: 4 }}>
+                    Stopped after {runResult.results?.length ?? 0} of {runResult.accepted} patches
+                    {runResult.error ? `: ${runResult.error}` : ''}
+                  </div>
+                )}
                 {runResult.results?.some(r => !r.ok) && (
                   <div className="red" style={{ fontSize: '0.8rem', marginTop: 4 }}>
                     Failed: {runResult.results.filter(r => !r.ok).map(r => r.label).join(', ')}
