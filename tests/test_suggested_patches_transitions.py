@@ -9,20 +9,7 @@ from __future__ import annotations
 import pytest
 from fastapi.testclient import TestClient
 
-import server as server_module
 from server import _sessions, app
-
-
-def _reset_globals():
-    _sessions.clear()
-    server_module._watched_session.set(None)
-
-
-@pytest.fixture(autouse=True)
-def clear_sessions():
-    _reset_globals()
-    yield
-    _reset_globals()
 
 
 @pytest.fixture

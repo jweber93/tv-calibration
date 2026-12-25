@@ -16,26 +16,58 @@ from __future__ import annotations
 import os
 import time
 from pathlib import Path
-from typing import Dict, Optional
+from typing import Callable, Dict, Optional
 from unittest.mock import patch
 
 import pytest
 from fastapi.testclient import TestClient
-
-# ── Helpers to reset singleton state between tests ───────────────────────────
 
 import calibrator.file_watcher as fw
 from calibrator.session import SessionStore, deserialize_measurement
 from calibrator.utils import stimulus_pct_from_code_value
 
 
-def _reset_watcher():
-    """Forcibly clear all singleton state in the file_watcher module."""
-    fw.stop_watching()
-    with fw._sub_lock:
-        fw._subscribers.clear()
-    fw._last_import = None
-    fw._watcher_error = None
+# The real 2.5 s debounce is tuned for ZRO flushing a log over a network share.
+# Tests only need it to be longer than the gap between the filesystem events of
+# a single write.
+TEST_DEBOUNCE_SECONDS = 0.1
+
+
+@pytest.fixture(autouse=True)
+def short_debounce(monkeypatch):
+    monkeypatch.setattr(fw, "DEBOUNCE_SECONDS", TEST_DEBOUNCE_SECONDS)
+
+
+def _wait_until(predicate: Callable[[], object], timeout: float = 10.0) -> bool:
+    """Poll *predicate* until it is truthy; return whether that happened in time.
+
+    The timeout is generous because it is only ever spent on a failing test.
+    Callers assert on the state they care about, which gives a better message
+    than a bare timeout.
+    """
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if predicate():
+            return True
+        time.sleep(0.01)
+    return bool(predicate())
+
+
+def _wait_for_import(session: Dict, count: int = 1) -> bool:
+    """Wait until *session* holds *count* imports and the handler is idle.
+
+    Watching the session rather than ``fw._last_import`` ties the wait to this
+    test's own import; the idle check means the module globals are written too.
+    """
+    handler = fw._handler
+    return _wait_until(
+        lambda: len(session["zro_imports"]) >= count and not handler._importing
+    )
+
+
+def _last_attempt_status() -> Optional[str]:
+    attempt = fw._last_attempt
+    return attempt["status"] if attempt else None
 
 
 def _wait_for_first_scan(timeout: float = 5.0):
@@ -46,14 +78,6 @@ def _wait_for_first_scan(timeout: float = 5.0):
             return
         time.sleep(0.05)
     pytest.fail(f"First scan did not complete within {timeout} seconds")
-
-
-@pytest.fixture(autouse=True)
-def clean_watcher():
-    """Reset watcher before and after every test."""
-    _reset_watcher()
-    yield
-    _reset_watcher()
 
 
 # ── Shared minimal ZRO CSV fixture ────────────────────────────────────────────
@@ -209,11 +233,7 @@ class TestLifecycle:
         new_csv.write_text(MINIMAL_ZRO_CSV)
 
         # Wait for the new CSV to be imported
-        deadline = time.monotonic() + 5.0
-        while time.monotonic() < deadline:
-            if session.get("pre_measurements"):
-                break
-            time.sleep(0.1)
+        _wait_for_import(session)
 
         # The new CSV SHOULD have been imported
         assert len(session["pre_measurements"]) > 0, (
@@ -249,11 +269,7 @@ class TestLifecycle:
                 f.write(csv_file_content)
 
             # Wait for first import.
-            deadline = time.monotonic() + 3.0
-            while time.monotonic() < deadline:
-                if session.get("pre_measurements"):
-                    break
-                time.sleep(0.1)
+            _wait_for_import(session)
             assert len(session["pre_measurements"]) > 0, "Initial import should succeed"
 
             # Remove the directory — this triggers the transient error.
@@ -278,11 +294,7 @@ class TestLifecycle:
             # rather than appending, so the list length stays at 1 — the proof
             # that a second import happened is a second zro_imports entry plus
             # the new ramp's content replacing the original.
-            deadline = time.monotonic() + 3.0
-            while time.monotonic() < deadline:
-                if len(session.get("zro_imports", [])) >= 2:
-                    break
-                time.sleep(0.1)
+            _wait_for_import(session, count=2)
 
             assert len(session["zro_imports"]) >= 2, (
                 "Watcher should resume and import after directory is recreated"
@@ -300,7 +312,6 @@ class TestLifecycle:
                 shutil.rmtree(tmp_dir)
 
 
-@pytest.mark.flaky(reruns=2, reruns_delay=1)
 class TestImport:
     def test_new_csv_is_imported(self, tmp_path):
         session = _make_session()
@@ -311,11 +322,7 @@ class TestImport:
         csv_file.write_text(MINIMAL_ZRO_CSV)
 
         # Wait for debounce + processing
-        deadline = time.monotonic() + 5.0
-        while time.monotonic() < deadline:
-            if session.get("pre_measurements"):
-                break
-            time.sleep(0.1)
+        _wait_for_import(session)
 
         assert len(session["pre_measurements"]) > 0, "pre_measurements should be populated"
         assert len(save_calls) >= 1, "session saver should have been called"
@@ -381,11 +388,7 @@ class TestImport:
         csv_file = tmp_path / "zro_export.csv"
         csv_file.write_text(MINIMAL_ZRO_CSV)
 
-        deadline = time.monotonic() + 5.0
-        while time.monotonic() < deadline:
-            if fw._last_import is not None:
-                break
-            time.sleep(0.1)
+        _wait_for_import(session)
 
         li = fw.get_status()["last_import"]
         assert li is not None
@@ -402,18 +405,16 @@ class TestImport:
         other_csv = tmp_path / "ignore-me.csv"
         fw.start_watching(watched_csv, lambda: session, lambda: None)
 
+        # The ignored file is written first, so by the time the watched one has
+        # been debounced and imported, an import of the ignored one would have
+        # shown up as well.
         other_csv.write_text(MINIMAL_ZRO_CSV)
-        time.sleep(fw.DEBOUNCE_SECONDS + 0.3)
-        assert len(session["pre_measurements"]) == 0
-
         watched_csv.write_text(MINIMAL_ZRO_CSV)
-        deadline = time.monotonic() + 5.0
-        while time.monotonic() < deadline:
-            if session.get("pre_measurements"):
-                break
-            time.sleep(0.1)
+        _wait_for_import(session)
 
         assert len(session["pre_measurements"]) > 0
+        assert [meta["filename"] for meta in session["zro_imports"]] == ["watch-me.csv"]
+        assert str(other_csv) not in fw._handler._timers
 
 
 class TestTenBitCodeScale:
@@ -443,11 +444,7 @@ class TestTenBitCodeScale:
 
         (tmp_path / "ramp.csv").write_text(_make_ten_bit_ramp_csv())
 
-        deadline = time.monotonic() + 10.0
-        while time.monotonic() < deadline:
-            if session.get("wb_measurements"):
-                break
-            time.sleep(0.1)
+        _wait_for_import(session)
 
         wb = session.get("wb_measurements", [])
         assert wb, "wb_measurements never populated by the watcher"
@@ -492,11 +489,7 @@ class TestTenBitCodeScale:
             measurement_deserializer=deserialize_measurement,
         )
         (tmp_path / "ramp.csv").write_text(csv)
-        deadline = time.monotonic() + 10.0
-        while time.monotonic() < deadline:
-            if watcher_session.get("wb_measurements"):
-                break
-            time.sleep(0.1)
+        _wait_for_import(watcher_session)
 
         # ── Manual path ───────────────────────────────────────────────────
         from datetime import timedelta
@@ -548,11 +541,7 @@ class TestTenBitCodeScale:
             measurement_deserializer=deserialize_measurement,
         )
         (tmp2 / "ramp.csv").write_text(csv)
-        deadline = time.monotonic() + 10.0
-        while time.monotonic() < deadline:
-            if watcher_session2.get("gamma_measurements"):
-                break
-            time.sleep(0.1)
+        _wait_for_import(watcher_session2)
 
         sid2 = store.create_session("u8g")["id"]
         store.select_mode(sid2, "HDR10", sdr_peak_nits=600)
@@ -575,10 +564,12 @@ class TestTenBitCodeScale:
         assert gamma_manual, "Manual import produced no gamma measurements"
 
 
-@pytest.mark.flaky(reruns=2, reruns_delay=1)
 class TestDebounce:
-    def test_rapid_writes_trigger_one_import(self, tmp_path):
+    def test_rapid_writes_trigger_one_import(self, tmp_path, monkeypatch):
         """Many rapid successive modifications → only one import."""
+        # Wide enough that a stalled CI runner cannot split the burst below
+        # into two debounce windows.
+        monkeypatch.setattr(fw, "DEBOUNCE_SECONDS", 0.5)
         session = _make_session()
         import_count = [0]
         original_import = fw._ZROHandler._import_file
@@ -596,10 +587,10 @@ class TestDebounce:
             # Write the file 5 times quickly
             for _ in range(5):
                 csv_file.write_text(MINIMAL_ZRO_CSV)
-                time.sleep(0.05)
 
-            # Wait long enough for debounce to fire once
-            time.sleep(fw.DEBOUNCE_SECONDS + 0.5)
+            _wait_until(lambda: import_count[0] >= 1)
+            # Leave time for a second, wrongly scheduled import to show up.
+            time.sleep(fw.DEBOUNCE_SECONDS + 0.2)
 
         # Should have imported exactly once despite 5 writes
         assert import_count[0] == 1, (
@@ -692,10 +683,14 @@ class TestDebounce:
             t1.join(timeout=5.0)
 
         # Guard is clear — _schedule_timer should now create a timer.
-        handler._schedule_timer(str(csv_file), fw.DEBOUNCE_SECONDS)
-        assert str(csv_file) in handler._timers, (
-            "_schedule_timer should create a timer once _importing is cleared"
-        )
+        try:
+            handler._schedule_timer(str(csv_file), fw.DEBOUNCE_SECONDS)
+            assert str(csv_file) in handler._timers, (
+                "_schedule_timer should create a timer once _importing is cleared"
+            )
+        finally:
+            # A live timer would fire an import in the middle of a later test.
+            handler.stop()
 
 
 class TestInFlightWriteRecheck:
@@ -761,6 +756,7 @@ class TestInFlightWriteRecheck:
                 )
         finally:
             handler.stop()
+            _wait_until(lambda: not handler._importing)
 
         assert len(session["pre_measurements"]) == 11
         assert len(session["zro_imports"]) == 2
@@ -821,6 +817,7 @@ class TestInFlightWriteRecheck:
                 )
         finally:
             handler.stop()
+            _wait_until(lambda: not handler._importing)
 
         assert read_calls[0] == 1, "Unchanged mtime must not re-read or re-import the file"
         assert len(session["zro_imports"]) == 1
@@ -869,11 +866,7 @@ class TestDuplicateSuppression:
         csv_file.write_text(MINIMAL_ZRO_CSV)
 
         # Wait for first import
-        deadline = time.monotonic() + 5.0
-        while time.monotonic() < deadline:
-            if session.get("pre_measurements"):
-                break
-            time.sleep(0.1)
+        _wait_for_import(session)
 
         first_count = len(session["pre_measurements"])
         assert first_count > 0
@@ -898,11 +891,7 @@ class TestDuplicateSuppression:
         csv_file.write_text(MINIMAL_ZRO_CSV)
 
         # Wait for first import
-        deadline = time.monotonic() + 5.0
-        while time.monotonic() < deadline:
-            if session.get("pre_measurements"):
-                break
-            time.sleep(0.1)
+        _wait_for_import(session)
 
         first_count = len(session["pre_measurements"])
         assert first_count > 0
@@ -916,11 +905,7 @@ class TestDuplicateSuppression:
         )
 
         # Wait for second import
-        deadline = time.monotonic() + 5.0
-        while time.monotonic() < deadline:
-            if len(session["zro_imports"]) > first_import_count:
-                break
-            time.sleep(0.1)
+        _wait_for_import(session, count=first_import_count + 1)
 
         assert len(session["pre_measurements"]) == first_count + 1
         assert len(session["zro_imports"]) > first_import_count, "New appended rows should trigger a second import"
@@ -934,11 +919,7 @@ class TestDuplicateSuppression:
         csv_file = tmp_path / "same-log.csv"
         csv_file.write_text(MINIMAL_ZRO_CSV)
 
-        deadline = time.monotonic() + 5.0
-        while time.monotonic() < deadline:
-            if session.get("pre_measurements"):
-                break
-            time.sleep(0.1)
+        _wait_for_import(session)
 
         first_count = len(session["pre_measurements"])
         first_import_count = len(session["zro_imports"])
@@ -946,7 +927,7 @@ class TestDuplicateSuppression:
 
         time.sleep(0.05)
         csv_file.write_text(MINIMAL_ZRO_CSV)
-        time.sleep(fw.DEBOUNCE_SECONDS + 0.5)
+        _wait_until(lambda: _last_attempt_status() == "no_new_rows")
 
         assert len(session["pre_measurements"]) == first_count
         assert len(session["zro_imports"]) == first_import_count
@@ -971,11 +952,7 @@ class TestErrorHandling:
             assert handler is not None
             handler.on_modified(fw.FileSystemEvent(str(csv_file)))
 
-            deadline = time.monotonic() + 2.0
-            while time.monotonic() < deadline:
-                if session.get("pre_measurements"):
-                    break
-                time.sleep(0.02)
+            _wait_for_import(session)
 
         assert mocked_read.call_count >= 2
         assert len(session["pre_measurements"]) > 0
@@ -989,11 +966,7 @@ class TestErrorHandling:
         bad_file = tmp_path / "bad.csv"
         bad_file.write_text(MALFORMED_CSV)
 
-        deadline = time.monotonic() + 5.0
-        while time.monotonic() < deadline:
-            if fw._watcher_error is not None or fw.get_status()["error"] is not None:
-                break
-            time.sleep(0.1)
+        _wait_until(lambda: fw._watcher_error is not None or fw.get_status()["error"] is not None)
 
         status = fw.get_status()
         assert status["watching"] is True, "Watcher should still be running after error"
@@ -1008,17 +981,15 @@ class TestErrorHandling:
         # Write bad file first
         bad_file = tmp_path / "bad.csv"
         bad_file.write_text(MALFORMED_CSV)
-        time.sleep(fw.DEBOUNCE_SECONDS + 0.3)
+        assert _wait_until(lambda: _last_attempt_status() in ("error", "empty")), (
+            f"Bad file was never processed: {_last_attempt_status()!r}"
+        )
 
         # Now write a good file
         good_file = tmp_path / "good.csv"
         good_file.write_text(MINIMAL_ZRO_CSV)
 
-        deadline = time.monotonic() + 5.0
-        while time.monotonic() < deadline:
-            if session.get("pre_measurements"):
-                break
-            time.sleep(0.1)
+        _wait_for_import(session)
 
         assert len(session["pre_measurements"]) > 0, (
             "Good file should import after bad file"
@@ -1031,11 +1002,7 @@ class TestErrorHandling:
         csv_file = tmp_path / "nosession.csv"
         csv_file.write_text(MINIMAL_ZRO_CSV)
 
-        deadline = time.monotonic() + 5.0
-        while time.monotonic() < deadline:
-            if fw._watcher_error is not None:
-                break
-            time.sleep(0.1)
+        _wait_until(lambda: fw._watcher_error is not None)
 
         assert "session" in (fw._watcher_error or "").lower(), (
             f"Expected session-related error, got: {fw._watcher_error!r}"
@@ -1253,11 +1220,7 @@ class TestSessionLock:
         finally:
             release_gate.set()
 
-        deadline = time.monotonic() + 5.0
-        while time.monotonic() < deadline:
-            if session.get("pre_measurements"):
-                break
-            time.sleep(0.1)
+        _wait_for_import(session)
 
         assert len(session["pre_measurements"]) > 0
 
@@ -1289,21 +1252,12 @@ class TestSessionLock:
         csv_file = tmp_path / "test.csv"
         csv_file.write_text(MINIMAL_ZRO_CSV)
 
-        deadline = time.monotonic() + 5.0
-        while time.monotonic() < deadline:
-            if session.get("pre_measurements"):
-                break
-            time.sleep(0.1)
+        _wait_for_import(session)
 
         # Second import via different mtime
         csv_file.write_text(MINIMAL_ZRO_CSV + "15/03/2026 10:48:45\t140\t140\t140\t30.01\t0.313\t0.328\t 360ms\n")
 
-        deadline = time.monotonic() + 5.0
-        while time.monotonic() < deadline:
-            with log_lock:
-                if len(mutation_log) >= 4:
-                    break
-            time.sleep(0.1)
+        _wait_until(lambda: len(mutation_log) >= 4)
 
         fw.stop_watching()
 
@@ -1325,10 +1279,6 @@ class TestSessionLock:
         csv_file = tmp_path / "nolock.csv"
         csv_file.write_text(MINIMAL_ZRO_CSV)
 
-        deadline = time.monotonic() + 5.0
-        while time.monotonic() < deadline:
-            if session.get("pre_measurements"):
-                break
-            time.sleep(0.1)
+        _wait_for_import(session)
 
         assert len(session["pre_measurements"]) > 0
