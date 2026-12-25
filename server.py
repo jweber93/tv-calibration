@@ -2285,6 +2285,7 @@ def get_predicted_settings(sid: str, phase: Optional[str] = None):
         baseline=baseline,
         tv_schema=tv_schema,
         llm=llm_cfg,
+        mode=session.get("mode"),
     )
 
     if predicted is None:
