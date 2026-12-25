@@ -2475,6 +2475,7 @@ class SessionStore:
         sid: str,
         residual: Dict[str, Any],
         suggested: List[Dict[str, Any]],
+        phase: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Append a convergence-loop round (residual → suggested deltas) (#337).
 
@@ -2482,22 +2483,37 @@ class SessionStore:
         against concurrent callers (#256). The recorded ``residual`` is the state
         the ``suggested`` deltas were responding to; the next round's residual
         reveals whether those deltas converged.
+
+        ``phase`` tags the round with the measurement step that produced it
+        (#731): rounds are numbered and capped within their phase so a fresh
+        phase starts its own budget instead of inheriting another phase's
+        history.
         """
         with self._lock:
             session = self.get(sid)
             rounds = session.setdefault("llm_adjustment_rounds", [])
+            phase_used = sum(1 for r in rounds if r.get("phase") == phase)
             rounds.append(
                 {
-                    "round": len(rounds) + 1,
+                    "round": phase_used + 1,
+                    "phase": phase,
                     "residual": residual,
                     "suggested": suggested,
                     "timestamp": now().isoformat(),
                 }
             )
-            # Bound session growth — the most recent rounds drive stall detection,
-            # so keep the tail and drop the oldest.
-            if len(rounds) > _MAX_ADJUSTMENT_ROUNDS:
-                del rounds[:-_MAX_ADJUSTMENT_ROUNDS]
+            # Bound session growth per phase (#731) — the most recent rounds of
+            # each phase drive stall detection, so keep the tail per phase and
+            # drop the oldest of that phase.
+            seen: Dict[Any, int] = {}
+            kept: List[Dict[str, Any]] = []
+            for r in reversed(rounds):
+                key = r.get("phase")
+                if seen.get(key, 0) < _MAX_ADJUSTMENT_ROUNDS:
+                    kept.append(r)
+                    seen[key] = seen.get(key, 0) + 1
+            kept.reverse()
+            rounds[:] = kept
             self.save_session(sid)
             return session
 

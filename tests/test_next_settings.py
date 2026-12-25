@@ -1,7 +1,8 @@
 """End-to-end tests for POST /api/session/{sid}/next-settings (#337)."""
 
+import json
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from fastapi.testclient import TestClient
 
@@ -203,6 +204,142 @@ class TestNextSettingsAPI(unittest.TestCase):
         self.assertEqual(
             server_module.store.sessions[sid].get("llm_adjustment_rounds", []), []
         )
+
+
+class TestNextSettingsPerPhaseRounds(unittest.TestCase):
+    """Adjustment rounds must not leak across phases (#731).
+
+    Three white_balance rounds are recorded, then the first gamma call: the
+    gamma phase starts with an empty budget (source ``llm``, rounds_used 0)
+    instead of inheriting the WB rounds and hitting the ceiling.
+    """
+
+    def setUp(self):
+        self.client = TestClient(server_app)
+
+    def _session_at_gamma(self, seed_rounds):
+        """HDR10 session parked at gamma with off-target PQ measurements."""
+        resp = self.client.post("/api/session", json={"tv_key": "u8g"})
+        self.assertEqual(resp.status_code, 200)
+        sid = resp.json()["id"]
+        self.client.post(f"/api/session/{sid}/mode", json={"mode": "HDR10"})
+        self.client.post(f"/api/session/{sid}/prepared")
+        self.client.post(
+            f"/api/session/{sid}/llm/configure",
+            json={"endpoint": "http://localhost:4000", "model": "test-model"},
+        )
+        session = server_module.store.get(sid)
+        session["step"] = "gamma"
+        wx, wy = 0.3127, 0.3290
+        for pct in range(0, 101, 10):
+            n = pct / 100.0
+            code = round(n * 1023)
+            meas_y = pq_target_nits(n, 1000.0) * 1.10  # 10% over: not converged
+            X, Y, Z = xyY_to_xyz(wx, wy, meas_y)
+            session.setdefault("gamma_measurements", []).append(
+                Measurement(
+                    x=wx, y=wy, Y=Y, X=X, Z=Z,
+                    label=f"{pct}% Gray",
+                    stimulus_rgb=(code, code, code),
+                )
+            )
+        session["llm_adjustment_rounds"] = [
+            {
+                "round": i + 1,
+                "phase": phase,
+                "residual": {"avg_de": avg},
+                "suggested": [],
+                "timestamp": "2025-01-01T00:00:00+00:00",
+            }
+            for i, (phase, avg) in enumerate(seed_rounds)
+        ]
+        return sid
+
+    @staticmethod
+    def _plan():
+        return {
+            "adjustments": [
+                {
+                    "menu": "Gamma",
+                    "setting": "20% Stimulus",
+                    "from": 0,
+                    "to": -2,
+                    "scope": "global",
+                    "reason": "Damped gamma correction.",
+                }
+            ],
+            "next_step": "rerun_grayscale",
+            "confidence": 0.8,
+        }
+
+    def _patch_urlopen(self, payload):
+        mock_response = {"choices": [{"message": {"content": json.dumps(payload)}}]}
+        p = patch("urllib.request.urlopen")
+        mock_urlopen = p.start()
+        mock_resp = MagicMock()
+        mock_resp.read.return_value = json.dumps(mock_response).encode()
+        mock_urlopen.return_value.__enter__ = lambda s: mock_resp
+        mock_urlopen.return_value.__exit__ = lambda s, *a: None
+        return p, mock_urlopen
+
+    def test_first_gamma_call_ignores_wb_rounds(self):
+        sid = self._session_at_gamma(
+            [("white_balance", 12.69)] * 3
+        )
+        p, mock_urlopen = self._patch_urlopen(self._plan())
+        try:
+            resp = self.client.post(f"/api/session/{sid}/next-settings")
+            mock_urlopen.assert_called_once()
+        finally:
+            p.stop()
+        self.assertEqual(resp.status_code, 200)
+        pred = resp.json()["next_settings"]
+        self.assertEqual(pred["source"], "llm")
+        self.assertEqual(pred["rounds_used"], 0)
+
+    def test_still_stalls_on_two_equal_rounds_same_phase(self):
+        # Two gamma-phase rounds whose last residual is within the stall
+        # epsilon of the live reading must still trip stall detection
+        # (ceiling, no network).
+        sid = self._session_at_gamma([])
+        session = server_module.store.get(sid)
+        cfg = server_module._session_to_analysis_config(session)
+        patches = [
+            server_module._measurement_to_patch(m)
+            for m in server_module._get_all_measurements(session)
+        ]
+        target = session.get("target")
+        summary = server_module._calcore_analyze(
+            patches, cfg, target.white_point_xy if target else None
+        )
+        avg = summary.grayscale_avg_de
+        self.assertIsNotNone(avg)
+        session["llm_adjustment_rounds"] = [
+            {
+                "round": 1,
+                "phase": "gamma",
+                "residual": {"avg_de": avg + 0.4},
+                "suggested": [],
+                "timestamp": "2025-01-01T00:00:00+00:00",
+            },
+            {
+                "round": 2,
+                "phase": "gamma",
+                "residual": {"avg_de": avg + 0.1},  # improvement 0.1 < eps 0.3
+                "suggested": [],
+                "timestamp": "2025-01-01T00:00:01+00:00",
+            },
+        ]
+        p, mock_urlopen = self._patch_urlopen(self._plan())
+        try:
+            resp = self.client.post(f"/api/session/{sid}/next-settings")
+            mock_urlopen.assert_not_called()
+        finally:
+            p.stop()
+        self.assertEqual(resp.status_code, 200)
+        pred = resp.json()["next_settings"]
+        self.assertEqual(pred["source"], "ceiling")
+        self.assertTrue(pred["stalled"])
 
 
 class TestNextSettingsHDR10Gamma(unittest.TestCase):
