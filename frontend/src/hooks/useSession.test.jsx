@@ -178,3 +178,22 @@ describe('useSession LLM SSE streaming flag', () => {
     expect(es.closeCallCount).toBeGreaterThan(0);
   });
 });
+
+describe('useSession bridge URL on load', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    api.getSession.mockResolvedValue(null);
+    api.getProfiles.mockResolvedValue([]);
+    api.getWatchStatus.mockResolvedValue({ watching: false });
+    api.getAdbStatus.mockResolvedValue({});
+    api.getDogegenStatus.mockResolvedValue({ running: false });
+  });
+
+  it.each(['http://bridge.lan:7070', ''])('adopts the server URL %j without writing it back', async (url) => {
+    api.getPrefs.mockResolvedValue({ bridge_url: url });
+    const { result } = renderHook(() => useSession());
+    await act(async () => {});
+    expect(result.current.bridgeUrl).toBe(url);
+    expect(api.saveBridgeUrl).not.toHaveBeenCalled();
+  });
+});
