@@ -6,7 +6,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 import calibrator.file_watcher as fw
-from calibrator.history import load_baseline, load_history
+from calibrator.history import load_baseline, load_history, record_session
 from server import app, _sessions
 
 
@@ -168,3 +168,21 @@ class TestHistoryReflectsRemeasurement:
         assert len(entries) == 1
         assert entries[0]["post_grayscale_avg_de"] == report1["post_cal"]["avg_de"]
         assert "_history_fingerprint" in session
+
+
+class TestBaselineStaysWithItsMode:
+    """#725 review finding 1: a second mode's report must not steal the
+    baseline from the first mode's session."""
+
+    def test_hdr10_report_does_not_overwrite_sdr_baseline(self):
+        record_session("u8g", "sid-1", "SDR", {"post_cal": {"avg_de": 1.0}})
+        assert load_baseline("u8g")["mode"] == "SDR"
+
+        record_session("u8g", "sid-1", "HDR10", {"post_cal": {"avg_de": 9.0}})
+
+        baseline = load_baseline("u8g")
+        assert baseline["mode"] == "SDR"
+        assert baseline["post_grayscale_avg_de"] == 1.0
+        # Both modes keep their own history rows.
+        modes = [e["mode"] for e in load_history("u8g", limit=10)]
+        assert modes == ["HDR10", "SDR"]

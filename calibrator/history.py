@@ -159,6 +159,10 @@ def record_session(
             refresh_baseline = (
                 isinstance(existing_baseline, dict)
                 and existing_baseline.get("session_id") == session_id
+                # A session can hold one entry per picture mode (#799); an
+                # HDR10 report in the same session must not overwrite the
+                # SDR baseline's reference numbers (#725 review).
+                and existing_baseline.get("mode") == mode
             )
         if refresh_baseline:
             _atomic_write_text(baseline, json.dumps(entry, indent=2))
