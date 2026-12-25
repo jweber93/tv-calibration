@@ -42,9 +42,10 @@ be pasted directly into opencode-mem as a discrete memory.
 
 Run these before claiming work is done; CI (`.github/workflows/ci.yml`) enforces all of them.
 
-- Backend: `pytest -m "not hardware"` (CI matrix: Python 3.11 / 3.12 / 3.13). Coverage floor is **70%** (`--cov-fail-under=70`); new backend code needs tests or CI fails.
+- Backend: `pytest -m "not hardware" -n auto --dist worksteal` (CI matrix: Python 3.11 / 3.12 / 3.13). Coverage floor is **80%** across `calcore`, `calibrator` and `server.py` (`--cov-fail-under=80`); new backend code needs tests or CI fails.
 - `--strict-markers` is on. Only use markers declared in `pyproject.toml`: `hardware`, `slow`, `integration`, `flaky`. Real-device tests carry `@pytest.mark.hardware` and are excluded in CI — never make a non-hardware test depend on a live device, ZRO bridge, or colorimeter. Mock via the `tests/conftest.py` fixtures (`adb_device_found`/`adb_no_device`/`adb_silent`, `zro_bridge_up`/`zro_bridge_down`). CI sets `DOGEGEN_PATH`, `ZRO_BRIDGE_URL`, `LLM_ENDPOINT` empty so hardware/LLM paths are stubbed.
-- Timing-sensitive tests (file-watcher debounce, polling) use `@pytest.mark.flaky` (auto-reruns 2×). Prefer deterministic tests; only reach for `flaky` when timing genuinely can't be removed.
+- Tests run in parallel and in no fixed order. `tests/conftest.py` resets the `server.py` globals and the file-watcher singleton around every test; when you add module-level state to either, reset it there.
+- Prefer deterministic tests: shorten the interval under test and wait on a condition, never on a fixed sleep. Reach for `@pytest.mark.flaky` (auto-reruns 2×) only when timing genuinely can't be removed.
 - Lint: `ruff check .` (line-length 100). Only `E,F,W,B,C4,SIM` are enforced; `F401/F811/F841`, `UP`, and `I` are deliberately ignored as pre-existing debt — **do not do drive-by cleanup of ignored-rule violations.**
 - `python -m compileall calcore calibrator server.py cli.py` must pass (CI compiles before testing).
 - Frontend (from `frontend/`): `npm run lint`, `npm run test:unit` (Vitest), `npm run build`, `npm run test:e2e` (Playwright). Commit rebuilt `static/` when frontend source or dependencies change; CI rebuilds it and fails on any difference.
@@ -205,10 +206,10 @@ Reference implementation: **`get_suggested_patches`** (`server.py`).
    `budget` check in `get_suggested_patches`).
 6. Return a small JSON dict with a stable contract. When a result has `to_dict()`,
    return `{"<key>": obj.to_dict()}`.
-7. Test: mirror `tests/test_suggested_patches.py` — `TestClient`, call
-   `_reset_server_globals()` in `setUp`/`tearDown`, drive the session via the real
-   API (`POST /api/session`, `/mode`, `/prepared`, CSV upload), assert the response
-   shape. Cover the not-configured path explicitly.
+7. Test: mirror `tests/test_suggested_patches.py` — `TestClient`, drive the
+   session via the real API (`POST /api/session`, `/mode`, `/prepared`, CSV upload),
+   assert the response shape. Cover the not-configured path explicitly. Server globals
+   are reset for you by the autouse fixture in `tests/conftest.py`.
 
 ### Recipe: add a frontend card + test (`frontend/src/`)
 
