@@ -1147,11 +1147,29 @@ class TestStepNavigation:
         assert resp.status_code == 200
         assert resp.json()["step"] == "select_mode"
 
-    def test_prev_resets_mode(self, client, session_id):
+    def test_prev_keeps_mode(self, client, session_id):
+        # #722 fix: Back must NOT erase the mode; clearing it made the
+        # mode-change stale-data guard unreachable (old_mode == None).
         client.post(f"/api/session/{session_id}/mode", json={"mode": "SDR"})
         client.post(f"/api/session/{session_id}/prev")
         s = client.get(f"/api/session/{session_id}").json()
-        assert s["mode"] is None
+        assert s["mode"] == "SDR"
+
+    def test_back_back_then_mode_switch_blocks_stale_data(self, client, session_id):
+        # #722: SDR ramp -> Back -> Back -> pick HDR10 -> /prepared -> /next
+        # must be rejected; the SDR rows are discarded on the mode switch.
+        client.post(f"/api/session/{session_id}/mode", json={"mode": "SDR"})
+        client.post(f"/api/session/{session_id}/prepared")
+        _upload_csv(client, session_id, _make_zro_csv(_grayscale_rows()))
+        client.post(f"/api/session/{session_id}/prev")
+        client.post(f"/api/session/{session_id}/prev")
+        s = client.get(f"/api/session/{session_id}").json()
+        assert s["step"] == "select_mode"
+        assert s["mode"] == "SDR"
+        client.post(f"/api/session/{session_id}/mode", json={"mode": "HDR10"})
+        client.post(f"/api/session/{session_id}/prepared")
+        resp = client.post(f"/api/session/{session_id}/next")
+        assert resp.status_code == 400
 
     def test_prev_from_select_mode_fails(self, client, session_id):
         resp = client.post(f"/api/session/{session_id}/prev")

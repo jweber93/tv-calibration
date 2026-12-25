@@ -2007,9 +2007,8 @@ class SessionStore:
                 session.setdefault("sdr_peak_nits", None)
             if old_mode is not None and old_mode != mode:
                 # #722: measurements taken under old_mode must not be graded
-                # against the new target. Known limit: prev_step resets mode
-                # to None, so after that path the old mode is unknowable and
-                # existing data is kept rather than discarded blindly.
+                # against the new target, so discard them. prev_step keeps the
+                # mode across Back, so old_mode is always known here.
                 for bucket in (
                     "pre_measurements",
                     "post_measurements",
@@ -2282,9 +2281,6 @@ class SessionStore:
             step = session["step"]
             if step not in transitions:
                 raise HTTPException(400, f"No back transition from step '{step}'")
-            if step == "prepare":
-                session["mode"] = None
-                session["target"] = None
             session["step"] = transitions[step]
             self.save_session(sid)
         return session
