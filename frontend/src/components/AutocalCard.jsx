@@ -38,6 +38,7 @@ export function AutocalCard({ sid, colours }) {
   const esRef = useRef(null);
   const esGenRef = useRef(0);
   const esRetryRef = useRef(null);
+  const runRequestedRef = useRef(false);
 
   useEffect(() => {
     api.getPrefs().then(prefs => {
@@ -65,6 +66,25 @@ export function AutocalCard({ sid, colours }) {
 
   useEffect(() => stopStream, []);
 
+  async function reconcileHistory(generation = esGenRef.current) {
+    try {
+      const history = await api.autocalHistory(sid);
+      if (esGenRef.current !== generation || !history?.available) return;
+      if (history.error) {
+        setError(String(history.error));
+        setRunning(false);
+        setWaiting(null);
+        stopStream();
+        return;
+      }
+      setRunning(false);
+      setDone(true);
+      setCancelled(!!history.cancelled);
+      setWaiting(null);
+      stopStream();
+    } catch { /* history reconciliation is best-effort */ }
+  }
+
   function startStream() {
     stopStream();
     setStreamDisconnected(false);
@@ -78,6 +98,7 @@ export function AutocalCard({ sid, colours }) {
         if (esGenRef.current !== generation) return;
         retryCount = 0;
         setStreamDisconnected(false);
+        if (runRequestedRef.current) reconcileHistory(generation);
       };
 
       es.addEventListener('autocal_start', () => {
@@ -142,6 +163,7 @@ export function AutocalCard({ sid, colours }) {
 
       es.addEventListener('autocal_done', e => {
         const d = (() => { try { return JSON.parse(e.data); } catch { return {}; } })();
+        runRequestedRef.current = false;
         setRunning(false);
         setDone(true);
         setCancelled(!!d.cancelled);
@@ -151,6 +173,7 @@ export function AutocalCard({ sid, colours }) {
 
       es.addEventListener('autocal_error', e => {
         const msg = (() => { try { return JSON.parse(e.data); } catch { return String(e.data); } })();
+        runRequestedRef.current = false;
         setError(msg);
         setRunning(false);
         setWaiting(null);
@@ -182,10 +205,15 @@ export function AutocalCard({ sid, colours }) {
     setCancelled(false);
     setColourState(initialColourState(colours));
     setRunning(true);
+    runRequestedRef.current = false;
     try {
-      await api.autocalRun(sid, { colours, apply_mode: applyMode, max_iterations: maxIterations });
       startStream();
+      await api.autocalRun(sid, { colours, apply_mode: applyMode, max_iterations: maxIterations });
+      runRequestedRef.current = true;
+      await reconcileHistory();
     } catch (err) {
+      runRequestedRef.current = false;
+      stopStream();
       setRunning(false);
       setError(err.message);
     }
@@ -193,7 +221,16 @@ export function AutocalCard({ sid, colours }) {
 
   async function handleStop() {
     if (!sid) return;
-    try { await api.autocalStop(sid); } catch { /* best-effort */ }
+    try {
+      const result = await api.autocalStop(sid);
+      if (result?.status === 'not_running' && runRequestedRef.current) {
+        runRequestedRef.current = false;
+        setRunning(false);
+        setWaiting(null);
+        setError('Autocal is not running.');
+        stopStream();
+      }
+    } catch { /* best-effort */ }
   }
 
   async function handleConfirm() {
