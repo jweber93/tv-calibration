@@ -1980,7 +1980,13 @@ class TestLLMIntegration:
         # Generic import also triggers LLM because measurements already exist in session
         resp = client.post(
             f"/api/session/{session_id}/import/generic",
-            files={"file": ("test.csv", b"R,G,B,Y,x,y\n", "text/csv")},
+            files={
+                "file": (
+                    "test.csv",
+                    b"R,G,B,Y,x,y\n128,128,128,100,0.3127,0.3290\n",
+                    "text/csv",
+                )
+            },
         )
         assert resp.status_code == 200
 
