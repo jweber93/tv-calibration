@@ -1,7 +1,8 @@
 version: 2
 
-# Minor and patch updates arrive as one PR per ecosystem per week; majors come
-# separately. The cooldown skips releases too new to have been vetted.
+# Minor and patch updates arrive as one PR per ecosystem per week. Majors come
+# separately, except for packages that only install at matching versions. The
+# cooldown skips releases too new to have been vetted.
 updates:
   - package-ecosystem: github-actions
     directories: ["/", "/.github/actions/*"]
@@ -28,6 +29,19 @@ updates:
     groups:
       frontend:
         update-types: [minor, patch]
+      eslint:
+        patterns: ["eslint", "@eslint/js"]
+        update-types: [major]
+      # jest-dom declares the vitest major it supports as a peer dependency.
+      vitest:
+        patterns: ["vitest", "@vitest/*", "@testing-library/jest-dom"]
+        update-types: [major]
+      react:
+        patterns: ["react", "react-dom", "@types/react", "@types/react-dom"]
+        update-types: [major]
+      tailwind:
+        patterns: ["tailwindcss", "@tailwindcss/*"]
+        update-types: [major]
 
   - package-ecosystem: docker
     directory: /
