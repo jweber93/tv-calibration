@@ -1993,6 +1993,7 @@ class SessionStore:
                 raise HTTPException(400, "Not in select_mode step")
             if mode not in TARGETS:
                 raise HTTPException(400, f"Unknown mode: {mode}")
+            old_mode = session.get("mode")
             session["mode"] = mode
             if mode == "SDR" and sdr_peak_nits is not None:
                 if not (50 <= sdr_peak_nits <= 400):
@@ -2004,6 +2005,26 @@ class SessionStore:
             else:
                 session["target"] = TARGETS[mode]
                 session.setdefault("sdr_peak_nits", None)
+            if old_mode is not None and old_mode != mode:
+                # #722: measurements taken under old_mode must not be graded
+                # against the new target. Known limit: prev_step resets mode
+                # to None, so after that path the old mode is unknowable and
+                # existing data is kept rather than discarded blindly.
+                for bucket in (
+                    "pre_measurements",
+                    "post_measurements",
+                    "wb_measurements",
+                    "lum_measurements",
+                    "gamma_measurements",
+                    "cms_measurements",
+                ):
+                    session[bucket] = []
+                session["peak_luminance"] = 0.0
+                session["repass_count"] = 0
+                session["repass_phase_counts"] = {}
+                session["llm_adjustment_rounds"] = []
+                session["repass_decision"] = {}
+                session["_history_recorded"] = False
             if not session.get("code_scale_explicit"):
                 session["code_scale"] = recommended_code_scale(
                     session.get("pattern_generator", "lightspace_connect"),

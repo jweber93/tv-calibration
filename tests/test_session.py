@@ -6,10 +6,14 @@ from datetime import timedelta
 from unittest.mock import MagicMock
 
 import pytest
+from fastapi import HTTPException
+
+from calibrator import Measurement
 from calibrator.session import (
     SessionStore,
     deserialize_session,
     deserialize_measurement,
+    grayscale_levels_for_ramp,
     serialize_session,
 )
 
@@ -522,3 +526,70 @@ class TestSessionCodeScalePin:
         restored = deserialize_session(serialize_session(session))
         assert restored["code_scale"] == "10bit"
         assert restored["code_scale_explicit"] is True
+
+
+class TestModeChangeDiscardsStaleMeasurements:
+    """#722: switching the picture mode must discard the old mode's data."""
+
+    @pytest.fixture
+    def store(self, tmp_path):
+        return SessionStore(
+            session_dir_getter=lambda: tmp_path,
+            ttl_getter=lambda: timedelta(days=7),
+            watched_session_id_getter=lambda: None,
+        )
+
+    def _sdr_session_with_ramp(self, store):
+        sid = store.create_session("u8g")["id"]
+        store.select_mode(sid, "SDR", sdr_peak_nits=100)
+        store.confirm_prepared(sid)
+        levels = grayscale_levels_for_ramp(11)
+        store.sessions[sid]["pre_measurements"] = [
+            Measurement(x=0.3127, y=0.3290, Y=float(pct), label=f"{pct}%")
+            for pct in levels
+        ]
+        store.sessions[sid]["peak_luminance"] = 100.0
+        store.sessions[sid]["repass_count"] = 1
+        store.sessions[sid]["repass_phase_counts"] = {"pre_grayscale": 1}
+        store.sessions[sid]["llm_adjustment_rounds"] = [{"round": 1}]
+        store.sessions[sid]["repass_decision"] = {"action": "ceiling"}
+        store.sessions[sid]["_history_recorded"] = True
+        return sid
+
+    def test_mode_change_clears_old_mode_data(self, store):
+        sid = self._sdr_session_with_ramp(store)
+        store.jump_to_step(sid, 0)
+        store.select_mode(sid, "HDR10")
+        s = store.get(sid)
+        assert s["mode"] == "HDR10"
+        for bucket in (
+            "pre_measurements",
+            "post_measurements",
+            "wb_measurements",
+            "lum_measurements",
+            "gamma_measurements",
+            "cms_measurements",
+        ):
+            assert s[bucket] == [], f"{bucket} kept stale SDR data"
+        assert s["peak_luminance"] == 0.0
+        assert s["repass_count"] == 0
+        assert s["repass_phase_counts"] == {}
+        assert s["llm_adjustment_rounds"] == []
+        assert s["repass_decision"] == {}
+        assert s["_history_recorded"] is False
+        # the gate must now refuse to advance without fresh HDR readings
+        store.confirm_prepared(sid)
+        with pytest.raises(HTTPException) as exc:
+            store.next_step(sid, 10.0)
+        assert exc.value.status_code == 400
+
+    def test_reselect_same_mode_keeps_data(self, store):
+        sid = self._sdr_session_with_ramp(store)
+        store.jump_to_step(sid, 0)
+        store.select_mode(sid, "SDR", sdr_peak_nits=100)
+        s = store.get(sid)
+        assert s["mode"] == "SDR"
+        assert len(s["pre_measurements"]) == len(grayscale_levels_for_ramp(11))
+        assert s["peak_luminance"] == 100.0
+        assert s["repass_count"] == 1
+        assert s["_history_recorded"] is True
