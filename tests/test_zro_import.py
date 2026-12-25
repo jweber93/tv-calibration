@@ -522,6 +522,7 @@ US_UNAMBIGUOUS_CSV = _two_day_csv("11/13/2026", "11/14/2026")
 DAY_FIRST_CSV = _two_day_csv("12/11/2026", "13/11/2026")
 AMBIGUOUS_CSV = _two_day_csv("11/12/2026", "12/12/2026")
 MIXED_CONVENTION_CSV = _two_day_csv("13/11/2026", "11/13/2026")
+BACKWARD_US_CSV = _two_day_csv("01/12/2026", "02/01/2026")
 
 
 class TestZroDateConvention:
@@ -531,6 +532,14 @@ class TestZroDateConvention:
         assert [row["timestamp"] for row in result.raw_rows] == [
             "2026-11-12T10:00:00",
             "2026-11-13T10:01:00",
+        ]
+
+    def test_backward_dates_split_into_two_sessions(self):
+        result = parse_zro_csv(BACKWARD_US_CSV)
+        assert result.sessions_detected == 2
+        assert [row["timestamp"] for row in result.raw_rows] == [
+            "2026-12-01T10:00:00",
+            "2026-01-02T10:01:00",
         ]
 
     def test_us_unambiguous_dates_use_month_first(self):
