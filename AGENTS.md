@@ -48,7 +48,7 @@ Run these before claiming work is done; CI (`.github/workflows/ci.yml`) enforces
 - Prefer deterministic tests: shorten the interval under test and wait on a condition, never on a fixed sleep. Reach for `@pytest.mark.flaky` (auto-reruns 2×) only when timing genuinely can't be removed.
 - Lint: `ruff check .` (line-length 100). Only `E,F,W,B,C4,SIM` are enforced; `F401/F811/F841`, `UP`, and `I` are deliberately ignored as pre-existing debt — **do not do drive-by cleanup of ignored-rule violations.**
 - `python -m compileall calcore calibrator server.py cli.py` must pass (CI compiles before testing).
-- Frontend (from `frontend/`): `npm run lint`, `npm run test:unit` (Vitest), `npm run build`, `npm run test:e2e` (Playwright). Commit rebuilt `static/` when frontend source changes.
+- Frontend (from `frontend/`): `npm run lint`, `npm run test:unit` (Vitest), `npm run build`, `npm run test:e2e` (Playwright). Commit rebuilt `static/` when frontend source or dependencies change; CI rebuilds it and fails on any difference.
 - Security gates: `bandit -r calcore calibrator server.py cli.py -c pyproject.toml` (HIGH severity fails the build) and `bash scripts/check-repo-hygiene.sh` (rejects tracked-but-gitignored files and developer home paths like `/Users/<name>/` or `C:\Users\<name>\`). Never commit machine-local absolute paths or `.claude/settings.local.json`.
 
 ## Verify the Running App
