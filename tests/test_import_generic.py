@@ -8,45 +8,10 @@ from __future__ import annotations
 import pytest
 from fastapi.testclient import TestClient
 
-import server as server_module
 from server import app, _sessions
 
 
 # ── Fixtures ──────────────────────────────────────────────────────────────────
-
-def _reset_globals():
-    _sessions.clear()
-    server_module._watched_session.set(None)
-    server_module._dogegen_state.proc = None
-    server_module._dogegen_state.started_at = None
-    server_module._dogegen_state.launch_cmd = []
-    server_module._dogegen_state.last_error = None
-    server_module._dogegen_config = {
-        "path": "",
-        "resolve_host": "",
-        "window_pct": 10,
-        "maxcll": 1000,
-    }
-    server_module._prefs = {
-        "dogegen": {},
-        "bridge_url": "",
-        "watch_folder": "",
-        "llm": {"endpoint": "", "model": ""},
-        "session_defaults": {
-            "signal_range": "full",
-            "code_scale": "8bit",
-            "pattern_generator": "dogegen",
-        },
-    }
-    server_module._llm_queues.clear()
-
-
-@pytest.fixture(autouse=True)
-def clear_sessions():
-    _reset_globals()
-    yield
-    _reset_globals()
-
 
 @pytest.fixture
 def client():

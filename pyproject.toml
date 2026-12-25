@@ -6,10 +6,11 @@ addopts = [
     "-q",
     "--cov=calcore",
     "--cov=calibrator",
+    "--cov=server",
     "--cov-report=xml:coverage.xml",
     "--cov-report=lcov:coverage.lcov",
     "--cov-report=term-missing",
-    "--cov-fail-under=70",
+    "--cov-fail-under=80",
     "--junitxml=test-results.xml",
 ]
 markers = [

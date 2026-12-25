@@ -96,7 +96,7 @@ class TestSDRGrayscaleGolden:
 
         baseline = golden_baseline(self.BASELINE_NAME)
         if baseline is None:
-            pytest.skip(
+            pytest.fail(
                 f"No baseline for '{self.BASELINE_NAME}'. "
                 "Run with --update-golden to create it."
             )
@@ -151,7 +151,7 @@ class TestHDRGrayscaleGolden:
 
         baseline = golden_baseline(self.BASELINE_NAME)
         if baseline is None:
-            pytest.skip(
+            pytest.fail(
                 f"No baseline for '{self.BASELINE_NAME}'. "
                 "Run with --update-golden to create it."
             )
