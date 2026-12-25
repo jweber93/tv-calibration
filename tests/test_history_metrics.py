@@ -441,3 +441,66 @@ class TestHistorySummarySessionCount:
             fh.write('{"session_id": "sid-partial", "date": "2026-0')
 
         assert count_sessions("u8g") == 3
+
+
+class TestHistoryRecomputeIsModeScoped:
+    """#722: backfilling a missing history metric from the session file must
+    not pull values from a session that has since switched picture mode."""
+
+    @pytest.fixture(autouse=True)
+    def _history_dir(self, monkeypatch, tmp_path):
+        monkeypatch.setenv("TVCAL_HISTORY_DIR", str(tmp_path))
+
+    def _report(self) -> dict:
+        # No "color_tuner": the SDR run skipped Color Tuner, so the stored
+        # entry has cms_avg_de=None and the endpoint tries to recompute it.
+        return {
+            "pre_cal": {"avg_de": 5.0},
+            "post_cal": {"avg_de": 1.2},
+            "gamma": {"avg_gamma": 2.2},
+            "peak_luminance": 500.0,
+            "improvement_pct": 76.0,
+            "white_balance": {"avg_de": 0.8},
+        }
+
+    def test_sdr_line_and_baseline_keep_cms_empty_after_mode_switch(
+        self, client, session_id
+    ):
+        # SDR run with no Color Tuner reading.
+        _sessions[session_id]["mode"] = "SDR"
+        _sessions[session_id]["step"] = "report"
+        _sessions[session_id]["target"] = _make_target()
+        _sessions[session_id]["pre_measurements"] = [_make_measurement()]
+        _sessions[session_id]["post_measurements"] = [_make_measurement()]
+        _sessions[session_id]["wb_measurements"] = [_make_measurement()]
+        _sessions[session_id]["gamma_measurements"] = []
+        _sessions[session_id]["cms_measurements"] = []
+        _sessions[session_id]["lum_measurements"] = []
+        _sessions[session_id]["peak_luminance"] = 200.0
+        record_session(
+            tv_key="u8g", session_id=session_id, mode="SDR", report=self._report(),
+        )
+
+        # Switch to HDR10 and take a colour reading: the session file now
+        # computes a CMS value that belongs to HDR10 only.
+        _sessions[session_id]["mode"] = "HDR10"
+        _sessions[session_id]["cms_measurements"] = [_make_measurement()]
+
+        resp = client.get("/api/report/history/u8g")
+        assert resp.status_code == 200
+        rows = resp.json()["sessions"]
+        sdr = next(r for r in rows if r["mode"] == "SDR" and not r["is_baseline"])
+        baseline = next(r for r in rows if r["is_baseline"])
+        assert sdr["cms_avg_de"] is None, (
+            "SDR history line must not be backfilled from the HDR10 session"
+        )
+        assert baseline["cms_avg_de"] is None, (
+            "baseline must not be backfilled from the HDR10 session"
+        )
+        # Stored SDR metrics stay untouched.
+        assert sdr["avg_de"] == 1.2
+        assert sdr["wb_avg_de"] == 0.8
+        # Guard against a vacuous pass: the session really does have a
+        # computable CMS value, so the assertions above bite without the fix.
+        computed = server_module._compute_metrics_from_session(session_id)
+        assert computed["cms_avg_de"] is not None
