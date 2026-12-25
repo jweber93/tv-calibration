@@ -13,7 +13,13 @@ from fastapi.testclient import TestClient
 
 from calcore.models import CalibrationTarget, CalMode
 from calibrator import Measurement
-from calibrator.history import count_sessions, history_summary, load_history, record_session
+from calibrator.history import (
+    count_sessions,
+    history_summary,
+    load_history,
+    record_session,
+    update_history_entry,
+)
 import server as server_module
 from server import app, _sessions
 
@@ -278,6 +284,66 @@ class TestRecordSessionIdempotent:
         entries = load_history("u8g", limit=100)
         assert len(entries) == 1
         assert entries[0]["session_id"] == "sid-3"
+
+
+class TestRecordSessionModeScoped:
+    """#722: a mode change within one session must not overwrite the first
+    mode's history entry; upsert and metric write-back are keyed on
+    (session_id, mode), not session_id alone."""
+
+    @pytest.fixture(autouse=True)
+    def _history_dir(self, monkeypatch, tmp_path):
+        monkeypatch.setenv("TVCAL_HISTORY_DIR", str(tmp_path))
+
+    def _report(self) -> dict:
+        return {
+            "pre_cal": {"avg_de": 5.0},
+            "post_cal": {"avg_de": 1.2},
+            "gamma": {"avg_gamma": 2.2},
+            "peak_luminance": 500.0,
+            "improvement_pct": 76.0,
+            "white_balance": {"avg_de": 0.8},
+            "color_tuner": {"avg_de": 1.5},
+        }
+
+    def test_mode_change_appends_not_overwrites(self):
+        record_session(
+            tv_key="u8g", session_id="sid-m", mode="SDR", report=self._report(),
+        )
+        record_session(
+            tv_key="u8g", session_id="sid-m", mode="HDR10", report=self._report(),
+        )
+        entries = load_history("u8g", limit=100)
+        assert len(entries) == 2, "HDR10 save must not overwrite the SDR entry"
+        modes = {e["mode"] for e in entries}
+        assert modes == {"SDR", "HDR10"}
+
+    def test_same_mode_still_upserts(self):
+        record_session(
+            tv_key="u8g", session_id="sid-m2", mode="SDR", report=self._report(),
+        )
+        record_session(
+            tv_key="u8g", session_id="sid-m2", mode="SDR", report=self._report(),
+        )
+        entries = load_history("u8g", limit=100)
+        assert len(entries) == 1, "re-saving the same (session_id, mode) upserts"
+
+    def test_update_history_entry_mode_scoped(self):
+        record_session(
+            tv_key="u8g", session_id="sid-m3", mode="SDR", report=self._report(),
+        )
+        record_session(
+            tv_key="u8g", session_id="sid-m3", mode="HDR10", report=self._report(),
+        )
+        ok = update_history_entry(
+            "u8g", "sid-m3", {"post_grayscale_avg_de": 0.5}, mode="HDR10"
+        )
+        assert ok is True
+        entries = {e["mode"]: e for e in load_history("u8g", limit=100)}
+        assert entries["HDR10"]["post_grayscale_avg_de"] == 0.5
+        assert entries["SDR"].get("post_grayscale_avg_de") != 0.5, (
+            "mode-scoped write-back must not touch the other mode's entry"
+        )
 
 
 class TestHistoryWriteBackDoesNotClobberStoredMetrics:

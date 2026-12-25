@@ -2090,7 +2090,9 @@ def _history_entry_metrics(
                 if is_baseline:
                     _update_baseline(tv_key, newly_filled)
                 else:
-                    _update_history_entry(tv_key, session_id, newly_filled)
+                    _update_history_entry(
+                        tv_key, session_id, newly_filled, mode=entry.get("mode")
+                    )
             except Exception:
                 logger.warning(
                     "Failed to write-back metrics for session %s", session_id, exc_info=True
