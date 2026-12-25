@@ -1,14 +1,17 @@
 """Tests for predict_initial_settings and /predicted-settings endpoint (#335)."""
 
 import json
+import os
+import tempfile
 import unittest
 from io import BytesIO
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 from fastapi.testclient import TestClient
 
 import server as server_module
-from calcore.llm import PredictedSettings, predict_initial_settings
+from calcore.llm import PredictedSettings, build_history_block, predict_initial_settings
 from calcore.models import LLMConfig
 from server import app as server_app
 
@@ -131,18 +134,148 @@ class TestPredictInitialSettings(unittest.TestCase):
 
             result = predict_initial_settings(
                 phase="white_balance",
-                history=[{"date": "2024-01-01", "wb_final": []}],
+                history=[
+                    {
+                        "date": "2024-01-01",
+                        "mode": "SDR",
+                        "wb_final": {"two_point": {"R_gain": -7}, "multipoint": {}},
+                        "cms_final": {"red_sat": 3},
+                    }
+                ],
                 baseline=None,
                 tv_schema={"Picture": {"Brightness": {"min": 0, "max": 100}}},
                 llm=llm,
+                mode="SDR",
             )
 
         mock_urlopen.assert_called_once()
+        sent_body = json.loads(mock_urlopen.call_args[0][0].data)
+        prompt = sent_body["messages"][1]["content"]
+        self.assertIn("wb_final", prompt)
+        self.assertIn('"R_gain": -7', prompt)
+        self.assertIn("cms_final", prompt)
+        self.assertIn('"red_sat": 3', prompt)
         self.assertIsNotNone(result)
         self.assertEqual(result.source, "history")
         self.assertEqual(result.confidence, 0.85)
         self.assertEqual(len(result.settings), 1)
         self.assertEqual(result.settings[0]["menu"], "Picture")
+
+    def test_history_without_settings_returns_cold_start_without_network_call(self):
+        """History entries lacking wb_final/cms_final return cold_start with no network call (#730)."""
+        llm = self._make_llm()
+        cases = [
+            [{"date": "2026-12-24", "mode": "SDR", "peak_luminance": 120}],
+            [{"date": "2026-12-24", "mode": "SDR", "wb_final": {}, "cms_final": {}}],
+            [
+                {
+                    "date": "2026-12-24",
+                    "mode": "SDR",
+                    "wb_final": {"two_point": {}, "multipoint": {}},
+                    "cms_final": {},
+                }
+            ],
+        ]
+        for hist in cases:
+            with patch("urllib.request.urlopen") as mock_urlopen:
+                result = predict_initial_settings(
+                    phase="white_balance",
+                    history=hist,
+                    baseline=hist[0],
+                    tv_schema=None,
+                    llm=llm,
+                    mode="SDR",
+                )
+            mock_urlopen.assert_not_called()
+            self.assertIsNotNone(result)
+            self.assertEqual(result.source, "cold_start")
+            self.assertEqual(result.confidence, 0.0)
+            self.assertEqual(result.settings, [])
+
+    def test_mode_filtering_sends_only_matching_mode_settings(self):
+        """Only sessions and baseline in the current mode are included in the prompt (#730)."""
+        llm = self._make_llm()
+        sdr_entry = {
+            "date": "2026-12-24",
+            "mode": "SDR",
+            "post_grayscale_avg_de": 1.0,
+            "peak_luminance": 120,
+            "wb_final": {"two_point": {"R_gain": -7}, "multipoint": {}},
+            "cms_final": {},
+        }
+        hdr_entry = {
+            "date": "2026-12-25",
+            "mode": "HDR10",
+            "post_grayscale_avg_de": 1.2,
+            "peak_luminance": 900,
+            "wb_final": {"two_point": {"R_gain": 11}, "multipoint": {}},
+            "cms_final": {"blue_sat": -4},
+        }
+        canned_body = json.dumps({
+            "choices": [{"message": {"content": json.dumps({"settings": [], "confidence": 0.6})}}]
+        }).encode("utf-8")
+        mock_response = MagicMock()
+        mock_response.read = lambda: canned_body
+
+        with patch("urllib.request.urlopen") as mock_urlopen:
+            mock_urlopen.return_value.__enter__.return_value = mock_response
+            result = predict_initial_settings(
+                phase="white_balance",
+                history=[hdr_entry, sdr_entry],
+                baseline=hdr_entry,
+                tv_schema=None,
+                llm=llm,
+                mode="SDR",
+            )
+
+        mock_urlopen.assert_called_once()
+        self.assertEqual(result.source, "history")
+        sent_body = json.loads(mock_urlopen.call_args[0][0].data)
+        prompt = sent_body["messages"][1]["content"]
+        self.assertIn('"R_gain": -7', prompt)
+        self.assertIn("[SDR]", prompt)
+        self.assertNotIn('"R_gain": 11', prompt)
+        self.assertNotIn("blue_sat", prompt)
+        self.assertNotIn("[HDR10]", prompt)
+
+    def test_mode_filtering_cold_start_when_only_other_mode_has_settings(self):
+        """When only another mode has recorded settings, returns cold_start with no network call."""
+        llm = self._make_llm()
+        sdr_entry = {
+            "date": "2026-12-24",
+            "mode": "SDR",
+            "wb_final": {"two_point": {"R_gain": -7}},
+        }
+        with patch("urllib.request.urlopen") as mock_urlopen:
+            result = predict_initial_settings(
+                phase="white_balance",
+                history=[sdr_entry],
+                baseline=sdr_entry,
+                tv_schema=None,
+                llm=llm,
+                mode="HDR10",
+            )
+        mock_urlopen.assert_not_called()
+        self.assertEqual(result.source, "cold_start")
+
+    def test_build_history_block_include_settings_flag(self):
+        """build_history_block stays compact by default and prints settings when requested (#730)."""
+        entry = {
+            "date": "2026-12-24",
+            "mode": "SDR",
+            "post_grayscale_avg_de": 1.0,
+            "peak_luminance": 120,
+            "wb_final": {"two_point": {"R_gain": -7}, "multipoint": {}},
+            "cms_final": {},
+        }
+        compact = build_history_block([entry], baseline=entry)
+        self.assertNotIn("wb_final", compact)
+        self.assertNotIn("-7", compact)
+
+        with_settings = build_history_block([entry], baseline=entry, include_settings=True)
+        self.assertIn("wb_final:", with_settings)
+        self.assertIn('"R_gain": -7', with_settings)
+        self.assertNotIn("cms_final:", with_settings)
 
     def test_http_error_returns_none(self):
         """HTTPError from LLM is caught and returns None."""
@@ -158,7 +291,7 @@ class TestPredictInitialSettings(unittest.TestCase):
         with patch("urllib.request.urlopen", side_effect=http_err):
             result = predict_initial_settings(
                 phase="gamma",
-                history=[{"date": "2024-01-01"}],
+                history=[{"date": "2024-01-01", "wb_final": {"two_point": {"R_gain": -2}}}],
                 baseline=None,
                 tv_schema=None,
                 llm=llm,
@@ -189,7 +322,7 @@ class TestPredictInitialSettings(unittest.TestCase):
                 mock_urlopen.return_value.__enter__.return_value = mock_response
                 result = predict_initial_settings(
                     phase="white_balance",
-                    history=[{"date": "2024-01-01"}],
+                    history=[{"date": "2024-01-01", "wb_final": {"two_point": {"R_gain": -2}}}],
                     baseline=None,
                     tv_schema=None,
                     llm=llm,
@@ -211,7 +344,7 @@ class TestPredictInitialSettings(unittest.TestCase):
             mock_urlopen.return_value.__enter__.return_value = mock_response
             result = predict_initial_settings(
                 phase="white_balance",
-                history=[{"date": "2024-01-01"}],
+                history=[{"date": "2024-01-01", "wb_final": {"two_point": {"R_gain": -2}}}],
                 baseline=None,
                 tv_schema=None,
                 llm=llm,
@@ -233,7 +366,7 @@ class TestPredictInitialSettings(unittest.TestCase):
             mock_urlopen.return_value.__enter__.return_value = mock_response
             result = predict_initial_settings(
                 phase="white_balance",
-                history=[{"date": "2024-01-01"}],
+                history=[{"date": "2024-01-01", "wb_final": {"two_point": {"R_gain": -2}}}],
                 baseline=None,
                 tv_schema=None,
                 llm=llm,
@@ -264,7 +397,7 @@ class TestPredictInitialSettings(unittest.TestCase):
             mock_urlopen.return_value.__enter__.return_value = mock_response
             result = predict_initial_settings(
                 phase="white_balance",
-                history=[{"date": "2024-01-01"}],
+                history=[{"date": "2024-01-01", "wb_final": {"two_point": {"R_gain": -2}}}],
                 baseline=None,
                 tv_schema=None,
                 llm=llm,
@@ -296,7 +429,7 @@ class TestPredictInitialSettings(unittest.TestCase):
             mock_urlopen.return_value.__enter__.return_value = mock_response
             result = predict_initial_settings(
                 phase="white_balance",
-                history=[{"date": "2024-01-01"}],
+                history=[{"date": "2024-01-01", "wb_final": {"two_point": {"R_gain": -2}}}],
                 baseline=None,
                 tv_schema=None,
                 llm=llm,
@@ -358,6 +491,102 @@ class TestPredictedSettingsEndpoint(unittest.TestCase):
         self.assertEqual(data["predicted"]["source"], "cold_start")
         self.assertEqual(data["predicted"]["confidence"], 0.0)
         self.assertEqual(data["predicted"]["settings"], [])
+
+    def test_endpoint_sends_only_current_mode_slider_values(self):
+        """GET /predicted-settings filters history to session mode and includes wb_final/cms_final (#730)."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            sessions_dir = Path(tmpdir) / "u8g"
+            sessions_dir.mkdir(parents=True)
+            entries = [
+                {
+                    "session_id": "s1",
+                    "date": "2026-12-24T00:00:00+00:00",
+                    "mode": "SDR",
+                    "post_grayscale_avg_de": 1.0,
+                    "peak_luminance": 120.0,
+                    "wb_final": {"two_point": {"R_gain": -7}, "multipoint": {}},
+                    "cms_final": {"red_sat": 3},
+                },
+                {
+                    "session_id": "s2",
+                    "date": "2026-12-25T00:00:00+00:00",
+                    "mode": "HDR10",
+                    "post_grayscale_avg_de": 1.2,
+                    "peak_luminance": 950.0,
+                    "wb_final": {"two_point": {"R_gain": 11}, "multipoint": {}},
+                    "cms_final": {"blue_sat": -5},
+                },
+            ]
+            (sessions_dir / "sessions.jsonl").write_text(
+                "\n".join(json.dumps(e) for e in entries) + "\n", encoding="utf-8"
+            )
+            (sessions_dir / "baseline.json").write_text(
+                json.dumps(entries[0]), encoding="utf-8"
+            )
+
+            sid = self._create_session()
+            self.client.post(f"/api/session/{sid}/mode", json={"mode": "SDR"})
+            self.client.post(
+                f"/api/session/{sid}/llm/configure",
+                json={"endpoint": "http://localhost:4000", "model": "test-model"},
+            )
+
+            canned = json.dumps({
+                "choices": [
+                    {"message": {"content": json.dumps({"settings": [], "confidence": 0.8})}}
+                ]
+            }).encode("utf-8")
+            mock_response = MagicMock()
+            mock_response.read = lambda: canned
+
+            with patch.dict(os.environ, {"TVCAL_HISTORY_DIR": tmpdir}), \
+                 patch("urllib.request.urlopen") as mock_urlopen:
+                mock_urlopen.return_value.__enter__.return_value = mock_response
+                resp = self.client.get(f"/api/session/{sid}/predicted-settings")
+
+            self.assertEqual(resp.status_code, 200)
+            mock_urlopen.assert_called_once()
+            sent_body = json.loads(mock_urlopen.call_args[0][0].data)
+            prompt = sent_body["messages"][1]["content"]
+            self.assertIn('"R_gain": -7', prompt)
+            self.assertIn('"red_sat": 3', prompt)
+            self.assertNotIn('"R_gain": 11', prompt)
+            self.assertNotIn("blue_sat", prompt)
+
+    def test_endpoint_cold_start_when_history_has_no_settings(self):
+        """GET /predicted-settings returns cold_start with no network call if history lacks settings."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            sessions_dir = Path(tmpdir) / "u8g"
+            sessions_dir.mkdir(parents=True)
+            entry = {
+                "session_id": "s1",
+                "date": "2026-12-24T00:00:00+00:00",
+                "mode": "SDR",
+                "post_grayscale_avg_de": 1.0,
+                "peak_luminance": 120.0,
+                "wb_final": {"two_point": {}, "multipoint": {}},
+                "cms_final": {},
+            }
+            (sessions_dir / "sessions.jsonl").write_text(
+                json.dumps(entry) + "\n", encoding="utf-8"
+            )
+
+            sid = self._create_session()
+            self.client.post(f"/api/session/{sid}/mode", json={"mode": "SDR"})
+            self.client.post(
+                f"/api/session/{sid}/llm/configure",
+                json={"endpoint": "http://localhost:4000", "model": "test-model"},
+            )
+
+            with patch.dict(os.environ, {"TVCAL_HISTORY_DIR": tmpdir}), \
+                 patch("urllib.request.urlopen") as mock_urlopen:
+                resp = self.client.get(f"/api/session/{sid}/predicted-settings")
+
+            self.assertEqual(resp.status_code, 200)
+            mock_urlopen.assert_not_called()
+            data = resp.json()
+            self.assertEqual(data["predicted"]["source"], "cold_start")
+            self.assertEqual(data["predicted"]["settings"], [])
 
 
 if __name__ == "__main__":
