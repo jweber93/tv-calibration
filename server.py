@@ -1182,7 +1182,7 @@ def _run_llm_background(
         history_block: Optional[str] = None
         if tv_key:
             try:
-                hist = _load_history(tv_key, limit=3)
+                hist = _load_history(tv_key, limit=10)
                 baseline = _load_baseline(tv_key)
                 if hist:
                     history_block = _build_history_block(hist, baseline)
@@ -2235,7 +2235,7 @@ def get_predicted_settings(sid: str, phase: Optional[str] = None):
         return {"predicted": None, "reason": "LLM not configured"}
 
     tv_key = session.get("tv_key", "unknown")
-    history = _load_history(tv_key, limit=3)
+    history = _load_history(tv_key, limit=10)
     baseline = _load_baseline(tv_key)
 
     tv_schema: Optional[Dict[str, Any]] = None
