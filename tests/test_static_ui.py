@@ -53,6 +53,11 @@ class TestStaticUi:
         resp = client.get(match.group(1))
         assert resp.status_code == 200
 
+    def test_every_asset_the_index_references_is_served(self):
+        paths = re.findall(r'(?:src|href)="(/[^"]+)"', client.get("/").text)
+        assert "/favicon.svg" in paths
+        assert {p: client.get(p).status_code for p in paths} == dict.fromkeys(paths, 200)
+
     def test_bundle_references_colorspace_zro(self):
         bundle = _bundle_text()
         assert "ZRO" in bundle

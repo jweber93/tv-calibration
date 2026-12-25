@@ -3497,6 +3497,11 @@ def root():
     return FileResponse(str(_static / "index.html"))
 
 
+@app.get("/favicon.svg", include_in_schema=False)
+def favicon():
+    return FileResponse(str(_static / "favicon.svg"))
+
+
 if __name__ == "__main__":
     import uvicorn
 
