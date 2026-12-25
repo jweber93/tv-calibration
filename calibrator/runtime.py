@@ -6,7 +6,7 @@ import importlib
 
 from rich.console import Console
 
-REQUIRED_PACKAGES = ["rich", "numpy"]
+REQUIRED_PACKAGES = ["rich"]
 
 
 def ensure_packages() -> None:

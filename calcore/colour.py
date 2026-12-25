@@ -47,6 +47,53 @@ def _solve_linear_3x3(
     )
 
 
+def rgb_to_xyz_matrix(
+    primaries: Mapping[str, Tuple[float, float]],
+    white_xy: Tuple[float, float],
+) -> Tuple[
+    Tuple[float, float, float],
+    Tuple[float, float, float],
+    Tuple[float, float, float],
+]:
+    """Build the 3x3 linear RGB→XYZ matrix for ``primaries`` and ``white_xy``.
+
+    Scaled so that unit RGB white ``(1, 1, 1)`` maps to ``Y = 1.0`` at
+    ``white_xy``. Raises ``ValueError`` if the primaries are degenerate.
+    """
+    xr, yr = primaries["red"]
+    xg, yg = primaries["green"]
+    xb, yb = primaries["blue"]
+    xw, yw = white_xy
+
+    Xr, Yr, Zr = xr / yr, 1.0, (1 - xr - yr) / yr
+    Xg, Yg, Zg = xg / yg, 1.0, (1 - xg - yg) / yg
+    Xb, Yb, Zb = xb / yb, 1.0, (1 - xb - yb) / yb
+    m = ((Xr, Xg, Xb), (Yr, Yg, Yb), (Zr, Zg, Zb))
+    Xw, Yw, Zw = xw / yw, 1.0, (1 - xw - yw) / yw
+
+    s = _solve_linear_3x3(m, (Xw, Yw, Zw))
+    return (
+        (m[0][0] * s[0], m[0][1] * s[1], m[0][2] * s[2]),
+        (m[1][0] * s[0], m[1][1] * s[1], m[1][2] * s[2]),
+        (m[2][0] * s[0], m[2][1] * s[1], m[2][2] * s[2]),
+    )
+
+
+def target_xyz_for_colour(
+    primaries: Mapping[str, Tuple[float, float]],
+    white_xy: Tuple[float, float],
+    colour_name: str,
+) -> Tuple[float, float, float]:
+    """Return unit-white (Y=1.0) XYZ for a primary, secondary, or white fallback."""
+    rgb_to_xyz = rgb_to_xyz_matrix(primaries, white_xy)
+    colour_rgb = _COLOUR_RGB_MIX.get(colour_name, (1.0, 1.0, 1.0))
+    return (
+        sum(rgb_to_xyz[0][j] * colour_rgb[j] for j in range(3)),
+        sum(rgb_to_xyz[1][j] * colour_rgb[j] for j in range(3)),
+        sum(rgb_to_xyz[2][j] * colour_rgb[j] for j in range(3)),
+    )
+
+
 def target_xy_for_colour(
     primaries: Mapping[str, Tuple[float, float]],
     white_xy: Tuple[float, float],
@@ -68,24 +115,7 @@ def target_xy_for_colour(
     (``calibrator.guidance``) must derive secondaries the same way, or the
     two subsystems can disagree on whether a given panel is reachable.
     """
-    xr, yr = primaries["red"]
-    xg, yg = primaries["green"]
-    xb, yb = primaries["blue"]
-    xw, yw = white_xy
-
-    Xr, Yr, Zr = xr / yr, 1.0, (1 - xr - yr) / yr
-    Xg, Yg, Zg = xg / yg, 1.0, (1 - xg - yg) / yg
-    Xb, Yb, Zb = xb / yb, 1.0, (1 - xb - yb) / yb
-    m = ((Xr, Xg, Xb), (Yr, Yg, Yb), (Zr, Zg, Zb))
-    Xw, Yw, Zw = xw / yw, 1.0, (1 - xw - yw) / yw
-
-    s = _solve_linear_3x3(m, (Xw, Yw, Zw))
-    rgb_to_xyz = tuple(tuple(m[i][j] * s[j] for j in range(3)) for i in range(3))
-
-    colour_rgb = _COLOUR_RGB_MIX.get(colour_name, (1.0, 1.0, 1.0))
-    X = sum(rgb_to_xyz[0][j] * colour_rgb[j] for j in range(3))
-    Y = sum(rgb_to_xyz[1][j] * colour_rgb[j] for j in range(3))
-    Z = sum(rgb_to_xyz[2][j] * colour_rgb[j] for j in range(3))
+    X, Y, Z = target_xyz_for_colour(primaries, white_xy, colour_name)
     total = X + Y + Z
     return (round(X / total, 4), round(Y / total, 4)) if total > 0 else white_xy
 
