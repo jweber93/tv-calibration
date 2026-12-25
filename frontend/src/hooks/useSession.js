@@ -465,10 +465,11 @@ export function useSession() {
     return api.runSuggestedPatches(session.id, patches);
   }
 
+  const sessionId = session?.id;
   const getPredictedSettings = useCallback(async (phase) => {
-    if (!session?.id) return null;
-    return api.getPredictedSettings(session.id, phase);
-  }, [session?.id]);
+    if (!sessionId) return null;
+    return api.getPredictedSettings(sessionId, phase);
+  }, [sessionId]);
 
   function dismissLlmInsight() {
     setLlmInsight(null);
