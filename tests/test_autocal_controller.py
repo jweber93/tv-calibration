@@ -2,6 +2,8 @@
 
 from dataclasses import replace
 
+import pytest
+
 from calibrator.autocal import (
     CMS_MAX,
     CMS_MIN,
@@ -184,3 +186,15 @@ def test_inverted_polarity_control_is_corrected_by_secant_sign():
     converged, errors, _ = run_loop(controller, model, "Saturation", start=-6)
     assert converged
     assert abs(errors[-1]) <= DEFAULT_CONFIG.deadband["Saturation"]
+
+
+@pytest.mark.parametrize(
+    ("bad_value", "error"),
+    [
+        (-15, 0.05),   # too high: clamping from -15 would wrongly "raise" to -10
+        (20, -0.05),   # too low: clamping from 20 would wrongly "lower" to 10
+    ],
+)
+def test_compute_correction_rejects_out_of_range_current_value(bad_value, error):
+    with pytest.raises(ValueError, match="range"):
+        compute_correction("Saturation", current_value=bad_value, error=error)
