@@ -888,10 +888,10 @@ class TestLabelToRgb:
         rgb = _label_to_rgb("RGB(235,16,16)", "limited")
         assert rgb == [235, 16, 16]
 
-    def test_fallback_white(self):
+    def test_unknown_label_returns_none(self):
+        # #733: unparseable labels are reported and skipped, never guessed
         from server import _label_to_rgb
-        rgb = _label_to_rgb("UnknownPatch", "full")
-        assert rgb == [235, 235, 235]
+        assert _label_to_rgb("UnknownPatch", "full") is None
 
 
 def _summary(
