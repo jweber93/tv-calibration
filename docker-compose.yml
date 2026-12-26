@@ -36,7 +36,11 @@ services:
       - calcore-sessions:/app/.sessions
       - calcore-prefs:/app/.prefs
       - calcore-history:/app/.calibration-history
+      # Same volume the samba service shares as zro-drops, so CSVs exported from
+      # ColourSpace are visible to the watcher (issue #835).
+      - calcore-zro:/data/zro-drops
     environment:
+      - WATCH_ROOT=/data/zro-drops
       - LITELLM_ENDPOINT=http://litellm:4000
       - LITELLM_MODEL=tvcal-analyst
       - ZRO_BRIDGE_URL=${ZRO_BRIDGE_URL:-}

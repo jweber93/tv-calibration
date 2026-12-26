@@ -65,7 +65,6 @@ The shipped `calcore-server` service already persists sessions, preferences and 
 
 | To get | Change on `calcore-server` |
 | --- | --- |
-| Auto-import from the Samba share | Mount `calcore-zro` at `/data/zro-drops` and set `WATCH_ROOT=/data/zro-drops` |
 | A remote ZRO Bridge or Dogegen agent | Set `ZRO_BRIDGE_URL` and `DOGEGEN_AGENT_URL` via shell export or a `.env` file (`export ZRO_BRIDGE_URL=http://<pc-ip>:7070`), or enter both URLs in the app. |
 
 > [!WARNING]
@@ -102,9 +101,8 @@ For the `litellm` service, see [AI Assistant](ai-assistant.md#litellm-proxy).
 
 1. Add a container using the template, or enter the same values by hand.
 2. Point **ZRO Drops Share** at the host folder ColourSpace will export to.
-3. Add a `WATCH_ROOT` variable with the value `/data/zro-drops`. The template does not include it.
-4. Share that host folder over SMB from Unraid, and map it on the Windows PC as the ColourSpace export folder.
-5. Open `http://<unraid-ip>:8000` and enter `/data/zro-drops` as the watch folder.
+3. Share that host folder over SMB from Unraid, and map it on the Windows PC as the ColourSpace export folder.
+4. Open `http://<unraid-ip>:8000` and enter `/data/zro-drops` as the watch folder.
 
 Unraid cannot run `Dogegen.exe`. Use the split-host setup below.
 
