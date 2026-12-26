@@ -53,6 +53,15 @@ def test_litellm_port_is_loopback_only(services):
     assert services["litellm"]["ports"] == ["127.0.0.1:4000:4000"]
 
 
+@pytest.mark.parametrize("name", ["ZRO_BRIDGE_URL", "DOGEGEN_PATH", "DOGEGEN_AGENT_URL"])
+def test_hardware_env_entries_use_compose_substitution(services, name):
+    """Issue #836: shell/.env values must reach the container, not be pinned empty."""
+    env = dict(
+        entry.split("=", 1) for entry in services["calcore-server"]["environment"]
+    )
+    assert env[name] == f"${{{name}:-}}"
+
+
 def test_litellm_fallbacks_reference_known_models():
     """LiteLLM exits at startup unless each fallback is one {model: [fallbacks]} pair."""
     config = yaml.safe_load((ROOT / "litellm_config.yaml").read_text(encoding="utf-8"))

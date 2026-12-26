@@ -66,7 +66,7 @@ The shipped `calcore-server` service already persists sessions, preferences and 
 | To get | Change on `calcore-server` |
 | --- | --- |
 | Auto-import from the Samba share | Mount `calcore-zro` at `/data/zro-drops` and set `WATCH_ROOT=/data/zro-drops` |
-| A remote ZRO Bridge or Dogegen agent | Fill in `ZRO_BRIDGE_URL` and `DOGEGEN_AGENT_URL` in the file. They are set to empty there, so exporting them in your shell has no effect. You can also set both in the app. |
+| A remote ZRO Bridge or Dogegen agent | Set `ZRO_BRIDGE_URL` and `DOGEGEN_AGENT_URL` via shell export or a `.env` file (`export ZRO_BRIDGE_URL=http://<pc-ip>:7070`), or enter both URLs in the app. |
 
 > [!WARNING]
 > **Migrating from an older image:** state written before this fix lived inside the container, not in a volume. Copy `/app/.sessions`, `/app/.prefs` and `/app/.calibration-history` out of the old container and into the new named volumes before starting the recreated stack, or that state is lost:
