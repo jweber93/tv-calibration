@@ -64,10 +64,12 @@ def report_payload(session: Dict[str, Any]) -> Dict[str, Any]:
     # that walk finds nothing to anchor on and returns empty. Fall back to
     # treating the whole bucket as one coherent pass rather than reporting
     # None/empty stats for measurements that are actually there.
+    merged_buckets = set(session.get("merged_grayscale_buckets") or ())
     grayscale_levels = grayscale_levels_for_ramp(session.get("grayscale_ramp_steps", 11))
     latest_pre = latest_grayscale_pass(
         session["pre_measurements"], max_count=len(grayscale_levels),
         signal_range=signal_range, code_scale=code_scale,
+        detect_sessions="pre_measurements" not in merged_buckets,
     )
     if not latest_pre and session["pre_measurements"]:
         latest_pre = latest_grayscale_pass(
@@ -77,6 +79,7 @@ def report_payload(session: Dict[str, Any]) -> Dict[str, Any]:
     latest_post = latest_grayscale_pass(
         session["post_measurements"], max_count=len(grayscale_levels),
         signal_range=signal_range, code_scale=code_scale,
+        detect_sessions="post_measurements" not in merged_buckets,
     )
     if not latest_post and session["post_measurements"]:
         latest_post = latest_grayscale_pass(

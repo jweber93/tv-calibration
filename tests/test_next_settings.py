@@ -402,5 +402,232 @@ class TestNextSettingsHDR10Gamma(unittest.TestCase):
             server_module.store.sessions[sid].get("llm_adjustment_rounds", []), []
         )
 
+
+class TestNextSettingsCompletenessGating(unittest.TestCase):
+    """Step completeness gating for /next-settings and partial re-measure (#823)."""
+
+    HEADER = "Date and time\tR\tG\tB\tY\tx\ty\tmsec"
+    LEVELS = [round(pct * 255 / 100) for pct in range(0, 101, 10)]
+
+    def setUp(self):
+        self.client = TestClient(server_app)
+
+    def _csv(self, hour, rows):
+        lines = [self.HEADER]
+        for i, (r, g, b, nits, x, y) in enumerate(rows):
+            lines.append(
+                f"01/01/2024 {hour:02d}:00:{i * 3:02d}\t{r}\t{g}\t{b}\t{nits:.4f}\t{x}\t{y}\t50"
+            )
+        return "\n".join(lines).encode()
+
+    def _perfect_ramp(self):
+        return [
+            (v, v, v, 120.0 * (v / 255) ** 2.2, 0.3127, 0.3290)
+            for v in self.LEVELS
+        ]
+
+    def _import(self, sid, hour, rows):
+        resp = self.client.post(
+            f"/api/session/{sid}/import/zro",
+            files={"file": ("m.csv", self._csv(hour, rows), "text/csv")},
+        )
+        self.assertEqual(resp.status_code, 200, resp.text)
+
+    def _configure_llm(self, sid):
+        self.client.post(
+            f"/api/session/{sid}/llm/configure",
+            json={"endpoint": "http://localhost:4000", "model": "test-model"},
+        )
+
+    def _to_step(self, target_step):
+        sid = self.client.post("/api/session", json={"tv_key": "u8g"}).json()["id"]
+        self.client.post(f"/api/session/{sid}/mode", json={"mode": "SDR"})
+        self.client.post(f"/api/session/{sid}/prepared")
+        ramp = self._perfect_ramp()
+        stages = [
+            ("pre_grayscale", ramp),
+            ("luminance", [(255, 255, 255, 120.0, 0.3127, 0.3290)]),
+            (
+                "white_balance",
+                [
+                    (204, 204, 204, 120.0 * (204 / 255) ** 2.2, 0.3127, 0.3290),
+                    (77, 77, 77, 120.0 * (77 / 255) ** 2.2, 0.3127, 0.3290),
+                ],
+            ),
+            (
+                "gamma",
+                [
+                    (v, v, v, 120.0 * (v / 255) ** 2.2, 0.3127, 0.3290)
+                    for v in (51, 102, 153, 204)
+                ],
+            ),
+            (
+                "color_tuner",
+                [
+                    (255, 0, 0, 25.5, 0.64, 0.33),
+                    (0, 255, 0, 85.8, 0.30, 0.60),
+                    (0, 0, 255, 8.7, 0.15, 0.06),
+                    (0, 255, 255, 94.5, 0.225, 0.329),
+                    (255, 0, 255, 34.2, 0.321, 0.154),
+                    (255, 255, 0, 111.3, 0.419, 0.505),
+                ],
+            ),
+        ]
+        for hour, (name, rows) in enumerate(stages, start=12):
+            if name == target_step:
+                break
+            self._import(sid, hour, rows)
+            nxt = self.client.post(f"/api/session/{sid}/next")
+            self.assertEqual(nxt.status_code, 200, nxt.text)
+        self.assertEqual(server_module.store.sessions[sid]["step"], target_step)
+        return sid
+
+    def test_single_patch_post_ramp_is_not_converged_and_next_stays_400(self):
+        sid = self._to_step("post_grayscale")
+        self._import(sid, 20, [self._perfect_ramp()[5]])
+        self._configure_llm(sid)
+
+        with patch("urllib.request.urlopen") as mock_urlopen:
+            resp = self.client.post(f"/api/session/{sid}/next-settings")
+            mock_urlopen.assert_not_called()
+
+        self.assertEqual(resp.status_code, 200)
+        pred = resp.json()["next_settings"]
+        self.assertFalse(pred["converged"])
+        self.assertEqual(pred["source"], "incomplete")
+        self.assertFalse(pred["convergence"]["complete"])
+        self.assertEqual(
+            server_module.store.sessions[sid].get("llm_adjustment_rounds", []), []
+        )
+        self.assertEqual(self.client.post(f"/api/session/{sid}/next").status_code, 400)
+
+    def test_paused_six_of_eleven_ramp_is_not_converged_and_next_stays_400(self):
+        sid = self._to_step("post_grayscale")
+        self._import(sid, 20, self._perfect_ramp()[:6])
+        self._configure_llm(sid)
+
+        with patch("urllib.request.urlopen") as mock_urlopen:
+            resp = self.client.post(f"/api/session/{sid}/next-settings")
+            mock_urlopen.assert_not_called()
+
+        self.assertEqual(resp.status_code, 200)
+        pred = resp.json()["next_settings"]
+        self.assertFalse(pred["converged"])
+        self.assertEqual(pred["source"], "incomplete")
+        self.assertEqual(self.client.post(f"/api/session/{sid}/next").status_code, 400)
+
+    def test_single_gain_wb_is_not_converged_and_next_stays_400(self):
+        sid = self._to_step("white_balance")
+        gain_only = [(204, 204, 204, 120.0 * (204 / 255) ** 2.2, 0.3127, 0.3290)]
+        self._import(sid, 20, gain_only)
+        self._configure_llm(sid)
+
+        with patch("urllib.request.urlopen") as mock_urlopen:
+            resp = self.client.post(f"/api/session/{sid}/next-settings")
+            mock_urlopen.assert_not_called()
+
+        self.assertEqual(resp.status_code, 200)
+        pred = resp.json()["next_settings"]
+        self.assertFalse(pred["converged"])
+        self.assertEqual(pred["source"], "incomplete")
+        self.assertEqual(pred["next_step"], "rerun_wb")
+        self.assertEqual(self.client.post(f"/api/session/{sid}/next").status_code, 400)
+
+    def test_partial_remeasure_after_full_ramp_keeps_report_levels_and_converges(self):
+        sid = self._to_step("post_grayscale")
+        ramp = self._perfect_ramp()
+        bad_mid = (ramp[5][0], ramp[5][1], ramp[5][2], ramp[5][3], 0.2900, 0.3100)
+        self._import(sid, 20, [*ramp[:5], bad_mid, *ramp[6:]])
+        self.assertEqual(self.client.post(f"/api/session/{sid}/next").status_code, 200)
+        repass = self.client.post(
+            f"/api/session/{sid}/repass",
+            json={"action": "repatch", "patches": ["50% Gray"], "reason": "fix 50%"},
+        )
+        self.assertEqual(repass.status_code, 200)
+
+        # Single-patch re-measure >45s later preserves the prior 10 ramp levels.
+        self._import(sid, 21, [ramp[5]])
+        self._configure_llm(sid)
+
+        report = self.client.get(f"/api/session/{sid}/report").json()
+        self.assertEqual(len(report["post_cal"]["measurements"]), len(self.LEVELS))
+
+        with patch("urllib.request.urlopen") as mock_urlopen:
+            resp = self.client.post(f"/api/session/{sid}/next-settings")
+            mock_urlopen.assert_not_called()
+
+        self.assertEqual(resp.status_code, 200)
+        pred = resp.json()["next_settings"]
+        self.assertTrue(pred["converged"])
+        self.assertEqual(pred["source"], "converged")
+        self.assertEqual(self.client.post(f"/api/session/{sid}/next").status_code, 200)
+
+    def test_two_gain_wb_readings_are_not_converged_and_next_stays_400(self):
+        sid = self._to_step("white_balance")
+        two_gains = [
+            (191, 191, 191, 120.0 * (191 / 255) ** 2.2, 0.3127, 0.3290),
+            (204, 204, 204, 120.0 * (204 / 255) ** 2.2, 0.3127, 0.3290),
+        ]
+        self._import(sid, 20, two_gains)
+        self._configure_llm(sid)
+
+        with patch("urllib.request.urlopen") as mock_urlopen:
+            resp = self.client.post(f"/api/session/{sid}/next-settings")
+            mock_urlopen.assert_not_called()
+
+        self.assertEqual(resp.status_code, 200)
+        pred = resp.json()["next_settings"]
+        self.assertFalse(pred["converged"])
+        self.assertEqual(pred["source"], "incomplete")
+        self.assertEqual(self.client.post(f"/api/session/{sid}/next").status_code, 400)
+
+    def test_assess_convergence_and_predict_respect_expected_patch_count(self):
+        from calcore.llm import assess_convergence, predict_next_settings
+        from calcore.models import AnalysisConfig, LLMConfig, Summary
+
+        summary = Summary(
+            grayscale_avg_de=0.1,
+            grayscale_max_de=0.2,
+            grayscale_over_3=0,
+            gamma_midtones=2.2,
+            pq_err_midtones=None,
+            color_75_avg_de=None,
+            color_75_max_de=None,
+            color_75_chroma_avg=None,
+            color_100_avg_de=None,
+            color_100_max_de=None,
+            color_100_chroma_avg=None,
+            grayscale_rows=[],
+            color_rows=[],
+            meta={},
+            measured_patch_count=1,
+            expected_patch_count=11,
+        )
+        assessment = assess_convergence(
+            summary, "post_grayscale", rounds_used=3, round_cap=3, prev_avg_de=0.1
+        )
+        self.assertFalse(assessment.complete)
+        self.assertFalse(assessment.converged)
+        self.assertFalse(assessment.stalled)
+        self.assertIn("1/11", assessment.detail)
+
+        # Even at the round cap, an incomplete pass returns source="incomplete", not "ceiling".
+        llm = LLMConfig(endpoint="http://localhost:4000", model="test-model")
+        with patch("urllib.request.urlopen") as mock_urlopen:
+            pred = predict_next_settings(
+                summary,
+                AnalysisConfig(),
+                "post_grayscale",
+                llm,
+                prior_rounds=[{"round": i, "residual": {"avg_de": 0.1}, "suggested": []} for i in (1, 2, 3)],
+                round_cap=3,
+            )
+            mock_urlopen.assert_not_called()
+        self.assertIsNotNone(pred)
+        self.assertEqual(pred.source, "incomplete")
+        self.assertFalse(pred.converged)
+        self.assertFalse(pred.stalled)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -160,12 +160,14 @@ def step_quality(
                     "detail": f"Worst: {worst_colour} ΔE {worst_de:.2f}" + ("" if all_present else f" ({len(valid_de_map)}/{len(expected_colours)} colors)"),
                 }
 
+    merged_buckets = set(session.get("merged_grayscale_buckets") or ())
     for phase, key in (("pre_grayscale", "pre_measurements"), ("post_grayscale", "post_measurements")):
         measurements = session.get(key, [])
         if measurements:
             levels = grayscale_levels_for_ramp(session.get("grayscale_ramp_steps", 11))
             done, missing = grayscale_levels_covered(
-                measurements, levels, signal_range=signal_range, code_scale=code_scale
+                measurements, levels, signal_range=signal_range, code_scale=code_scale,
+                detect_sessions=key not in merged_buckets,
             )
             total = len(levels)
             detail = f"{done}/{total} patches"

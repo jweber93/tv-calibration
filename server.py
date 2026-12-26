@@ -103,6 +103,7 @@ from calibrator.session import (
 )
 from calibrator.utils import (
     atomic_write_text as _atomic_write_text,
+    get_phase_completeness as _get_phase_completeness,
     get_phase_measurements as _get_phase_measurements,
     get_phase_patch_count as _get_phase_patch_count,
     get_phase_references as _get_phase_references,
@@ -2696,6 +2697,8 @@ def post_next_settings(sid: str):
     summary = _calcore_analyze(
         patches_core, cfg, white_point, **_get_phase_references(session, measurements)
     )
+    summary.expected_patch_count = _get_phase_patch_count(session)
+    step_complete, incomplete_detail = _get_phase_completeness(session)
 
     phase = session.get("step", "baseline")
     target_gamma = target.gamma if target else None
@@ -2742,6 +2745,8 @@ def post_next_settings(sid: str):
         tv_settings=tv_settings,
         tv_schema=tv_schema,
         target_gamma=target_gamma,
+        step_complete=step_complete,
+        incomplete_detail=incomplete_detail or None,
     )
 
     if prediction is None:

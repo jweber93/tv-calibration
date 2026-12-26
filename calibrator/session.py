@@ -744,6 +744,7 @@ def serialize_session(s: Dict[str, Any]) -> Dict[str, Any]:
         "tv_settings": s.get("tv_settings", {}),
         "_history_fingerprint": s.get("_history_fingerprint"),
         "repass_decision": s.get("repass_decision", {}),
+        "merged_grayscale_buckets": list(s.get("merged_grayscale_buckets", [])),
         "session_warnings": list(s.get("session_warnings", [])),
     }
 
@@ -761,6 +762,12 @@ def deserialize_session(data: Dict[str, Any]) -> Dict[str, Any]:
             f"Session file has invalid mode: {mode!r}. "
             f"Valid values: {sorted(_VALID_SESSION_MODES)}"
         )
+    raw_merged = data.get("merged_grayscale_buckets")
+    merged_grayscale_buckets = (
+        [k for k in raw_merged if k in ("pre_measurements", "post_measurements")]
+        if isinstance(raw_merged, list)
+        else []
+    )
     current_time = now().isoformat()
     return {
         "id": data["id"],
@@ -819,6 +826,7 @@ def deserialize_session(data: Dict[str, Any]) -> Dict[str, Any]:
         "tv_settings": data.get("tv_settings", {}),
         "_history_fingerprint": data.get("_history_fingerprint"),
         "repass_decision": data.get("repass_decision", {}),
+        "merged_grayscale_buckets": merged_grayscale_buckets,
         "session_warnings": list(data.get("session_warnings", [])),
     }
 
@@ -1278,11 +1286,13 @@ def scoring_target_for_step(
     if step not in ("pre_grayscale", "post_grayscale"):
         return scoring_target(session, target)
     is_pre = step == "pre_grayscale"
+    key = "pre_measurements" if is_pre else "post_measurements"
     ramp = latest_grayscale_pass(
-        session["pre_measurements" if is_pre else "post_measurements"],
+        session[key],
         max_count=len(grayscale_levels_for_ramp(session.get("grayscale_ramp_steps", 11))),
         signal_range=session.get("signal_range", "auto"),
         code_scale=session.get("code_scale", "8bit"),
+        detect_sessions=key not in (session.get("merged_grayscale_buckets") or ()),
     )
     return scoring_target(session, target, ramp=ramp, use_luminance_step=not is_pre)
 
@@ -1322,13 +1332,96 @@ def bucket_map_for_session_step(
     return bucket_map
 
 
-def _gray_bucket_for_step(session_step):
-    """Return the grayscale session bucket that the current step writes to."""
-    if session_step == "pre_grayscale":
-        return "pre_measurements"
-    if session_step == "post_grayscale":
-        return "post_measurements"
-    return None
+def _m_rgb(m: Any):
+    return m.get("stimulus_rgb") if isinstance(m, dict) else m.stimulus_rgb
+
+
+def _m_label(m: Any) -> str:
+    return (m.get("label") if isinstance(m, dict) else m.label) or ""
+
+
+def _grayscale_slot_key(m: Any, decode_range: str) -> Any:
+    """Stable per-level key for merging a partial grayscale re-measure (#823)."""
+    rgb = _m_rgb(m)
+    if rgb and len(rgb) >= 3 and rgb[0] == rgb[1] == rgb[2]:
+        return ("pct", round(stimulus_pct_from_code_value(rgb[0], decode_range)))
+    return ("label", _m_label(m))
+
+
+def merge_grayscale_measurements(
+    existing: List[Any],
+    incoming: List[Any],
+    levels: List[int],
+    signal_range: str = "auto",
+    code_scale: str = "8bit",
+    already_merged: bool = False,
+) -> Tuple[List[Any], bool]:
+    """Merge *incoming* into *existing* grayscale measurements (#823).
+
+    A full pass covering all configured *levels* replaces *existing*. A
+    partial re-measure preserves untouched levels from the active prior pass
+    and replaces only the re-measured level(s), returning ``(merged, True)``
+    when prior levels were carried over. Always returns a fresh list so
+    concurrent readers iterating the previous bucket stay safe (#633).
+    """
+    if not incoming:
+        return list(existing), already_merged
+    if not existing:
+        return list(incoming), False
+    incoming_done, _ = grayscale_levels_covered(
+        incoming, levels, signal_range, code_scale, detect_sessions=False
+    )
+    if levels and incoming_done >= len(levels):
+        return list(incoming), False
+    if already_merged or not isinstance(existing[0], Measurement):
+        base = list(existing)
+    else:
+        base = (
+            latest_grayscale_pass(
+                existing,
+                max_count=len(existing),
+                signal_range=signal_range,
+                code_scale=code_scale,
+            )
+            or list(existing)
+        )
+    decode_range = (
+        "full10" if signal_range == "full" and code_scale == "10bit" else signal_range
+    )
+    incoming_keys = {_grayscale_slot_key(m, decode_range) for m in incoming}
+    preserved = [
+        m for m in base if _grayscale_slot_key(m, decode_range) not in incoming_keys
+    ]
+    if not preserved:
+        return list(incoming), False
+    latest_incoming = list(
+        {_grayscale_slot_key(m, decode_range): m for m in incoming}.values()
+    )
+    return preserved + latest_incoming, True
+
+
+def set_grayscale_bucket(
+    session: Dict[str, Any],
+    key: str,
+    measurements: List[Any],
+    merged: bool,
+) -> None:
+    """Rebind a grayscale bucket and its merged-pass marker cleanly (#823).
+
+    Order avoids a transient single-patch flicker for concurrent readers
+    (#633): when entering merged mode mark the bucket merged before rebinding
+    (a contiguous ramp reads identically under both modes); when replacing
+    with a fresh full pass rebind first, then unmark.
+    """
+    current = list(session.get("merged_grayscale_buckets") or ())
+    if merged:
+        if key not in current:
+            session["merged_grayscale_buckets"] = [*current, key]
+        session[key] = measurements
+    else:
+        session[key] = measurements
+        if key in current:
+            session["merged_grayscale_buckets"] = [k for k in current if k != key]
 
 
 def _latest_contiguous(
@@ -1466,9 +1559,10 @@ def grayscale_levels_covered(
     )
     covered = set()
     for m in run:
-        if not m.stimulus_rgb:
+        rgb = _m_rgb(m)
+        if not rgb:
             continue
-        pct = stimulus_pct_from_code_value(m.stimulus_rgb[0], decode_range)
+        pct = stimulus_pct_from_code_value(rgb[0], decode_range)
         covered.add(min(levels, key=lambda lvl: abs(pct - lvl)))
     missing = [lvl for lvl in levels if lvl not in covered]
     return len(covered), missing
@@ -1644,14 +1738,15 @@ def session_view(s: Dict[str, Any]) -> Dict[str, Any]:
     elif step in ("pre_grayscale", "post_grayscale"):
         ramp_steps = s.get("grayscale_ramp_steps", 11)
         levels = grayscale_levels_for_ramp(ramp_steps)
-        raw_meas = (
-            s["pre_measurements"] if step == "pre_grayscale" else s["post_measurements"]
-        )
+        key = "pre_measurements" if step == "pre_grayscale" else "post_measurements"
+        raw_meas = s[key]
+        detect_sessions = key not in (s.get("merged_grayscale_buckets") or ())
         meas = latest_grayscale_pass(
             raw_meas,
             max_count=len(levels),
             signal_range=signal_range,
             code_scale=code_scale,
+            detect_sessions=detect_sessions,
         )
         ramp_target = scoring_target_for_step(s, target, step) if target else None
         measurement_dicts = (
@@ -1665,7 +1760,7 @@ def session_view(s: Dict[str, Any]) -> Dict[str, Any]:
         # done/complete track distinct ramp levels (#735), matching the gate
         # and /next; repeated patches do not advance the wizard.
         done_levels, _missing_levels = grayscale_levels_covered(
-            raw_meas, levels, signal_range, code_scale
+            raw_meas, levels, signal_range, code_scale, detect_sessions=detect_sessions
         )
         view["grayscale_data"] = {
             "phase": "Pre-Cal" if step == "pre_grayscale" else "Post-Cal",
@@ -2102,6 +2197,7 @@ class SessionStore:
             "repass_phase_counts": {},
             "llm_adjustment_rounds": [],
             "sequence_readings": [],
+            "merged_grayscale_buckets": [],
             "session_warnings": [],
         }
             return self.sessions[sid]
@@ -2158,6 +2254,7 @@ class SessionStore:
                 session["repass_phase_counts"] = {}
                 session["llm_adjustment_rounds"] = []
                 session["repass_decision"] = {}
+                session["merged_grayscale_buckets"] = []
             if not session.get("code_scale_explicit"):
                 session["code_scale"] = recommended_code_scale(
                     session.get("pattern_generator", "lightspace_connect"),
@@ -2310,12 +2407,14 @@ class SessionStore:
             grayscale_levels = grayscale_levels_for_ramp(
                 session.get("grayscale_ramp_steps", 11)
             )
+            merged_buckets = set(session.get("merged_grayscale_buckets") or ())
             if step == "pre_grayscale":
                 done, _missing = grayscale_levels_covered(
                     session["pre_measurements"],
                     grayscale_levels,
                     session.get("signal_range", "auto"),
                     session.get("code_scale", "8bit"),
+                    detect_sessions="pre_measurements" not in merged_buckets,
                 )
                 if done < len(grayscale_levels):
                     raise HTTPException(
@@ -2372,7 +2471,7 @@ class SessionStore:
                     )
                 session["step"] = "color_tuner"
             elif step == "color_tuner":
-                session["post_measurements"] = []
+                set_grayscale_bucket(session, "post_measurements", [], merged=False)
                 session["step"] = "post_grayscale"
             elif step == "post_grayscale":
                 done, _missing = grayscale_levels_covered(
@@ -2380,6 +2479,7 @@ class SessionStore:
                     grayscale_levels,
                     session.get("signal_range", "auto"),
                     session.get("code_scale", "8bit"),
+                    detect_sessions="post_measurements" not in merged_buckets,
                 )
                 if done < len(grayscale_levels):
                     raise HTTPException(
@@ -2600,13 +2700,29 @@ class SessionStore:
                 )
             counts: Dict[str, int] = {}
             duplicates_skipped = 0
-            target_gray_bucket = _gray_bucket_for_step(session.get("step"))
             # Buckets that accumulate measurements across imports (not cleared per step)
             append_mode_buckets = {"wb_measurements", "gamma_measurements", "cms_measurements", "lum_measurements"}
+            gray_levels = grayscale_levels_for_ramp(
+                session.get("grayscale_ramp_steps", 11)
+            )
+            signal_range = session.get("signal_range", "auto")
+            code_scale = session.get("code_scale", "8bit")
             for key, meas_dicts in bucket_map.items():
-                if key == target_gray_bucket and meas_dicts:
-                    session[key] = []
-                if key in append_mode_buckets:
+                if key in ("pre_measurements", "post_measurements"):
+                    if not meas_dicts:
+                        continue
+                    incoming = [deserialize_measurement(item) for item in meas_dicts]
+                    merged, did_merge = merge_grayscale_measurements(
+                        session.get(key) or [],
+                        incoming,
+                        gray_levels,
+                        signal_range=signal_range,
+                        code_scale=code_scale,
+                        already_merged=key in (session.get("merged_grayscale_buckets") or ()),
+                    )
+                    set_grayscale_bucket(session, key, merged, did_merge)
+                    counts[key] = len(incoming)
+                elif key in append_mode_buckets:
                     measurements = session.setdefault(key, [])
                     existing_signatures = {
                         _measurement_signature(m) for m in measurements

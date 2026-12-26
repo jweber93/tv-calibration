@@ -336,7 +336,10 @@ def get_phase_measurements(session: dict) -> list:
             detect_sessions=False,
         )
 
-    selected = _latest_by_patch(_latest_pass(bucket))
+    if key in (session.get("merged_grayscale_buckets") or ()):
+        selected = _latest_by_patch(bucket)
+    else:
+        selected = _latest_by_patch(_latest_pass(bucket))
     if step == "suggested_patches":
         cms = session.get("cms_measurements") or []
         selected += latest_cms_measurements(cms).values()
@@ -386,9 +389,11 @@ def get_phase_references(session: dict, measurements: list) -> dict:
 def get_phase_patch_count(session: dict):
     """Patches that make the current step complete; None keeps the sweep heuristic."""
     from .profiles import TV_PROFILES
-    from .session import gamma_levels_for_session
+    from .session import gamma_levels_for_session, grayscale_levels_for_ramp
 
     step = session.get("step")
+    if step in ("pre_grayscale", "post_grayscale", "report"):
+        return len(grayscale_levels_for_ramp(session.get("grayscale_ramp_steps", 11)))
     if step == "luminance":
         return 1
     if step == "white_balance":
@@ -399,6 +404,105 @@ def get_phase_patch_count(session: dict):
         profile = TV_PROFILES.get(session.get("tv_key"))
         return len(profile.CMS_COLOURS) if profile else None
     return None
+
+
+def get_phase_completeness(session: dict) -> tuple[bool, str]:
+    """Return ``(complete, detail)`` for the session's current step (#823).
+
+    Mirrors the completion rules enforced by ``step_quality`` and ``next_step``
+    so ``/next-settings`` never emits ``converged`` on a partial pass while the
+    quality gate fails and ``/next`` rejects with 400.
+    """
+    from .profiles import TV_PROFILES
+    from .session import (
+        gamma_levels_for_session,
+        grayscale_levels_covered,
+        grayscale_levels_for_ramp,
+        latest_cms_measurements,
+        latest_gamma_pass,
+        latest_wb_measurements,
+    )
+
+    step = session.get("step")
+    signal_range = session.get("signal_range", "auto")
+    code_scale = session.get("code_scale", "8bit")
+
+    if step in ("pre_grayscale", "post_grayscale", "report", "suggested_patches"):
+        key = "pre_measurements" if step == "pre_grayscale" else "post_measurements"
+        bucket = session.get(key) or []
+        levels = grayscale_levels_for_ramp(session.get("grayscale_ramp_steps", 11))
+        run = (
+            bucket
+            if key in (session.get("merged_grayscale_buckets") or ())
+            else _latest_pass(bucket)
+        )
+        done, missing = grayscale_levels_covered(
+            run,
+            levels,
+            signal_range=signal_range,
+            code_scale=code_scale,
+            detect_sessions=False,
+        )
+        total = len(levels)
+        if done < total:
+            missing_str = ", ".join(f"{lvl}%" for lvl in missing)
+            return (
+                False,
+                f"Ramp incomplete: {done}/{total} levels covered (missing {missing_str}).",
+            )
+        return True, ""
+
+    if step == "luminance":
+        if not session.get("lum_measurements"):
+            return (
+                False,
+                "Luminance incomplete: 0/1 readings (take a 100% white reading first).",
+            )
+        return True, ""
+
+    if step == "white_balance":
+        latest_wb = latest_wb_measurements(session.get("wb_measurements") or [])
+        missing_roles = [role for role in ("gain", "offset") if not latest_wb.get(role)]
+        if missing_roles:
+            done = 2 - len(missing_roles)
+            return (
+                False,
+                f"White balance incomplete: {done}/2 readings (missing {', '.join(missing_roles)}).",
+            )
+        return True, ""
+
+    if step == "gamma":
+        gamma_levels = gamma_levels_for_session(session)
+        latest = latest_gamma_pass(
+            _latest_pass(session.get("gamma_measurements") or []),
+            gamma_levels,
+            signal_range,
+            code_scale,
+            detect_sessions=False,
+        )
+        if len(latest) < len(gamma_levels):
+            return (
+                False,
+                f"Gamma pass incomplete: {len(latest)}/{len(gamma_levels)} levels measured.",
+            )
+        return True, ""
+
+    if step == "color_tuner":
+        profile = TV_PROFILES.get(session.get("tv_key"))
+        if profile:
+            expected = set(profile.CMS_COLOURS)
+            latest_cms = latest_cms_measurements(session.get("cms_measurements") or [])
+            present = expected & set(latest_cms)
+            if len(present) < len(expected):
+                missing_colours = sorted(expected - present)
+                return (
+                    False,
+                    f"Color tuner incomplete: {len(present)}/{len(expected)} colors "
+                    f"(missing {', '.join(missing_colours)}).",
+                )
+        return True, ""
+
+    return True, ""
 
 
 def atomic_write_text(path: Path, text: str) -> None:
