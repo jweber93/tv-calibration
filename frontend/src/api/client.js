@@ -93,7 +93,7 @@ export const api = {
   // Bridge
   getBridgeStatus: (url)      => api.get(`/api/bridge/status?url=${encodeURIComponent(url)}`),
   saveBridgeUrl:   (url)      => api.post('/api/bridge/url', { url }),
-  triggerMeasure:  (url)      => api.post('/api/bridge/measure', { url }),
+  triggerMeasure:  (url, sid) => api.post('/api/bridge/measure', { url, session_id: sid }),
 
   // ArgyllCMS instrument (backend="argyll" only)
   getArgyllInstruments: ()    => api.get('/api/zro/bridge/instruments'),

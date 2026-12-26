@@ -428,7 +428,9 @@ export function useSession() {
 
   async function triggerMeasure() {
     await ensureDogegenReady();
-    return api.triggerMeasure(bridgeUrl);
+    const result = await api.triggerMeasure(bridgeUrl, session?.id);
+    if (result?.session) setSession(result.session);
+    return result;
   }
 
   async function saveDogegenConfig(config) {

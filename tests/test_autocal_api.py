@@ -2,7 +2,7 @@
 import json
 import threading
 import time
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 from fastapi.testclient import TestClient
@@ -1833,3 +1833,118 @@ class TestAutocalInitialValues:
             client.post(f"/api/session/{sid}/autocal/stop")
             _wait_until(lambda: sid not in server_module._autocal_loops)
             server_module._autocal_unsubscribe(sid, ev_queue)
+
+
+class TestAutocalArgyllReadings:
+    """One colour completes on bridge readings alone, with no CSV import (#838)."""
+
+    def _run(self, client, session_id, shown):
+        server_module.store.get(session_id)["step"] = "color_tuner"
+        server_module._zro_bridge.set("http://bridge.invalid:7070")
+        target = server_module.store.get(session_id)["target"]
+        x, y = target_xy_for_colour(target, shown)
+        nits = target_nits_for_colour(target, shown)
+        resp = MagicMock()
+        resp.json.return_value = {
+            "ok": True, "method": "argyll", "x": x, "y": y,
+            "X": x * nits / y, "Y": nits, "Z": (1 - x - y) * nits / y,
+        }
+        with patch("server.httpx.post", return_value=resp):
+            started = client.post(
+                f"/api/session/{session_id}/autocal/run",
+                json={"colours": ["Red"], "apply_mode": "manual", "max_iterations": 1},
+            )
+            assert started.status_code == 200
+            assert _wait_until(lambda: session_id in server_module._autocal_last_run)
+        return server_module._autocal_last_run[session_id]
+
+    def test_colour_completes(self, client, session_id):
+        run = self._run(client, session_id, "Red")
+        assert run["colours"]["Red"]["converged"] is True
+        cms = server_module.store.get(session_id)["cms_measurements"]
+        assert [m.label for m in cms] == ["Red"]
+
+    def test_wrong_patch_pauses_until_the_right_one_is_shown(self, client, session_id):
+        server_module.store.get(session_id)["step"] = "color_tuner"
+        server_module._zro_bridge.set("http://bridge.invalid:7070")
+        target = server_module.store.get(session_id)["target"]
+        shown = {"colour": "Red"}
+
+        def bridge(*_args, **_kwargs):
+            x, y = target_xy_for_colour(target, shown["colour"])
+            nits = target_nits_for_colour(target, shown["colour"])
+            resp = MagicMock()
+            resp.json.return_value = {
+                "ok": True, "method": "argyll", "x": x, "y": y,
+                "X": x * nits / y, "Y": nits, "Z": (1 - x - y) * nits / y,
+            }
+            return resp
+
+        events = server_module._autocal_subscribe(session_id)
+        with patch("server.httpx.post", side_effect=bridge):
+            client.post(
+                f"/api/session/{session_id}/autocal/run",
+                json={"colours": ["Red", "Green"], "apply_mode": "manual", "max_iterations": 1},
+            )
+            assert _wait_for_autocal_waiting(events)  # Red is still on screen
+            shown["colour"] = "Green"
+            client.post(f"/api/session/{session_id}/autocal/confirm")
+            assert _wait_until(lambda: session_id in server_module._autocal_last_run)
+        run = server_module._autocal_last_run[session_id]
+        assert [run["colours"][c]["converged"] for c in ("Red", "Green")] == [True, True]
+        cms = server_module.store.get(session_id)["cms_measurements"]
+        assert [m.label for m in cms] == ["Red", "Green"]
+
+    @pytest.mark.parametrize("how", ["stop", "leave_step"])
+    def test_ending_the_patch_wait_cancels_cleanly(self, client, session_id, how):
+        server_module.store.get(session_id)["step"] = "color_tuner"
+        server_module._zro_bridge.set("http://bridge.invalid:7070")
+        target = server_module.store.get(session_id)["target"]
+        x, y = target_xy_for_colour(target, "Red")
+        nits = target_nits_for_colour(target, "Red")
+        resp = MagicMock()
+        resp.json.return_value = {
+            "ok": True, "method": "argyll", "x": x, "y": y,
+            "X": x * nits / y, "Y": nits, "Z": (1 - x - y) * nits / y,
+        }
+        events = server_module._autocal_subscribe(session_id)
+        with patch("server.httpx.post", return_value=resp):
+            client.post(
+                f"/api/session/{session_id}/autocal/run",
+                json={"colours": ["Red", "Green"], "apply_mode": "manual"},
+            )
+            assert _wait_for_autocal_waiting(events)  # Green asked for, Red shown
+            if how == "stop":
+                client.post(f"/api/session/{session_id}/autocal/stop")
+            else:
+                server_module.store.get(session_id)["step"] = "post_grayscale"
+            assert _wait_until(lambda: session_id not in server_module._autocal_loops)
+        run = server_module._autocal_last_run[session_id]
+        assert run["cancelled"] is True and "error" not in run
+        assert list(run["colours"]) == ["Red", "Green"]
+        assert run["colours"]["Green"]["reason"] == "cancelled"
+        cms = server_module.store.get(session_id)["cms_measurements"]
+        assert [m.label for m in cms] == ["Red"]
+
+    def test_leaving_color_tuner_during_a_read_cancels_cleanly(self, client, session_id):
+        server_module.store.get(session_id)["step"] = "color_tuner"
+        server_module._zro_bridge.set("http://bridge.invalid:7070")
+
+        def leave(*_args, **_kwargs):
+            server_module.store.get(session_id)["step"] = "post_grayscale"
+            resp = MagicMock()
+            resp.json.return_value = {
+                "ok": True, "method": "argyll", "x": 0.64, "y": 0.33,
+                "X": 40.0, "Y": 21.0, "Z": 2.0,
+            }
+            return resp
+
+        with patch("server.httpx.post", side_effect=leave):
+            client.post(
+                f"/api/session/{session_id}/autocal/run",
+                json={"colours": ["Red"], "apply_mode": "manual"},
+            )
+            assert _wait_until(lambda: session_id in server_module._autocal_last_run)
+        run = server_module._autocal_last_run[session_id]
+        assert run["cancelled"] is True and "error" not in run
+        assert server_module.store.get(session_id)["cms_measurements"] == []

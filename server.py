@@ -74,6 +74,7 @@ from calibrator.file_watcher import (
     get_status as _fw_status,
     start_watching as _fw_start,
     stop_watching as _fw_stop,
+    _broadcast_event as _fw_broadcast,
     subscribe as _fw_subscribe,
     unsubscribe as _fw_unsubscribe,
 )
@@ -88,6 +89,7 @@ from calibrator.reports import (
 )
 from calibrator.osd import translate_from_adjustment_plan as _osd_translate
 from calibrator.session import (
+    PatchMismatch,
     cms_patches as _cms_patches,
     cv as _cv,
     MODE_OPTIONS,
@@ -117,7 +119,7 @@ from calibrator.autocal_apply import (
     MeasurementSource,
     ManualApplyTarget,
 )
-from calibrator.autocal_loop import AutocalLoop, CONTROL_CANONICAL_NAME, admit_cms_controls
+from calibrator.autocal_loop import AutocalCancelled, AutocalLoop, CONTROL_CANONICAL_NAME, admit_cms_controls
 
 logger = logging.getLogger(__name__)
 
@@ -684,6 +686,7 @@ class ZroBridgeInstrumentBody(BaseModel):
 
 class ZroBridgeMeasureBody(BaseModel):
     url: Optional[str] = None
+    session_id: Optional[str] = None
 
 
 class WatchConfigBody(BaseModel):
@@ -1047,11 +1050,11 @@ def _autocal_broadcast(sid: str, payload: Dict[str, Any]) -> None:
 
 
 class _SessionCmsMeasurementSource(MeasurementSource):
-    """Triggers a ZRO Bridge measurement, then waits for the watch-folder
-    import pipeline to land a new CMS measurement for this colour on the
-    session — the bridge itself only fires the meter, it does not return
-    a parsed reading synchronously (see docs/autocal-roadmap.md Item 3's
-    note on RGB-ignored `/measure/sequence` for the same limitation)."""
+    """Triggers a ZRO Bridge measurement and returns the new CMS reading.
+
+    The ArgyllCMS backend answers with the reading itself, which is saved and
+    returned. Other backends only fire ColourSpace, so wait for the
+    watch-folder import to land a measurement for this colour (#838)."""
 
     def __init__(
         self,
@@ -1062,14 +1065,39 @@ class _SessionCmsMeasurementSource(MeasurementSource):
         self.sid = sid
         self.timeout = timeout
         self.poll_interval = poll_interval
+        # Asks the user to show the right patch; returns False if the run stops.
+        self.wait_for_patch: Optional[Callable[[str, str], bool]] = None
+        self.cancelled: Callable[[], bool] = lambda: False
 
     def measure(self, patch: Patch) -> Any:
         import time as _time
 
         colour = patch.label
-        session = store.get(self.sid)
-        seen_before = len(session.get("cms_measurements", []))
-        _trigger_bridge_measure()
+        while True:
+            session = store.get(self.sid)
+            seen_before = len(session.get("cms_measurements", []))
+            step = session.get("step")
+            response = _trigger_bridge_measure(read_timeout=self.timeout)
+            left_tuner = step == "color_tuner" and (
+                (_sessions.get(self.sid) or {}).get("step") != step
+            )
+            if self.cancelled() or left_tuner:
+                raise AutocalCancelled
+            if not _has_reading(response):
+                break
+            try:
+                measurement = _save_bridge_reading(
+                    self.sid, response, step=step, colour=colour
+                )
+            except PatchMismatch as exc:
+                # The meter cannot change the patch (#540): pause for the user.
+                if not self.wait_for_patch:
+                    raise
+                if not self.wait_for_patch(colour, str(exc)):
+                    raise AutocalCancelled from exc
+                continue
+            _maybe_trigger_llm(self.sid, store.get(self.sid))
+            return measurement
         deadline = _time.monotonic() + self.timeout
         while _time.monotonic() < deadline:
             session = store.get(self.sid)
@@ -3073,17 +3101,27 @@ def save_prefs_endpoint(req: PrefsReq):
     return {"ok": True, **get_prefs()}
 
 
-def _trigger_bridge_measure(url: Optional[str] = None) -> Dict[str, Any]:
+def _trigger_bridge_measure(
+    url: Optional[str] = None, read_timeout: float = 0.0
+) -> Dict[str, Any]:
     target_url = url if (url is not None and url.strip()) else _zro_bridge.get()
     if not target_url:
         raise HTTPException(
             400,
             'ZRO Bridge URL not configured.  Set ZRO_BRIDGE_URL env var or POST /api/zro/bridge/config { "url": "http://<windows-pc>:7070" }',
         )
+    # The argyll backend replies only after the meter read (up to 20 s by default).
+    timeout = httpx.Timeout(
+        max(_ZRO_PATCH_ALLOWANCE_S, read_timeout), connect=_ZRO_CONNECT_TIMEOUT_S
+    )
     try:
-        resp = httpx.post(f"{target_url}/measure", timeout=_ZRO_BRIDGE_TIMEOUT)
+        resp = httpx.post(f"{target_url}/measure", timeout=timeout)
         resp.raise_for_status()
         return resp.json()
+    except httpx.ConnectTimeout:
+        raise HTTPException(502, f"Cannot reach ZRO Bridge at {target_url}")
+    except httpx.TimeoutException:
+        raise HTTPException(504, "ZRO Bridge timed out while measuring; check the meter.")
     except httpx.ConnectError:
         raise HTTPException(
             502,
@@ -3095,11 +3133,55 @@ def _trigger_bridge_measure(url: Optional[str] = None) -> Dict[str, Any]:
         raise HTTPException(500, f"ZRO Bridge proxy error: {exc}")
 
 
+def _has_reading(response: Any) -> bool:
+    """True when the bridge answered with a reading (ArgyllCMS), not just a trigger."""
+    return isinstance(response, dict) and (
+        response.get("method") == "argyll" or any(k in response for k in ("X", "Y", "Z"))
+    )
+
+
+def _save_bridge_reading(
+    sid: str, response: Dict[str, Any], *, step: str, colour: Optional[str] = None
+) -> Any:
+    """Validate and save a bridge reading; raises ``ValueError`` if not saved."""
+    reading = _checked_reading(response)
+    if not reading.get("ok") or not all(k in reading for k in ("X", "Y", "Z", "x", "y")):
+        raise ValueError(reading.get("error") or "Meter returned an invalid reading")
+    measurement = store.import_meter_reading(sid, reading, step=step, colour=colour)
+    _fw_broadcast({"type": "session_updated"})  # refreshes /events/{sid} clients
+    return measurement
+
+
 @app.post("/api/zro/trigger")
 @app.post("/api/bridge/measure")
 def zro_trigger(body: ZroBridgeMeasureBody = Body(default_factory=dict)):
+    """Trigger one measurement.
+
+    With ``session_id``, a reading returned by the bridge is saved to that
+    session and the reply carries ``saved`` plus ``session`` or ``reason``.
+    """
     url_val = body.get("url") if isinstance(body, dict) else getattr(body, "url", None)
-    return _trigger_bridge_measure(url_val)
+    sid = body.get("session_id") if isinstance(body, dict) else getattr(body, "session_id", None)
+    step = store.get(sid).get("step") if sid else None
+    response = _trigger_bridge_measure(url_val)
+    if not _has_reading(response):
+        return response
+    # NaN/inf cannot be serialised into the reply, so bad values are stripped.
+    reading = _checked_reading(response)
+    if not sid:
+        return reading
+    try:
+        measurement = _save_bridge_reading(sid, response, step=step)
+    except ValueError as exc:
+        return {**reading, "saved": False, "reason": str(exc)}
+    session = store.get(sid)
+    _maybe_trigger_llm(sid, session)
+    return {
+        **reading,
+        "saved": True,
+        "label": measurement.label,
+        "session": _session_view(session),
+    }
 
 
 # ── Autocal: guided closed-loop measure → correct → apply → re-measure ───────
@@ -3424,6 +3506,22 @@ def _run_autocal_background(
             pending_manual.clear()
         return confirmed
 
+    def wait_for_patch(colour: str, message: str) -> bool:
+        on_waiting_data = {"colour": colour, "iteration": 0, "message": message}
+        confirm_event.clear()
+        _autocal_broadcast(sid, {"event": "autocal_waiting", "data": on_waiting_data})
+        def on_tuner() -> bool:
+            return (_sessions.get(sid) or {}).get("step") == "color_tuner"
+
+        # Leaving Color Tuner unmounts the prompt, so end the run.
+        while not loop.cancelled and on_tuner():
+            if confirm_event.wait(timeout=1.0):
+                confirm_event.clear()
+                return not loop.cancelled and on_tuner()
+        return False
+
+    loop.measurement_source.cancelled = lambda: loop.cancelled
+    loop.measurement_source.wait_for_patch = wait_for_patch
     loop.on_iteration = on_iteration
     loop.on_waiting = on_waiting
     loop.confirm_step = confirm_step

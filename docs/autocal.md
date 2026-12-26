@@ -4,7 +4,7 @@ Autocal repeats the Color Tuner cycle for each color: measure, calculate a corre
 
 ## Before You Start
 
-Autocal triggers each reading through the [ZRO Bridge](measurement-hardware.md#zro-bridge) and waits for the matching CSV import. You need:
+Autocal triggers each reading through the [ZRO Bridge](measurement-hardware.md#zro-bridge). The `argyll` backend returns the reading directly; see its [limits](measurement-hardware.md#argyllcms-backend). The other backends trigger ColourSpace, and Autocal waits for the matching CSV import. For the ColourSpace route you need:
 
 - the bridge running with the `pyautogui` backend
 - Auto-Watch pointed at the ColourSpace export folder

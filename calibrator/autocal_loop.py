@@ -48,6 +48,10 @@ def admit_cms_controls(
     ]
 
 
+class AutocalCancelled(Exception):
+    """Raised by a measurement source when the run stops mid-measurement."""
+
+
 @dataclass
 class IterationEvent:
     colour: str
@@ -196,7 +200,11 @@ class AutocalLoop:
             if self._cancel.is_set():
                 return ColourResult(colour, iteration - 1, False, "cancelled", last_de, history)
 
-            measurement: Measurement = self.measurement_source.measure(patch)
+            try:
+                measurement: Measurement = self.measurement_source.measure(patch)
+            except AutocalCancelled:
+                self._cancel.set()
+                return ColourResult(colour, iteration - 1, False, "cancelled", last_de, history)
             last_de = self._delta_e(measurement, colour)
             if last_de is not None and last_de < QG_CMS_DE_THRESHOLD:
                 return ColourResult(colour, iteration - 1, True, "quality gate met", last_de, history)
@@ -236,7 +244,11 @@ class AutocalLoop:
                     return ColourResult(colour, iteration, False, "cancelled", last_de, history)
 
         # One final measurement to report the ΔE the loop actually ended on.
-        final_measurement = self.measurement_source.measure(patch)
+        try:
+            final_measurement = self.measurement_source.measure(patch)
+        except AutocalCancelled:
+            self._cancel.set()
+            return ColourResult(colour, self.max_iterations, False, "cancelled", last_de, history)
         last_de = self._delta_e(final_measurement, colour)
         converged = last_de is not None and last_de < QG_CMS_DE_THRESHOLD
         reason = "quality gate met" if converged else "max_iterations reached"

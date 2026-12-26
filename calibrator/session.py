@@ -20,6 +20,7 @@ from calcore.models import (
     DV_TARGET,
     HDR10_TARGET,
     Measurement,
+    Patch,
     SDR_TARGET,
 )
 from calcore.eotf import bt1886_eotf, pq_target_nits
@@ -2043,6 +2044,52 @@ def repass_phase_used(session: Dict[str, Any], step: str) -> int:
 MAX_SEQUENCE_READINGS = 1000
 
 
+_MIN_COLOUR_CHROMA_UV = 0.035
+# A colour needs this share of its target's chroma, so a tinted white is not Blue.
+_MIN_COLOUR_CHROMA_SHARE = 0.35
+# Rec.709 hues sit within 13 degrees of BT.2020; further off is not that patch.
+_MAX_COLOUR_HUE_ERROR = math.radians(20)
+
+
+class PatchMismatch(ValueError):
+    """The reading does not look like the patch it was expected to be."""
+
+
+def _identify_colour(x: float, y: float, target: CalibrationTarget) -> str:
+    """Name the colour patch behind chromaticity (x, y), or ``"White"``.
+
+    Matches by hue angle around the white point in CIE u'v', so a panel that
+    covers less than the target gamut (P3 or Rec.709 against BT.2020) still
+    reads as the right colour. Plain xy distance calls such a green yellow.
+    """
+    def uv(point):
+        px, py = point
+        d = -2 * px + 12 * py + 3
+        return 4 * px / d, 9 * py / d
+
+    white = uv(target.white_point_xy)
+
+    def hue(point):
+        u, v = uv(point)
+        return math.atan2(v - white[1], u - white[0])
+
+    chroma = math.dist(uv((x, y)), white)
+    if chroma < _MIN_COLOUR_CHROMA_UV:
+        return "White"
+    seen = hue((x, y))
+
+    def hue_error(name):
+        return abs(math.remainder(
+            seen - hue(target_xy_for_colour(target, name)), math.tau
+        ))
+
+    name = min(CMS_PATCHES, key=hue_error)
+    if hue_error(name) > _MAX_COLOUR_HUE_ERROR:
+        return "an unknown colour"
+    wanted = math.dist(uv(target_xy_for_colour(target, name)), white)
+    return name if chroma >= _MIN_COLOUR_CHROMA_SHARE * wanted else "White"
+
+
 class SessionStore:
     def __init__(
         self,
@@ -2833,6 +2880,77 @@ class SessionStore:
             session.setdefault("zro_imports", []).append(import_meta)
             self.save_session(sid)
         return session, import_meta
+
+    def import_meter_reading(
+        self,
+        sid: str,
+        reading: Dict[str, Any],
+        *,
+        step: str,
+        colour: Optional[str] = None,
+    ) -> Measurement:
+        """Save a reading returned by the meter itself (ArgyllCMS, #838).
+
+        Nothing displays a chosen patch for the meter (#540), so the colour is
+        identified from the reading's hue. Saturation and brightness levels,
+        and therefore grayscale levels, cannot be told apart that way, so only
+        colour patches in the Color Tuner step are saved.
+
+        *step* is the session step when the read was triggered; *colour*, when
+        given, is the patch the caller expects. Raises ``ValueError`` with a
+        user-facing reason when nothing is saved (``PatchMismatch`` when the
+        wrong patch appears to be on screen).
+        """
+        from .csv_adapter import patches_to_session_buckets
+
+        X, Y, Z, x, y = (float(reading[k]) for k in ("X", "Y", "Z", "x", "y"))
+        if not (Y > 0 and x > 0 and y > 0):
+            raise ValueError("Meter returned no light; reading not saved.")
+        if X < 0 or Z < 0 or x + y >= 1:
+            raise ValueError("Meter returned an impossible colour; reading not saved.")
+
+        with self._lock:
+            session = self.get(sid)
+            if session.get("step") != step:
+                raise ValueError("The session step changed during the read; reading not saved.")
+            if step != "color_tuner":
+                raise ValueError(
+                    "Meter readings are only saved in the Color Tuner step; "
+                    "import a CSV for this step."
+                )
+            target = session["target"]
+            signal_range = session.get("signal_range", "auto")
+            code_scale = session.get("code_scale", "8bit")
+            patches = cms_patches(signal_range, code_scale)
+            seen = _identify_colour(x, y, target)
+            if seen not in patches or (colour is not None and seen != colour):
+                expected = colour or "a colour"
+                raise PatchMismatch(
+                    f"Reading looks like {seen}, not {expected}; display the patch "
+                    "and measure again."
+                )
+            r, g, b = patches[seen]
+            patch = Patch(
+                label=seen, r_target=r, g_target=g, b_target=b,
+                meas_xyz=(X, Y, Z), meas_yxy=(Y, x, y), kind="color",
+            )
+            session, _ = self._locked_import(
+                sid=sid,
+                filename="ArgyllCMS reading",
+                bucket_map=patches_to_session_buckets(
+                    [patch], target, step, signal_range, code_scale
+                ),
+                step_warnings=[],
+                import_warnings=[],
+                total_rows=1,
+                sessions_detected=1,
+                colour_sessions=1,
+                grayscale_sessions=0,
+                session_breaks=0,
+                unknown_rows=0,
+                raw_rows=[],
+            )
+            return session["cms_measurements"][-1]
 
     def import_zro_bytes(
         self,
