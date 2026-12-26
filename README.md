@@ -88,7 +88,7 @@ Nothing is required for a first run. These environment variables cover the commo
 | `DOGEGEN_AGENT_URL` | empty | [Dogegen agent](docs/measurement-hardware.md#dogegen) on another PC; overrides `DOGEGEN_PATH` |
 | `TVCAL_HISTORY_DIR` | `.calibration-history` | Where per-TV history is stored |
 
-Bridge, Dogegen and AI settings can also be changed in the app. They are saved to `.prefs/.prefs.json`, which overrides the environment variables.
+Bridge and Dogegen settings can also be changed in the app. Saved values in `.prefs/.prefs.json` override the environment variables. The [AI assistant](docs/ai-assistant.md) is set up only in the app.
 
 ## Quick Start
 
@@ -124,6 +124,8 @@ ColourSpace patch lists for HDR10 are in [`tools/reference/`](tools/reference/).
 | Post-Cal Grayscale | Repeat the ramp to verify | Every ramp level measured |
 | Report | Review and export | |
 
+The sidebar also lists **Patch Optimizer** before Report. It is optional and needs an AI model: the workflow goes straight to Report, and you can go back to it from there.
+
 Completed steps stay clickable, so you can go back. Color Tuner can be skipped if you have not measured any colors.
 
 ## Supported TVs
@@ -151,6 +153,7 @@ A TV needs a profile before you can select it. To add one, write a `_build_<mode
 | [Windows Companion](tools/windows-companion-tools/README.md) | One executable for the ZRO Bridge and Dogegen agent |
 
 <a id="full-split-host-math--ui-in-docker-spectrometer--dogegen-on-a-windows-pc"></a>
+<a id="dogegen-same-host-vs-split-host"></a>
 
 **Server on one machine, meter and Dogegen on a Windows PC?** See [Full Split-Host](docs/docker.md#full-split-host).
 

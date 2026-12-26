@@ -99,7 +99,7 @@ flowchart LR
     Z -->|"CSV over SMB"| C
 ```
 
-1. **Start both services on the Windows PC.** Download `windows-companion-tools.zip` from [Releases](https://github.com/jweber93/tv-calibration/releases) and follow the [Windows Companion instructions](../tools/windows-companion-tools/README.md). To run from source instead, use `tools/windows-companion-tools/start.bat` with Python 3.10 or later.
+1. **Start both services on the Windows PC.** Download `windows-companion-tools.zip` from [Releases](https://github.com/jweber93/tv-calibration/releases) and follow the [Windows Companion instructions](../tools/windows-companion-tools/README.md). To run from source instead, use `tools/windows-companion-tools/start.bat` with Python 3.10 or later. If ColourSpace runs on the same PC, first change the [agent's Resolve port settings](measurement-hardware.md#dogegen).
 
 2. **Check both from the Docker host:**
 
@@ -123,6 +123,7 @@ ADB control is not available in the container, because the image does not includ
 | "Watch path must be within allowed directory" | Set `WATCH_ROOT` to the mounted folder or one of its parents. |
 | "Cannot reach ZRO Bridge" or "Dogegen agent unreachable" | Repeat the `curl` checks from the Docker host. Allow inbound TCP 7070 and 7071 in Windows Firewall. |
 | An environment variable seems to be ignored | A URL saved in the app overrides it. Change it in the app. |
+| ColourSpace cannot connect to Dogegen | Check the agent's [Resolve port settings](measurement-hardware.md#dogegen). |
 | The bridge is reachable but measuring fails | Make sure `backend` in `bridge.json` matches the software you are running. |
 | A Tailscale MagicDNS name does not resolve in the container | Use the PC's Tailscale IP, or add `--dns=100.100.100.100` to the container's arguments. |
 | Sessions disappear after an update | Mount the three `/app/.*` paths listed under [Standalone Container](#standalone-container). |

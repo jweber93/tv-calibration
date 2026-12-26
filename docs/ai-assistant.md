@@ -11,7 +11,11 @@ An optional language model can explain results and suggest the next adjustment. 
 
 ## Connect a Model
 
-On the Prepare page, open **AI Assistant**, enter the endpoint, model and API key, then choose **Test connection**. Any endpoint that accepts OpenAI-style chat completions should work.
+On the Prepare page, open **AI Assistant**, enter the endpoint, model and API key, then choose **Save**. Any endpoint that accepts OpenAI-style chat completions should work.
+
+**Test connection** checks the values without saving them, and clears the API key field. Enter the key again before you save.
+
+The endpoint and model carry over to new sessions. The API key does not, so enter it for each session.
 
 | Provider | Endpoint | Model |
 | --- | --- | --- |
@@ -22,7 +26,7 @@ On the Prepare page, open **AI Assistant**, enter the endpoint, model and API ke
 
 The server makes these requests, not your browser. If the server runs in a container, `localhost` means that container.
 
-The web app does not read `LITELLM_ENDPOINT` or `LITELLM_MODEL`, although the Compose file and Unraid template set them. Enter the values in the app. The [command line](cli-and-api.md#command-line) uses its own `TVCAL_LLM_*` variables.
+The web app does not read `LITELLM_ENDPOINT` or `LITELLM_MODEL`, although the Compose file and Unraid template set them. It also ignores the template's `OPENROUTER_API_KEY`; only the LiteLLM proxy uses that variable. Enter the values in the app. The [command line](cli-and-api.md#command-line) uses its own `TVCAL_LLM_*` variables.
 
 ## LiteLLM Proxy
 
@@ -72,7 +76,7 @@ Guidance uses only the current step's readings:
 - Grayscale ramps use the latest pass. Partial re-measurements are not blended with an older pass.
 - White balance uses the latest gain and offset readings. Color Tuner uses the latest reading of each color.
 - Before the first luminance reading, the luminance step uses the pre-calibration ramp.
-- `llm/run` and `suggested-patches` return `400` if the current step has no measurements.
+- `llm/run`, `suggested-patches` and `next-settings` return `400` if the current step has no measurements.
 
 ## What Is Sent
 

@@ -73,6 +73,9 @@ The app starts Dogegen when you choose **Start** in the card, or when you choose
 
 Recommended HDR10 path: ST2084 Rec.2020, 10 bpc, RGB 4:4:4 Full, a 10% window on black, Full range and the 21-step ramp.
 
+> [!IMPORTANT]
+> When the Dogegen agent and ColourSpace run on the same PC, both use port 20002 by default. If the agent gets it, ColourSpace cannot control Dogegen. In `agent.json`, set `resolve_host` to `127.0.0.1` and `resolve_listen_port` to an unused port such as `20003`, then restart the agent.
+
 The agent can also display a single RGB patch without ColourSpace, through its [`POST /patch`](../tools/dogegen-agent/README.md#post-patch) endpoint. The app does not call that endpoint yet.
 
 ## LightSpace Connect
@@ -90,8 +93,8 @@ Set these on the Prepare page. A wrong signal range shifts every stimulus level 
 
 | Setting | Options | Typical choice |
 | --- | --- | --- |
-| Grayscale Ramp | 11, 21 or 51 steps | 21 steps for Dogegen HDR10 |
+| Grayscale Ramp | 11 or 21 steps; 51 with LightSpace Connect's paid tier | 21 steps for Dogegen HDR10 |
 | Signal Range | Full or limited | Full for a PC with Dogegen; often limited for Apple TV |
-| Patch Code Scale | 8-bit or 10-bit | 10-bit for Dogegen HDR10 |
+| Patch Code Scale | 8-bit, or 10-bit with Full range only | 10-bit for Dogegen HDR10 |
 
 Patch lists for ColourSpace are in [`tools/reference/`](../tools/reference/).
