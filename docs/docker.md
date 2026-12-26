@@ -122,7 +122,7 @@ flowchart LR
     Z -->|"CSV over SMB"| C
 ```
 
-1. **Start both services on the Windows PC.** Download `windows-companion-tools.zip` from [Releases](https://github.com/jweber93/tv-calibration/releases) and follow the [Windows Companion instructions](../tools/windows-companion-tools/README.md). To run from source instead, use `tools/windows-companion-tools/start.bat` with Python 3.10 or later. If ColourSpace runs on the same PC, first change the [agent's Resolve port settings](measurement-hardware.md#dogegen).
+1. **Start both services on the Windows PC.** Download `windows-companion-tools.zip` from [Releases](https://github.com/jweber93/tv-calibration/releases) and follow the [Windows Companion instructions](../tools/windows-companion-tools/README.md). To run from source instead, use `tools/windows-companion-tools/start.bat` with Python 3.10 or later. If ColourSpace runs on the same PC, first set the agent's `resolve_host` to `127.0.0.1` in `agent.json` (see [measurement-hardware](measurement-hardware.md#dogegen)).
 
 2. **Check both from the Docker host:**
 

@@ -512,3 +512,30 @@ class TestPatchFullStack:
         finally:
             fake_dogegen.close()
             real_server.stop()
+
+
+class TestMainResolveListenerGating:
+    """#840: main() must not start the agent's own Resolve listener when
+    ``resolve_host`` points Dogegen at a remote target — doing so squats on
+    port 20002 and steals it from ColourSpace on a shared PC."""
+
+    def _run_main(self, monkeypatch, config):
+        monkeypatch.setattr(sys, "argv", ["agent.py", "--config", "unused.json"])
+        monkeypatch.setattr(agent, "load_config", lambda path: dict(config))
+        monkeypatch.setattr(agent.uvicorn, "run", lambda *a, **k: None)
+        started: list = []
+        server = MagicMock()
+        server.start.side_effect = lambda: started.append(True)
+        monkeypatch.setattr(agent, "_resolve_server", server)
+        agent.main()
+        return started
+
+    def test_listener_not_started_when_resolve_host_set(self, monkeypatch):
+        cfg = dict(agent.DEFAULT_CONFIG)
+        cfg["resolve_host"] = "192.168.1.5"
+        assert self._run_main(monkeypatch, cfg) == []
+
+    def test_listener_started_when_resolve_host_empty(self, monkeypatch):
+        cfg = dict(agent.DEFAULT_CONFIG)
+        cfg["resolve_host"] = ""
+        assert self._run_main(monkeypatch, cfg) == [True]
