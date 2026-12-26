@@ -728,6 +728,177 @@ def test_two_sequential_partial_remeasures_preserve_all_ramp_levels(client):
     assert gate["score"] == len(LEVELS)
 
 
+def test_partial_remeasure_at_nearby_code_replaces_stale_level(client, monkeypatch):
+    """Re-measuring 50% at code 130 (51%) replaces the stale 50% (128) reading (#827)."""
+    sid = _at(client, "post_grayscale")
+    bad_mid = (POST_RAMP[5][0], POST_RAMP[5][1], POST_RAMP[5][2], POST_RAMP[5][3], *TINT)
+    _import(client, sid, 20, [*POST_RAMP[:5], bad_mid, *POST_RAMP[6:]])
+    assert client.get(f"/api/session/{sid}/report").json()["post_cal"]["max_de"] > 2.0
+
+    # Code 130 decodes to 51.0% in 8-bit full range (1% off the 50% ramp level).
+    remeasured_50 = (130, 130, 130, 120.0 * (130 / 255) ** 2.2, *D65)
+    _import(client, sid, 21, [remeasured_50])
+
+    assert len(server.store.sessions[sid]["post_measurements"]) == len(LEVELS)
+
+    report = client.get(f"/api/session/{sid}/report").json()
+    assert len(report["post_cal"]["measurements"]) == len(LEVELS)
+    assert report["post_cal"]["max_de"] < 0.1
+
+    gate = client.get(f"/api/session/{sid}").json()["quality_gates"]["post_grayscale"]
+    assert gate["passed"] is True
+    assert gate["score"] == len(LEVELS)
+
+    seen = _spy_analyze(monkeypatch)
+    _fake_urlopen(monkeypatch)
+    pred = _next_settings(client, sid)
+    assert pred["source"] == "converged"
+    assert _rows(seen[-1].patches) == _expected([*POST_RAMP[:5], remeasured_50, *POST_RAMP[6:]])
+
+
+def test_partial_remeasure_keeps_off_ramp_level_separate(client):
+    """An off-ramp reading (75%) must not overwrite neighbouring 70%/80% ramp levels (#827)."""
+    sid = _at(client, "post_grayscale")
+    _import(client, sid, 20, POST_RAMP)
+
+    extra_75 = (191, 191, 191, 120.0 * (191 / 255) ** 2.2, *D65)
+    _import(client, sid, 21, [extra_75])
+
+    bucket_codes = sorted(m.stimulus_rgb[0] for m in server.store.sessions[sid]["post_measurements"])
+    assert len(bucket_codes) == len(LEVELS) + 1
+    assert LEVELS[7] in bucket_codes  # 70% preserved
+    assert 191 in bucket_codes  # 75% kept separately
+    assert LEVELS[8] in bucket_codes  # 80% preserved
+
+
+def test_partial_remeasure_code_3_preserves_black_endpoint(client):
+    """Near-black code 3 (1.2%) must not overwrite the 0% black reading (code 0) (#827)."""
+    sid = _at(client, "post_grayscale", black=BLACK)
+    assert server.store.sessions[sid]["signal_range"] == "full"
+    bt_ramp = [_bt1886(v, black=BLACK) for v in LEVELS]
+    _import(client, sid, 20, bt_ramp)
+
+    near_black = (3, 3, 3, 0.05, *D65)
+    _import(client, sid, 21, [near_black])
+
+    bucket = server.store.sessions[sid]["post_measurements"]
+    bucket_codes = sorted(m.stimulus_rgb[0] for m in bucket)
+    assert len(bucket_codes) == len(LEVELS) + 1
+    assert 0 in bucket_codes
+    assert 3 in bucket_codes
+    black_reading = next(m for m in bucket if m.stimulus_rgb[0] == 0)
+    assert black_reading.Y == pytest.approx(BLACK)
+
+
+def test_partial_remeasure_code_252_preserves_white_endpoint(client):
+    """Near-white code 252 (98.8%) must not overwrite the 100% white reading (code 255) (#827)."""
+    from calibrator.session import reference_peak_nits
+
+    sid = _at(client, "post_grayscale")
+    assert server.store.sessions[sid]["signal_range"] == "full"
+    # Distinct ramp peak (115 nits) proves reference_peak_nits reads the ramp, not target default.
+    ramp_115 = _ramp(115.0, 2.2, D65)
+    _import(client, sid, 20, ramp_115)
+
+    near_white = (252, 252, 252, 115.0 * (252 / 255) ** 2.2, *D65)
+    _import(client, sid, 21, [near_white])
+
+    session = server.store.sessions[sid]
+    bucket = session["post_measurements"]
+    bucket_codes = sorted(m.stimulus_rgb[0] for m in bucket)
+    assert len(bucket_codes) == len(LEVELS) + 1
+    assert 255 in bucket_codes
+    assert 252 in bucket_codes
+    assert reference_peak_nits(
+        session, SDR_TARGET, ramp=bucket, use_luminance_step=False
+    ) == pytest.approx(115.0)
+
+
+def test_merge_grayscale_slot_key_respects_ramp_spacing_and_signal_range():
+    """Slot matching snaps within tolerance and < half-step for 11/21/51-step & limited (#827)."""
+    from calibrator.session import grayscale_levels_for_ramp, merge_grayscale_measurements
+
+    # 21-step (5% spacing): 50% at 128 replaced by 130 (51.0%); 55% untouched.
+    levels_21 = grayscale_levels_for_ramp(21)
+    ramp_21 = [
+        _m(v, 120.0 * (v / 255) ** 2.2, f"2024-01-01T10:00:{i:02d}")
+        for i, v in enumerate(RAMP21)
+    ]
+    merged_21, did_merge = merge_grayscale_measurements(
+        ramp_21, [_m(130, 26.5, "2024-01-01T11:00:00")], levels_21, signal_range="full"
+    )
+    assert did_merge is True
+    assert len(merged_21) == 21
+    codes_21 = {m.stimulus_rgb[0] for m in merged_21}
+    assert 128 not in codes_21
+    assert 130 in codes_21
+    assert 140 in codes_21  # 55% intact
+
+    # 51-step (2% spacing): 50% at 128 replaced by 129 (50.6%, dist 0.6 < 1.0 half-step),
+    # while 130 (51.0%, exact midpoint between 50% and 52%) does not overwrite 50% or 52%.
+    levels_51 = grayscale_levels_for_ramp(51)
+    ramp_51_codes = [round(pct * 255 / 100) for pct in levels_51]
+    ramp_51 = [
+        _m(v, 120.0 * (v / 255) ** 2.2, f"2024-01-01T10:00:{i:02d}")
+        for i, v in enumerate(ramp_51_codes)
+    ]
+    merged_51, _ = merge_grayscale_measurements(
+        ramp_51, [_m(129, 26.0, "2024-01-01T11:00:00")], levels_51, signal_range="full"
+    )
+    assert len(merged_51) == 51
+    assert 128 not in {m.stimulus_rgb[0] for m in merged_51}
+    assert 129 in {m.stimulus_rgb[0] for m in merged_51}
+
+    merged_51_mid, _ = merge_grayscale_measurements(
+        ramp_51, [_m(130, 26.5, "2024-01-01T11:00:00")], levels_51, signal_range="full"
+    )
+    mid_codes = {m.stimulus_rgb[0] for m in merged_51_mid}
+    assert 128 in mid_codes and 133 in mid_codes and 130 in mid_codes
+
+    # Limited range 8-bit: 50% is code 126 (50.2%); 127 decodes to 50.7% (rounds to 51)
+    # and must still replace the 50% slot.
+    levels_11 = grayscale_levels_for_ramp(11)
+    lim_codes = [round(16 + pct / 100 * (235 - 16)) for pct in levels_11]
+    ramp_lim = [_m(v, 50.0, f"2024-01-01T10:00:{i:02d}") for i, v in enumerate(lim_codes)]
+    merged_lim, did_merge_lim = merge_grayscale_measurements(
+        ramp_lim, [_m(127, 25.0, "2024-01-01T11:00:00")], levels_11, signal_range="limited"
+    )
+    assert did_merge_lim is True
+    assert len(merged_lim) == 11
+    lim_result_codes = {m.stimulus_rgb[0] for m in merged_lim}
+    assert 126 not in lim_result_codes
+    assert 127 in lim_result_codes
+
+    # Ramp endpoints (0% and 100%) only snap when within 0.5%: exact re-measures
+    # (0 and 255) replace their endpoint, while near-black (2/3) and near-white
+    # (252/253) stay separate.
+    ramp_11 = [
+        _m(v, 120.0 * (v / 255) ** 2.2, f"2024-01-01T10:00:{i:02d}")
+        for i, v in enumerate(LEVELS)
+    ]
+    merged_exact_0, _ = merge_grayscale_measurements(
+        ramp_11, [_m(0, 0.01, "2024-01-01T11:00:00")], levels_11, signal_range="full"
+    )
+    assert len(merged_exact_0) == 11
+    assert next(m for m in merged_exact_0 if m.stimulus_rgb[0] == 0).Y == pytest.approx(0.01)
+
+    merged_exact_100, _ = merge_grayscale_measurements(
+        ramp_11, [_m(255, 118.0, "2024-01-01T11:00:00")], levels_11, signal_range="full"
+    )
+    assert len(merged_exact_100) == 11
+    assert next(m for m in merged_exact_100 if m.stimulus_rgb[0] == 255).Y == pytest.approx(118.0)
+
+    merged_near_endpoints, _ = merge_grayscale_measurements(
+        ramp_11,
+        [_m(2, 0.03, "2024-01-01T11:00:00"), _m(253, 117.0, "2024-01-01T11:00:05")],
+        levels_11,
+        signal_range="full",
+    )
+    near_codes = {m.stimulus_rgb[0] for m in merged_near_endpoints}
+    assert len(merged_near_endpoints) == 13
+    assert {0, 2, 253, 255}.issubset(near_codes)
+
+
 @pytest.mark.parametrize(
     "step,rows",
     [
