@@ -278,8 +278,13 @@ def _latest_by_patch(measurements: list) -> list:
     return list(latest.values())
 
 
-def _latest_pass(bucket: list) -> list:
-    """The most recently appended run of readings in *bucket*."""
+def _latest_pass(bucket: list, stop_on_out_of_order: bool = True) -> list:
+    """The most recently appended run of readings in *bucket*.
+
+    ``stop_on_out_of_order=False`` also keeps runs whose timestamps descend
+    (an export written newest-row-first, #828): the session-break gap check
+    is direction-agnostic, so a stale appended export still splits off.
+    """
     from .session import _latest_contiguous, parse_measurement_timestamp
 
     untimed: list = []
@@ -289,7 +294,9 @@ def _latest_pass(bucket: list) -> list:
         untimed.append(m)
     # Readings with no usable timestamp at the end are the newest ones; an
     # older export appended after a newer one must not merge with it.
-    return untimed[::-1] or _latest_contiguous(bucket, stop_on_out_of_order=True)
+    return untimed[::-1] or _latest_contiguous(
+        bucket, stop_on_out_of_order=stop_on_out_of_order
+    )
 
 
 def get_phase_measurements(session: dict) -> list:
@@ -339,7 +346,12 @@ def get_phase_measurements(session: dict) -> list:
     if key in (session.get("merged_grayscale_buckets") or ()):
         selected = _latest_by_patch(bucket)
     else:
-        selected = _latest_by_patch(_latest_pass(bucket))
+        # Tolerate descending timestamps (#828): the /next gate's run
+        # selection does, and scoring must select the same run or
+        # /next-settings reports incomplete on a full ramp. Gamma keeps
+        # stop_on_out_of_order=True — its pass tests treat append order as
+        # "latest".
+        selected = _latest_by_patch(_latest_pass(bucket, stop_on_out_of_order=False))
     if step == "suggested_patches":
         cms = session.get("cms_measurements") or []
         selected += latest_cms_measurements(cms).values()
@@ -431,17 +443,17 @@ def get_phase_completeness(session: dict) -> tuple[bool, str]:
         key = "pre_measurements" if step == "pre_grayscale" else "post_measurements"
         bucket = session.get(key) or []
         levels = grayscale_levels_for_ramp(session.get("grayscale_ramp_steps", 11))
-        run = (
-            bucket
-            if key in (session.get("merged_grayscale_buckets") or ())
-            else _latest_pass(bucket)
-        )
+        # Mirror next_step's gate exactly (#828): same call, same
+        # detect_sessions flag. Pre-selecting a "latest pass" here used to
+        # disagree with the gate on descending-timestamp CSVs — the gate's
+        # run selection tolerates reversed row order, _latest_pass stopped
+        # at the first out-of-order pair and reported 1/11 on a full ramp.
         done, missing = grayscale_levels_covered(
-            run,
+            bucket,
             levels,
             signal_range=signal_range,
             code_scale=code_scale,
-            detect_sessions=False,
+            detect_sessions=key not in (session.get("merged_grayscale_buckets") or ()),
         )
         total = len(levels)
         if done < total:

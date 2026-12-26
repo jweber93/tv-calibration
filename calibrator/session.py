@@ -1482,7 +1482,10 @@ def _latest_contiguous(
         if prev_dt is not None:
             if stop_on_out_of_order and current_dt > prev_dt:
                 break
-            if (prev_dt - current_dt).total_seconds() >= ZRO_SESSION_BREAK_SECONDS:
+            # Absolute gap: a run may walk backwards in time (descending
+            # timestamps, #828), and an older export appended after a newer
+            # one must still split off regardless of direction.
+            if abs((prev_dt - current_dt).total_seconds()) >= ZRO_SESSION_BREAK_SECONDS:
                 break
         latest_reversed.append(measurement)
         prev_dt = current_dt

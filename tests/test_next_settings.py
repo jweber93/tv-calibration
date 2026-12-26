@@ -565,6 +565,83 @@ class TestNextSettingsCompletenessGating(unittest.TestCase):
         self.assertEqual(pred["source"], "converged")
         self.assertEqual(self.client.post(f"/api/session/{sid}/next").status_code, 200)
 
+    def test_descending_timestamp_full_ramp_completeness_matches_gate(self):
+        """#828: a full ramp whose CSV rows carry descending timestamps must
+        read complete from both /next-settings' completeness check and the
+        /next gate — they used to disagree (1/11 vs 11/11) because the
+        completeness check stopped its run at the first out-of-order pair."""
+        from calibrator.session import (
+            grayscale_levels_covered,
+            grayscale_levels_for_ramp,
+        )
+        from calibrator.utils import get_phase_completeness
+
+        sid = self._to_step("post_grayscale")
+        rows = list(reversed(self._perfect_ramp()))
+        lines = [self.HEADER]
+        for i, (r, g, b, nits, x, y) in enumerate(rows):
+            # Newest reading first: descending timestamps (#828).
+            lines.append(
+                f"01/01/2024 20:00:{30 - i * 3:02d}\t{r}\t{g}\t{b}\t{nits:.4f}\t{x}\t{y}\t50"
+            )
+        resp = self.client.post(
+            f"/api/session/{sid}/import/zro",
+            files={"file": ("desc.csv", "\n".join(lines).encode(), "text/csv")},
+        )
+        self.assertEqual(resp.status_code, 200, resp.text)
+
+        session = server_module.store.sessions[sid]
+        levels = grayscale_levels_for_ramp(session.get("grayscale_ramp_steps", 11))
+
+        # Path 1: the /next-settings completeness check.
+        complete, detail = get_phase_completeness(session)
+        # Path 2: the /next gate's coverage count (same call next_step makes).
+        done, missing = grayscale_levels_covered(
+            session["post_measurements"],
+            levels,
+            session.get("signal_range", "auto"),
+            session.get("code_scale", "8bit"),
+            detect_sessions=True,
+        )
+        self.assertEqual(
+            complete,
+            done == len(levels),
+            f"paths disagree: completeness={complete!r} ({detail!r}), "
+            f"gate={done}/{len(levels)} (missing {missing})",
+        )
+        self.assertTrue(complete, detail)
+
+    def test_descending_timestamp_full_ramp_next_settings_converges(self):
+        """#828 endpoint regression: POST /next-settings must converge on a
+        full ramp whose CSV rows carry descending timestamps. Fixing only the
+        completeness counter left the endpoint scoring a 1-row "latest pass"
+        (_latest_pass stopped at the first out-of-order pair), so it reported
+        source=incomplete (1/11 patches) while /next already returned 200."""
+        sid = self._to_step("post_grayscale")
+        rows = list(reversed(self._perfect_ramp()))
+        lines = [self.HEADER]
+        for i, (r, g, b, nits, x, y) in enumerate(rows):
+            # Newest reading first: descending timestamps (#828).
+            lines.append(
+                f"01/01/2024 20:00:{30 - i * 3:02d}\t{r}\t{g}\t{b}\t{nits:.4f}\t{x}\t{y}\t50"
+            )
+        resp = self.client.post(
+            f"/api/session/{sid}/import/zro",
+            files={"file": ("desc.csv", "\n".join(lines).encode(), "text/csv")},
+        )
+        self.assertEqual(resp.status_code, 200, resp.text)
+        self._configure_llm(sid)
+
+        with patch("urllib.request.urlopen") as mock_urlopen:
+            resp = self.client.post(f"/api/session/{sid}/next-settings")
+            mock_urlopen.assert_not_called()
+
+        self.assertEqual(resp.status_code, 200)
+        pred = resp.json()["next_settings"]
+        self.assertTrue(pred["converged"])
+        self.assertEqual(pred["source"], "converged")
+        self.assertEqual(self.client.post(f"/api/session/{sid}/next").status_code, 200)
+
     def test_two_gain_wb_readings_are_not_converged_and_next_stays_400(self):
         sid = self._to_step("white_balance")
         two_gains = [
