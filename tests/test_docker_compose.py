@@ -63,20 +63,33 @@ def test_litellm_fallbacks_reference_known_models():
             assert {model, *fallbacks} <= models
 
 
+def parse_mount(entry):
+    """Split a short-syntax volume entry into (source, target, mode)."""
+    parts = entry.split(":")
+    target = parts[1] if len(parts) >= 2 else parts[0]
+    mode = parts[2] if len(parts) == 3 else ""
+    return parts[0], target, mode
+
+
+def test_parse_mount_handles_mode_suffix():
+    assert parse_mount("calcore-sessions:/app/.sessions") == ("calcore-sessions", "/app/.sessions", "")
+    assert parse_mount("calcore-sessions:/app/.sessions:rw") == ("calcore-sessions", "/app/.sessions", "rw")
+
+
 def test_server_persists_state_via_named_volumes(services, compose):
     """Sessions, prefs and history each get a named volume at their real path (#834).
 
-    A bind mount (starts with . or /) or a missing mount both lose state when
-    the container is replaced, so only a declared named volume passes.
+    A bind mount also preserves state (it lives on the host), but the shipped
+    Compose file must not depend on host paths, so only a declared named
+    volume passes here; missing mounts and anonymous volumes are what lose
+    state when the container is replaced.
     """
     mounts = services["calcore-server"].get("volumes", [])
     declared = set(compose.get("volumes", {}))
     for path, volume in STATE_PATHS.items():
-        targets = [m for m in mounts if m.split(":")[-1] == path]
+        targets = [parsed for parsed in map(parse_mount, mounts) if parsed[1] == path]
         assert targets, f"calcore-server has no volume at {path}"
-        parts = targets[0].split(":")
-        source = parts[0]
-        mode = parts[2] if len(parts) > 2 else ""
+        source, _, mode = targets[0]
         assert not source.startswith((".", "/")), f"{path} must use a named volume, not a bind"
         assert source == volume, f"{path} must mount named volume {volume}"
         assert source in declared, f"volume {volume} is not declared in the top-level volumes"
@@ -86,5 +99,5 @@ def test_server_persists_state_via_named_volumes(services, compose):
 def test_unused_app_data_mount_is_gone(services, compose):
     """/app/data holds no app state; the mount and its declaration must be gone (#834)."""
     mounts = services["calcore-server"].get("volumes", [])
-    assert not any(m.split(":")[-1] == "/app/data" for m in mounts)
+    assert not any(parse_mount(m)[1] == "/app/data" for m in mounts)
     assert "calcore-data" not in compose.get("volumes", {})
