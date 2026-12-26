@@ -2904,8 +2904,9 @@ class SessionStore:
         from .csv_adapter import patches_to_session_buckets
 
         X, Y, Z, x, y = (float(reading[k]) for k in ("X", "Y", "Z", "x", "y"))
-        # NaN fails the comparisons below by accident; inf passes them, so the
-        # finite check must come first (#849).
+        # The range checks below reject NaN Y/x/y and +/-inf x/y with
+        # misleading messages, and let NaN X/Z and +inf X/Y/Z through;
+        # check finiteness first (#849).
         if not all(math.isfinite(v) for v in (X, Y, Z, x, y)):
             raise ValueError("Meter returned an invalid reading; reading not saved.")
         if not (Y > 0 and x > 0 and y > 0):
