@@ -543,11 +543,15 @@ def query_next_patch_strategy(
     phase: str,
     budget_remaining: int,
     llm: LLMConfig,
+    mode: Optional[str] = None,
 ) -> Optional[PatchStrategy]:
     """Ask the LLM which patches to prioritize or skip next.
 
     Returns None if LLM is not configured or the response cannot be parsed.
     budget_remaining: estimated patches left before the report step.
+    mode: session mode (e.g. "SDR"); when given, the summary meta carries the
+    phase-aware peak readings (``_phase_meta``) instead of the normalised
+    analyze() meta (#822).
     """
     if not llm.endpoint or not llm.model:
         return None
@@ -561,6 +565,7 @@ def query_next_patch_strategy(
     top = _top_offenders(current_summary)
     if top:
         summary_dict["top_offenders"] = top
+    summary_dict["meta"] = _phase_meta(current_summary, phase, mode or "")
 
     # Compact prior-step history for this session
     history_items = []
@@ -1461,6 +1466,10 @@ class ConvergenceAssessment:
     max_de: Optional[float]
     gamma_deviation: Optional[float]  # power-law exponent units, e.g. |2.2 - target|
     pq_error: Optional[float]  # PQ midtone tracking error, in percent (not a fraction)
+    # Percent error of the brightest gray vs its nits target, set only when the
+    # SDR luminance gate (LUMINANCE_GATE_PCT) is the binding constraint — i.e.
+    # ΔE was within tolerance but the absolute level failed (#822).
+    peak_err_pct: Optional[float]
     detail: str
 
     def to_dict(self) -> Dict[str, Any]:
@@ -1474,6 +1483,7 @@ class ConvergenceAssessment:
             "max_de": self.max_de,
             "gamma_deviation": self.gamma_deviation,
             "pq_error": self.pq_error,
+            "peak_err_pct": self.peak_err_pct,
             "detail": self.detail,
         }
 
@@ -1566,15 +1576,25 @@ def assess_convergence(
     # Luminance is an absolute-level step: ΔE alone tolerates more error than
     # the quality gate, so require the same nits tolerance the gate applies.
     white = _luminance_reading(summary) if (phase or "").lower() == "luminance" else None
+    peak_err_pct: Optional[float] = None
+    lum_failure: Optional[Tuple[float, float, float]] = None  # (measured, target, pct)
     if white and converged:
         measured, target_nits = white
-        converged = abs(measured - target_nits) / target_nits * 100 <= LUMINANCE_GATE_PCT
+        pct = abs(measured - target_nits) / target_nits * 100
+        if pct > LUMINANCE_GATE_PCT:
+            # ΔE was within tolerance but the absolute level failed — surface the
+            # gate failure in the contract (#822) so downstream prompts don't see
+            # a "within tolerance" ΔE story on a step the gate just rejected.
+            converged = False
+            peak_err_pct = round(pct, 2)
+            lum_failure = (measured, target_nits, pct)
 
     rounds_remaining = max(0, round_cap - rounds_used)
 
     stalled = False
     if (
         not converged
+        and lum_failure is None  # a nits-gate failure is the constraint, not a ΔE stall (#822)
         and prev_avg_de is not None
         and avg_de is not None
         and rounds_used >= 1
@@ -1599,6 +1619,13 @@ def assess_convergence(
             )
     elif not has_data:
         detail = f"No {key} residual data available to assess convergence."
+    elif lum_failure is not None:
+        measured, target_nits, pct = lum_failure
+        detail = (
+            f"luminance out of tolerance (white at {round(measured, 1)} nits vs "
+            f"{round(target_nits, 1)} target, error {round(pct, 2)}% > "
+            f"±{LUMINANCE_GATE_PCT}%); {rounds_remaining} round(s) remaining."
+        )
     elif stalled:
         detail = (
             f"{key} stalled at avg ΔE={avg_de} (prev {prev_avg_de}); "
@@ -1632,6 +1659,7 @@ def assess_convergence(
         if isinstance(gamma_deviation, (int, float))
         else gamma_deviation,
         pq_error=round(pq_error, 2) if isinstance(pq_error, (int, float)) else pq_error,
+        peak_err_pct=peak_err_pct,
         detail=detail,
     )
 
@@ -1837,6 +1865,15 @@ def predict_next_settings(
         summary_dict["top_offenders"] = top
     summary_dict["meta"] = _phase_meta(summary, phase, cfg.mode)
 
+    convergence_targets = dict(
+        (thresholds or {}).get(assessment.metric_key)
+        or _DEFAULT_CONVERGENCE_THRESHOLDS.get(assessment.metric_key, {})
+    )
+    if assessment.peak_err_pct is not None:
+        # The luminance gate is the binding constraint on this step (#822):
+        # tell the LLM the nits tolerance it must satisfy, alongside ΔE.
+        convergence_targets["max_peak_err_pct"] = LUMINANCE_GATE_PCT
+
     payload: Dict[str, Any] = {
         "phase": phase,
         "mode": cfg.mode,
@@ -1844,13 +1881,13 @@ def predict_next_settings(
         "target_space": cfg.target_space,
         "round": rounds_used + 1,
         "rounds_remaining": assessment.rounds_remaining,
-        "convergence_targets": (thresholds or {}).get(assessment.metric_key)
-        or _DEFAULT_CONVERGENCE_THRESHOLDS.get(assessment.metric_key, {}),
+        "convergence_targets": convergence_targets,
         "current_residual": {
             "avg_de": assessment.avg_de,
             "max_de": assessment.max_de,
             "gamma_deviation": assessment.gamma_deviation,
             "pq_error": assessment.pq_error,
+            "peak_err_pct": assessment.peak_err_pct,
         },
         "summary": summary_dict,
     }

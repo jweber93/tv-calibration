@@ -16,6 +16,7 @@ from calcore.llm import (
     _ROUND1_DAMPING_FACTOR,
     assess_convergence,
     predict_next_settings,
+    query_next_patch_strategy,
     query_pass_decision,
 )
 from calcore.models import HDR10_TARGET, Summary
@@ -978,8 +979,23 @@ def _summary(
     pq_err=None,
     color_avg=None,
     color_max=None,
+    white=None,
+    meta=None,
 ) -> Summary:
     """Build a Summary with the scalar residuals convergence logic reads."""
+    grayscale_rows = []
+    if white is not None:
+        measured, target = white
+        grayscale_rows = [
+            {
+                "label": "White 100%",
+                "dE2000": avg_de,
+                "gamma": None,
+                "pq_error_pct": None,
+                "target_xyz": [0.3127, target, 0.3290],
+                "measured_xyz": [0.3127, measured, 0.3290],
+            }
+        ]
     return Summary(
         grayscale_avg_de=avg_de,
         grayscale_max_de=max_de,
@@ -992,9 +1008,9 @@ def _summary(
         color_100_avg_de=color_avg,
         color_100_max_de=color_max,
         color_100_chroma_avg=None,
-        grayscale_rows=[],
+        grayscale_rows=grayscale_rows,
         color_rows=[],
-        meta={},
+        meta=meta if meta is not None else {},
         measured_patch_count=11,
         expected_patch_count=11,
     )
@@ -1588,3 +1604,194 @@ class TestReportPayloadRepashReason:
         result = report_payload(session)
         assert result["repass_reason"] == ""
         assert result["repass_action"] == ""
+
+
+class TestLuminanceGateContract:
+    """#822: luminance-gate failure must surface in the convergence contract,
+    and every auto-trigger LLM call must carry phase-aware peak meta."""
+
+    # 131 nits vs a 120 target is a 9.17% error — outside the 5% gate, while
+    # avg/max ΔE of 1.94 sit inside the grayscale tolerance (2.0/3.0).
+    WHITE_OUT = (131.0, 120.0)
+    WHITE_IN = (124.0, 120.0)  # 3.33% — inside the gate
+
+    def _prompt_from(self, mock_urlopen) -> str:
+        req = mock_urlopen.call_args[0][0]
+        body = json.loads(req.data)
+        return body["messages"][1]["content"]
+
+    def test_gate_failure_sets_peak_err_and_luminance_detail(self):
+        a = assess_convergence(
+            _summary(avg_de=1.94, max_de=1.94, white=self.WHITE_OUT), "luminance"
+        )
+        assert a.converged is False
+        assert a.peak_err_pct == pytest.approx(9.17)
+        assert "luminance out of tolerance" in a.detail
+        assert "grayscale out of tolerance" not in a.detail
+        assert a.to_dict()["peak_err_pct"] == pytest.approx(9.17)
+
+    def test_gate_within_tolerance_leaves_peak_err_none(self):
+        a = assess_convergence(
+            _summary(avg_de=1.94, max_de=1.94, white=self.WHITE_IN), "luminance"
+        )
+        assert a.converged is True
+        assert a.peak_err_pct is None
+
+    def test_non_luminance_phase_ignores_white_row(self):
+        # Same rows under a grayscale phase: no luminance gate, no peak error.
+        a = assess_convergence(
+            _summary(avg_de=1.94, max_de=1.94, white=self.WHITE_OUT),
+            "post_grayscale",
+        )
+        assert a.converged is True
+        assert a.peak_err_pct is None
+
+    def test_predict_payload_carries_gate_targets_and_measured_reading(self):
+        plan = {"adjustments": [], "next_step": "rerun_grayscale", "confidence": 0.7}
+        p, mock_urlopen = _patch_urlopen(plan)
+        try:
+            result = predict_next_settings(
+                _summary(avg_de=1.94, max_de=1.94, white=self.WHITE_OUT),
+                _cfg_mock(),
+                "luminance",
+                _llm_mock(),
+            )
+        finally:
+            p.stop()
+        assert result is not None
+        assert result.source == "llm"
+        prompt = self._prompt_from(mock_urlopen)
+        payload = json.loads(prompt.split("PAYLOAD:\n", 1)[1])
+        # The gate failure is in the convergence contract, not just ΔE.
+        assert payload["convergence_targets"]["max_peak_err_pct"] == 5.0
+        assert payload["current_residual"]["peak_err_pct"] == pytest.approx(9.17)
+        # Measured reading, not the configured target, in the phase meta.
+        assert payload["summary"]["meta"]["measured_peak_y"] == 131.0
+        assert payload["summary"]["meta"]["target_peak_y"] == 120.0
+        assert payload["summary"]["meta"]["measured_peak_y"] != 120.0
+
+    def test_predict_payload_unchanged_targets_when_gate_passes(self):
+        plan = {"adjustments": [], "next_step": "rerun_grayscale", "confidence": 0.7}
+        p, mock_urlopen = _patch_urlopen(plan)
+        try:
+            result = predict_next_settings(
+                _summary(avg_de=3.5, max_de=5.0, white=self.WHITE_IN),
+                _cfg_mock(),
+                "luminance",
+                _llm_mock(),
+            )
+        finally:
+            p.stop()
+        assert result is not None
+        payload = json.loads(
+            self._prompt_from(mock_urlopen).split("PAYLOAD:\n", 1)[1]
+        )
+        assert "max_peak_err_pct" not in payload["convergence_targets"]
+        assert payload["current_residual"]["peak_err_pct"] is None
+
+    def test_patch_strategy_receives_phase_meta(self):
+        strategy = {
+            "focus": "confirm_only",
+            "rationale": "r",
+            "add_patches": [],
+            "skip_patches": [],
+            "confidence": 0.9,
+        }
+        p, mock_urlopen = _patch_urlopen(strategy)
+        try:
+            result = query_next_patch_strategy(
+                _summary(
+                    avg_de=1.94,
+                    max_de=1.94,
+                    white=self.WHITE_OUT,
+                    # analyze() at the luminance step normalises meta to the
+                    # configured peak; _phase_meta must override it with the
+                    # reading (#822 review item 2).
+                    meta={"measured_peak_y": 120.0},
+                ),
+                [],
+                "luminance",
+                10,
+                _llm_mock(),
+                mode="sdr",
+            )
+        finally:
+            p.stop()
+        assert result is not None
+        payload = json.loads(
+            self._prompt_from(mock_urlopen).split("PAYLOAD:\n", 1)[1]
+        )
+        meta = payload["current_summary"]["meta"]
+        assert meta["measured_peak_y"] == 131.0  # reading, not normalized 120.0
+        assert meta["target_peak_y"] == 120.0
+
+    def test_patch_strategy_without_mode_falls_back_to_summary_meta(self):
+        strategy = {
+            "focus": "confirm_only",
+            "rationale": "r",
+            "add_patches": [],
+            "skip_patches": [],
+            "confidence": 0.9,
+        }
+        p, mock_urlopen = _patch_urlopen(strategy)
+        try:
+            result = query_next_patch_strategy(
+                _summary(
+                    avg_de=1.94,
+                    max_de=1.94,
+                    white=self.WHITE_OUT,
+                    meta={"measured_peak_y": 120.0},
+                ),
+                [],
+                "luminance",
+                10,
+                _llm_mock(),
+            )
+        finally:
+            p.stop()
+        assert result is not None
+        payload = json.loads(
+            self._prompt_from(mock_urlopen).split("PAYLOAD:\n", 1)[1]
+        )
+        # No mode -> no phase-aware override; summary.meta passes through untouched.
+        assert payload["current_summary"]["meta"] == {"measured_peak_y": 120.0}
+
+    def test_gate_failure_does_not_stall_on_flat_de(self):
+        # Round 2 under a gate failure: flat round-over-round ΔE must NOT be
+        # read as a stall — the binding constraint is the nits level. Without
+        # the lum_failure guard, stalled=True would short-circuit
+        # predict_next_settings to "ceiling" with a stalled-ΔE message that
+        # misdescribes the step (#822 review item 1).
+        a = assess_convergence(
+            _summary(avg_de=1.94, max_de=1.94, white=self.WHITE_OUT),
+            "luminance",
+            rounds_used=1,
+            prev_avg_de=1.94,
+        )
+        assert a.converged is False
+        assert a.stalled is False
+        assert a.peak_err_pct == pytest.approx(9.17)
+        assert "stalled" not in a.detail
+        assert "luminance out of tolerance" in a.detail
+
+    def test_gate_failure_round2_calls_llm_not_ceiling(self):
+        # End-to-end effect of the guard: a second round under gate failure
+        # still reaches the LLM instead of the ceiling short-circuit.
+        plan = {"adjustments": [], "next_step": "rerun_grayscale", "confidence": 0.7}
+        p, mock_urlopen = _patch_urlopen(plan)
+        try:
+            result = predict_next_settings(
+                _summary(avg_de=1.94, max_de=1.94, white=self.WHITE_OUT),
+                _cfg_mock(),
+                "luminance",
+                _llm_mock(),
+                prior_rounds=[
+                    {"round": 1, "residual": {"avg_de": 1.94}, "suggested": []}
+                ],
+            )
+        finally:
+            p.stop()
+        assert result is not None
+        assert result.source == "llm"  # not "ceiling"
+        assert result.stalled is False
+        mock_urlopen.assert_called_once()

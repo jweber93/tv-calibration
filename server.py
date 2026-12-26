@@ -1244,6 +1244,7 @@ def _run_llm_background(
                 phase,
                 budget,
                 llm_cfg,
+                mode=cfg.mode,
             )
             if strategy is not None:
                 _llm_broadcast(
