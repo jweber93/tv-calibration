@@ -1340,11 +1340,47 @@ def _m_label(m: Any) -> str:
     return (m.get("label") if isinstance(m, dict) else m.label) or ""
 
 
-def _grayscale_slot_key(m: Any, decode_range: str) -> Any:
-    """Stable per-level key for merging a partial grayscale re-measure (#823)."""
+_GRAYSCALE_SLOT_TOLERANCE_PCT = 1.5
+_GRAYSCALE_ENDPOINT_TOLERANCE_PCT = 0.5
+
+
+def _grayscale_slot_key(
+    m: Any,
+    decode_range: str,
+    levels: Optional[List[int]] = None,
+) -> Any:
+    """Stable per-level key for merging a partial grayscale re-measure (#823, #827).
+
+    Interior grayscale patches within tolerance (1.5%, and strictly closer than
+    half the ramp step) of a configured ramp level snap to that level so a
+    re-measure at a nearby code value (e.g. code 130 / 51% for 50%) replaces
+    the stale reading. Ramp endpoints (0% and 100%) only snap when the decoded
+    stimulus is effectively exact (within 0.5%, matching black-floor and peak
+    detection) so distinct near-black/near-white patches (e.g. code 3 or 252)
+    do not overwrite the real black or white reading. Off-ramp readings (e.g.
+    75% on an 11-step ramp) fall back to rounded stimulus percentage so they
+    stay separate.
+    """
     rgb = _m_rgb(m)
     if rgb and len(rgb) >= 3 and rgb[0] == rgb[1] == rgb[2]:
-        return ("pct", round(stimulus_pct_from_code_value(rgb[0], decode_range)))
+        pct = stimulus_pct_from_code_value(rgb[0], decode_range)
+        if levels:
+            nearest = min(levels, key=lambda lvl: abs(pct - lvl))
+            dist = round(abs(pct - nearest), 6)
+            ordered = sorted(set(levels))
+            half_step = (
+                min(b - a for a, b in zip(ordered, ordered[1:])) / 2.0
+                if len(ordered) >= 2
+                else float("inf")
+            )
+            tol = (
+                _GRAYSCALE_ENDPOINT_TOLERANCE_PCT
+                if nearest in (0, 100)
+                else _GRAYSCALE_SLOT_TOLERANCE_PCT
+            )
+            if dist <= tol and dist < half_step:
+                return ("level", nearest)
+        return ("pct", round(pct))
     return ("label", _m_label(m))
 
 
@@ -1388,14 +1424,14 @@ def merge_grayscale_measurements(
     decode_range = (
         "full10" if signal_range == "full" and code_scale == "10bit" else signal_range
     )
-    incoming_keys = {_grayscale_slot_key(m, decode_range) for m in incoming}
+    incoming_keys = {_grayscale_slot_key(m, decode_range, levels) for m in incoming}
     preserved = [
-        m for m in base if _grayscale_slot_key(m, decode_range) not in incoming_keys
+        m for m in base if _grayscale_slot_key(m, decode_range, levels) not in incoming_keys
     ]
     if not preserved:
         return list(incoming), False
     latest_incoming = list(
-        {_grayscale_slot_key(m, decode_range): m for m in incoming}.values()
+        {_grayscale_slot_key(m, decode_range, levels): m for m in incoming}.values()
     )
     return preserved + latest_incoming, True
 
