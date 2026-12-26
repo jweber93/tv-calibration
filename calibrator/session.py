@@ -2045,6 +2045,10 @@ MAX_SEQUENCE_READINGS = 1000
 
 
 _MIN_COLOUR_CHROMA_UV = 0.035
+# A colour needs this share of its target's chroma, so a tinted white is not Blue.
+_MIN_COLOUR_CHROMA_SHARE = 0.35
+# Rec.709 hues sit within 13 degrees of BT.2020; further off is not that patch.
+_MAX_COLOUR_HUE_ERROR = math.radians(20)
 
 
 class PatchMismatch(ValueError):
@@ -2069,15 +2073,21 @@ def _identify_colour(x: float, y: float, target: CalibrationTarget) -> str:
         u, v = uv(point)
         return math.atan2(v - white[1], u - white[0])
 
-    if math.dist(uv((x, y)), white) < _MIN_COLOUR_CHROMA_UV:
+    chroma = math.dist(uv((x, y)), white)
+    if chroma < _MIN_COLOUR_CHROMA_UV:
         return "White"
     seen = hue((x, y))
-    return min(
-        CMS_PATCHES,
-        key=lambda name: abs(math.remainder(
+
+    def hue_error(name):
+        return abs(math.remainder(
             seen - hue(target_xy_for_colour(target, name)), math.tau
-        )),
-    )
+        ))
+
+    name = min(CMS_PATCHES, key=hue_error)
+    if hue_error(name) > _MAX_COLOUR_HUE_ERROR:
+        return "an unknown colour"
+    wanted = math.dist(uv(target_xy_for_colour(target, name)), white)
+    return name if chroma >= _MIN_COLOUR_CHROMA_SHARE * wanted else "White"
 
 
 class SessionStore:
@@ -2913,7 +2923,7 @@ class SessionStore:
             code_scale = session.get("code_scale", "8bit")
             patches = cms_patches(signal_range, code_scale)
             seen = _identify_colour(x, y, target)
-            if seen == "White" or (colour is not None and seen != colour):
+            if seen not in patches or (colour is not None and seen != colour):
                 expected = colour or "a colour"
                 raise PatchMismatch(
                     f"Reading looks like {seen}, not {expected}; display the patch "

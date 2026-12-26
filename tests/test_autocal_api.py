@@ -1895,21 +1895,32 @@ class TestAutocalArgyllReadings:
         cms = server_module.store.get(session_id)["cms_measurements"]
         assert [m.label for m in cms] == ["Red", "Green"]
 
-    def test_stop_while_waiting_for_the_patch_saves_nothing(self, client, session_id):
+    @pytest.mark.parametrize("how", ["stop", "leave_step"])
+    def test_ending_the_patch_wait_cancels_cleanly(self, client, session_id, how):
         server_module.store.get(session_id)["step"] = "color_tuner"
         server_module._zro_bridge.set("http://bridge.invalid:7070")
+        target = server_module.store.get(session_id)["target"]
+        x, y = target_xy_for_colour(target, "Red")
+        nits = target_nits_for_colour(target, "Red")
         resp = MagicMock()
         resp.json.return_value = {
-            "ok": True, "method": "argyll", "x": 0.3127, "y": 0.329,
-            "X": 95.0, "Y": 100.0, "Z": 108.9,
+            "ok": True, "method": "argyll", "x": x, "y": y,
+            "X": x * nits / y, "Y": nits, "Z": (1 - x - y) * nits / y,
         }
         events = server_module._autocal_subscribe(session_id)
         with patch("server.httpx.post", return_value=resp):
             client.post(
                 f"/api/session/{session_id}/autocal/run",
-                json={"colours": ["Red"], "apply_mode": "manual"},
+                json={"colours": ["Red", "Green"], "apply_mode": "manual"},
             )
-            assert _wait_for_autocal_waiting(events)
-            client.post(f"/api/session/{session_id}/autocal/stop")
+            assert _wait_for_autocal_waiting(events)  # Green asked for, Red shown
+            if how == "stop":
+                client.post(f"/api/session/{session_id}/autocal/stop")
+            else:
+                server_module.store.get(session_id)["step"] = "post_grayscale"
             assert _wait_until(lambda: session_id not in server_module._autocal_loops)
-        assert server_module.store.get(session_id)["cms_measurements"] == []
+        run = server_module._autocal_last_run[session_id]
+        assert run["cancelled"] is True and "error" not in run
+        assert list(run["colours"]) == ["Red"]
+        cms = server_module.store.get(session_id)["cms_measurements"]
+        assert [m.label for m in cms] == ["Red"]

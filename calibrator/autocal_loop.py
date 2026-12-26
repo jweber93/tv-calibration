@@ -48,6 +48,10 @@ def admit_cms_controls(
     ]
 
 
+class AutocalCancelled(Exception):
+    """Raised by a measurement source when the run stops mid-measurement."""
+
+
 @dataclass
 class IterationEvent:
     colour: str
@@ -183,7 +187,11 @@ class AutocalLoop:
         for colour in colours:
             if self._cancel.is_set():
                 break
-            results[colour] = self._run_colour(colour, patch_for_colour(colour), values[colour])
+            try:
+                results[colour] = self._run_colour(colour, patch_for_colour(colour), values[colour])
+            except AutocalCancelled:
+                self._cancel.set()
+                break
         return AutocalRunResult(colours=results, cancelled=self._cancel.is_set())
 
     def _run_colour(self, colour: str, patch: Patch, values: Dict[str, int]) -> ColourResult:

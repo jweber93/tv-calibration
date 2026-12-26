@@ -119,7 +119,7 @@ from calibrator.autocal_apply import (
     MeasurementSource,
     ManualApplyTarget,
 )
-from calibrator.autocal_loop import AutocalLoop, CONTROL_CANONICAL_NAME, admit_cms_controls
+from calibrator.autocal_loop import AutocalCancelled, AutocalLoop, CONTROL_CANONICAL_NAME, admit_cms_controls
 
 logger = logging.getLogger(__name__)
 
@@ -1067,6 +1067,7 @@ class _SessionCmsMeasurementSource(MeasurementSource):
         self.poll_interval = poll_interval
         # Asks the user to show the right patch; returns False if the run stops.
         self.wait_for_patch: Optional[Callable[[str, str], bool]] = None
+        self.cancelled: Callable[[], bool] = lambda: False
 
     def measure(self, patch: Patch) -> Any:
         import time as _time
@@ -1076,7 +1077,9 @@ class _SessionCmsMeasurementSource(MeasurementSource):
             session = store.get(self.sid)
             seen_before = len(session.get("cms_measurements", []))
             step = session.get("step")
-            response = _trigger_bridge_measure()
+            response = _trigger_bridge_measure(read_timeout=self.timeout)
+            if self.cancelled():
+                raise AutocalCancelled
             if not _has_reading(response):
                 break
             try:
@@ -1085,9 +1088,11 @@ class _SessionCmsMeasurementSource(MeasurementSource):
                 )
             except PatchMismatch as exc:
                 # The meter cannot change the patch (#540): pause for the user.
-                if self.wait_for_patch and self.wait_for_patch(colour, str(exc)):
-                    continue
-                raise
+                if not self.wait_for_patch:
+                    raise
+                if not self.wait_for_patch(colour, str(exc)):
+                    raise AutocalCancelled from exc
+                continue
             _maybe_trigger_llm(self.sid, store.get(self.sid))
             return measurement
         deadline = _time.monotonic() + self.timeout
@@ -3093,7 +3098,9 @@ def save_prefs_endpoint(req: PrefsReq):
     return {"ok": True, **get_prefs()}
 
 
-def _trigger_bridge_measure(url: Optional[str] = None) -> Dict[str, Any]:
+def _trigger_bridge_measure(
+    url: Optional[str] = None, read_timeout: float = 0.0
+) -> Dict[str, Any]:
     target_url = url if (url is not None and url.strip()) else _zro_bridge.get()
     if not target_url:
         raise HTTPException(
@@ -3101,7 +3108,9 @@ def _trigger_bridge_measure(url: Optional[str] = None) -> Dict[str, Any]:
             'ZRO Bridge URL not configured.  Set ZRO_BRIDGE_URL env var or POST /api/zro/bridge/config { "url": "http://<windows-pc>:7070" }',
         )
     # The argyll backend replies only after the meter read (up to 20 s by default).
-    timeout = httpx.Timeout(_ZRO_PATCH_ALLOWANCE_S, connect=_ZRO_CONNECT_TIMEOUT_S)
+    timeout = httpx.Timeout(
+        max(_ZRO_PATCH_ALLOWANCE_S, read_timeout), connect=_ZRO_CONNECT_TIMEOUT_S
+    )
     try:
         resp = httpx.post(f"{target_url}/measure", timeout=timeout)
         resp.raise_for_status()
@@ -3499,11 +3508,15 @@ def _run_autocal_background(
         confirm_event.clear()
         _autocal_broadcast(sid, {"event": "autocal_waiting", "data": on_waiting_data})
         while not loop.cancelled:
+            # Leaving Color Tuner unmounts the prompt, so end the run.
+            if (_sessions.get(sid) or {}).get("step") != "color_tuner":
+                break
             if confirm_event.wait(timeout=1.0):
                 confirm_event.clear()
-                return True
+                return not loop.cancelled
         return False
 
+    loop.measurement_source.cancelled = lambda: loop.cancelled
     loop.measurement_source.wait_for_patch = wait_for_patch
     loop.on_iteration = on_iteration
     loop.on_waiting = on_waiting

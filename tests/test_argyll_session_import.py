@@ -198,3 +198,10 @@ def test_bridge_timeouts(client, sid, error, status):
     with patch("server.httpx.post", side_effect=error) as post:
         assert client.post("/api/bridge/measure", json={"session_id": sid}).status_code == status
     assert post.call_args.kwargs["timeout"].read >= 25
+
+
+@pytest.mark.parametrize("xy", [(0.272, 0.278), (0.52, 0.42)])  # cool white, orange
+def test_off_hue_or_weak_colour_is_rejected(client, sid, xy):
+    body = _measure(client, sid, {"ok": True, "method": "argyll", **_xyz(*xy, 100.0)})
+    assert body["saved"] is False
+    assert server_module.store.get(sid)["cms_measurements"] == []
