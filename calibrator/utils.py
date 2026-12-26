@@ -278,8 +278,13 @@ def _latest_by_patch(measurements: list) -> list:
     return list(latest.values())
 
 
-def _latest_pass(bucket: list) -> list:
-    """The most recently appended run of readings in *bucket*."""
+def _latest_pass(bucket: list, stop_on_out_of_order: bool = True) -> list:
+    """The most recently appended run of readings in *bucket*.
+
+    ``stop_on_out_of_order=False`` also keeps runs whose timestamps descend
+    (an export written newest-row-first, #828): the session-break gap check
+    is direction-agnostic, so a stale appended export still splits off.
+    """
     from .session import _latest_contiguous, parse_measurement_timestamp
 
     untimed: list = []
@@ -289,7 +294,9 @@ def _latest_pass(bucket: list) -> list:
         untimed.append(m)
     # Readings with no usable timestamp at the end are the newest ones; an
     # older export appended after a newer one must not merge with it.
-    return untimed[::-1] or _latest_contiguous(bucket, stop_on_out_of_order=True)
+    return untimed[::-1] or _latest_contiguous(
+        bucket, stop_on_out_of_order=stop_on_out_of_order
+    )
 
 
 def get_phase_measurements(session: dict) -> list:
@@ -339,7 +346,12 @@ def get_phase_measurements(session: dict) -> list:
     if key in (session.get("merged_grayscale_buckets") or ()):
         selected = _latest_by_patch(bucket)
     else:
-        selected = _latest_by_patch(_latest_pass(bucket))
+        # Tolerate descending timestamps (#828): the /next gate's run
+        # selection does, and scoring must select the same run or
+        # /next-settings reports incomplete on a full ramp. Gamma keeps
+        # stop_on_out_of_order=True — its pass tests treat append order as
+        # "latest".
+        selected = _latest_by_patch(_latest_pass(bucket, stop_on_out_of_order=False))
     if step == "suggested_patches":
         cms = session.get("cms_measurements") or []
         selected += latest_cms_measurements(cms).values()
