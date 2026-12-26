@@ -980,6 +980,7 @@ def _summary(
     color_avg=None,
     color_max=None,
     white=None,
+    meta=None,
 ) -> Summary:
     """Build a Summary with the scalar residuals convergence logic reads."""
     grayscale_rows = []
@@ -1009,7 +1010,7 @@ def _summary(
         color_100_chroma_avg=None,
         grayscale_rows=grayscale_rows,
         color_rows=[],
-        meta={},
+        meta=meta if meta is not None else {},
         measured_patch_count=11,
         expected_patch_count=11,
     )
@@ -1699,12 +1700,20 @@ class TestLuminanceGateContract:
         p, mock_urlopen = _patch_urlopen(strategy)
         try:
             result = query_next_patch_strategy(
-                _summary(avg_de=1.94, max_de=1.94, white=self.WHITE_OUT),
+                _summary(
+                    avg_de=1.94,
+                    max_de=1.94,
+                    white=self.WHITE_OUT,
+                    # analyze() at the luminance step normalises meta to the
+                    # configured peak; _phase_meta must override it with the
+                    # reading (#822 review item 2).
+                    meta={"measured_peak_y": 120.0},
+                ),
                 [],
                 "luminance",
                 10,
                 _llm_mock(),
-                mode="SDR",
+                mode="sdr",
             )
         finally:
             p.stop()
@@ -1713,7 +1722,7 @@ class TestLuminanceGateContract:
             self._prompt_from(mock_urlopen).split("PAYLOAD:\n", 1)[1]
         )
         meta = payload["current_summary"]["meta"]
-        assert meta["measured_peak_y"] == 131.0
+        assert meta["measured_peak_y"] == 131.0  # reading, not normalized 120.0
         assert meta["target_peak_y"] == 120.0
 
     def test_patch_strategy_without_mode_falls_back_to_summary_meta(self):
@@ -1727,7 +1736,12 @@ class TestLuminanceGateContract:
         p, mock_urlopen = _patch_urlopen(strategy)
         try:
             result = query_next_patch_strategy(
-                _summary(avg_de=1.94, max_de=1.94, white=self.WHITE_OUT),
+                _summary(
+                    avg_de=1.94,
+                    max_de=1.94,
+                    white=self.WHITE_OUT,
+                    meta={"measured_peak_y": 120.0},
+                ),
                 [],
                 "luminance",
                 10,
@@ -1739,5 +1753,45 @@ class TestLuminanceGateContract:
         payload = json.loads(
             self._prompt_from(mock_urlopen).split("PAYLOAD:\n", 1)[1]
         )
-        # No mode -> no phase-aware override; summary.meta ({} here) passes through.
-        assert payload["current_summary"]["meta"] == {}
+        # No mode -> no phase-aware override; summary.meta passes through untouched.
+        assert payload["current_summary"]["meta"] == {"measured_peak_y": 120.0}
+
+    def test_gate_failure_does_not_stall_on_flat_de(self):
+        # Round 2 under a gate failure: flat round-over-round ΔE must NOT be
+        # read as a stall — the binding constraint is the nits level. Without
+        # the lum_failure guard, stalled=True would short-circuit
+        # predict_next_settings to "ceiling" with a stalled-ΔE message that
+        # misdescribes the step (#822 review item 1).
+        a = assess_convergence(
+            _summary(avg_de=1.94, max_de=1.94, white=self.WHITE_OUT),
+            "luminance",
+            rounds_used=1,
+            prev_avg_de=1.94,
+        )
+        assert a.converged is False
+        assert a.stalled is False
+        assert a.peak_err_pct == pytest.approx(9.17)
+        assert "stalled" not in a.detail
+        assert "luminance out of tolerance" in a.detail
+
+    def test_gate_failure_round2_calls_llm_not_ceiling(self):
+        # End-to-end effect of the guard: a second round under gate failure
+        # still reaches the LLM instead of the ceiling short-circuit.
+        plan = {"adjustments": [], "next_step": "rerun_grayscale", "confidence": 0.7}
+        p, mock_urlopen = _patch_urlopen(plan)
+        try:
+            result = predict_next_settings(
+                _summary(avg_de=1.94, max_de=1.94, white=self.WHITE_OUT),
+                _cfg_mock(),
+                "luminance",
+                _llm_mock(),
+                prior_rounds=[
+                    {"round": 1, "residual": {"avg_de": 1.94}, "suggested": []}
+                ],
+            )
+        finally:
+            p.stop()
+        assert result is not None
+        assert result.source == "llm"  # not "ceiling"
+        assert result.stalled is False
+        mock_urlopen.assert_called_once()

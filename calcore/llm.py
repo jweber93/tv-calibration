@@ -1594,6 +1594,7 @@ def assess_convergence(
     stalled = False
     if (
         not converged
+        and lum_failure is None  # a nits-gate failure is the constraint, not a ΔE stall (#822)
         and prev_avg_de is not None
         and avg_de is not None
         and rounds_used >= 1
