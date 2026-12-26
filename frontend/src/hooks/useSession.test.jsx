@@ -20,6 +20,7 @@ vi.mock('../api/client', () => ({
     stopWatch: vi.fn(),
     savePrefs: vi.fn(),
     setSignalRange: vi.fn(),
+    triggerMeasure: vi.fn(),
   },
 }));
 
@@ -685,6 +686,47 @@ describe('useSession setSignalRange (#698)', () => {
       expect(caught).toBe(err);
       expect(result.current.session?.signal_range).toBe('full');
       expect(api.savePrefs).not.toHaveBeenCalled();
+    } finally {
+      unmount();
+    }
+  });
+});
+
+describe('useSession triggerMeasure (#849)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    MockEventSource.instances = [];
+    globalThis.EventSource = MockEventSource;
+    api.getSession.mockResolvedValue({ id: SID, llm_config: {} });
+    api.getProfiles.mockResolvedValue([]);
+    api.getPrefs.mockResolvedValue({});
+    api.getWatchStatus.mockResolvedValue({ watching: false });
+    api.getBridgeStatus.mockResolvedValue({});
+    api.getAdbStatus.mockResolvedValue({});
+    api.getDogegenStatus.mockResolvedValue({ running: false });
+    api.saveBridgeUrl.mockResolvedValue({});
+  });
+
+  it('sends the session id and applies the returned session', async () => {
+    api.triggerMeasure.mockResolvedValue({
+      saved: true,
+      label: 'Red',
+      session: { id: SID, step: 'color_tuner' },
+    });
+
+    const { result, unmount } = renderHook(() => useSession());
+    try {
+      await act(async () => {});
+      await act(async () => {
+        await result.current.saveBridgeUrl('http://bridge.test:7070');
+      });
+
+      await act(async () => {
+        await result.current.triggerMeasure();
+      });
+
+      expect(api.triggerMeasure).toHaveBeenCalledWith('http://bridge.test:7070', SID);
+      expect(result.current.session?.step).toBe('color_tuner');
     } finally {
       unmount();
     }

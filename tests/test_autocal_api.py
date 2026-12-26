@@ -7,7 +7,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 from fastapi.testclient import TestClient
 
-from calcore.models import Measurement
+from calcore.models import Measurement, Patch
 from calibrator.guidance import target_nits_for_colour, target_xy_for_colour
 import server as server_module
 from server import app, _sessions
@@ -102,6 +102,27 @@ class TestAutocalRunValidation:
             f"/api/session/{session_id}/autocal/run", json={"bridge_timeout": 200}
         )
         assert resp.status_code == 400
+
+    def test_bridge_timeout_above_the_allowance_reaches_the_read_timeout(
+        self, client, session_id
+    ):
+        # A bridge_timeout above the 25 s per-patch allowance must reach
+        # httpx.post as the read timeout, not be capped at the allowance (#849).
+        server_module._zro_bridge.set("http://bridge.invalid:7070")
+        with patch(
+            "server.httpx.post", side_effect=server_module.httpx.ReadTimeout("slow")
+        ) as post:
+            source = server_module._SessionCmsMeasurementSource(
+                session_id, timeout=40.0
+            )
+            with pytest.raises(server_module.HTTPException):
+                source.measure(
+                    Patch(
+                        label="Red", r_target=235, g_target=235, b_target=235,
+                        meas_xyz=(0.0, 0.0, 0.0), kind="color",
+                    )
+                )
+        assert post.call_args.kwargs["timeout"].read == 40.0
 
     def test_bridge_poll_interval_out_of_range_rejected(self, client, session_id):
         resp = client.post(
