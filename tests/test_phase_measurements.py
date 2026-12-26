@@ -45,6 +45,11 @@ CMS = [
     (0, 255, 0, 85.8, 0.30, 0.60),
     (0, 0, 255, 8.7, 0.15, 0.06),
 ]
+CMS6 = CMS + [
+    (0, 255, 255, 94.5, 0.225, 0.329),
+    (255, 0, 255, 34.2, 0.321, 0.154),
+    (255, 255, 0, 111.3, 0.419, 0.505),
+]
 
 
 @pytest.fixture
@@ -76,7 +81,7 @@ def _session_at(client, step):
             ("luminance", WHITE),
             ("white_balance", WB),
             ("gamma", GAMMA),
-            ("color_tuner", CMS),
+            ("color_tuner", CMS6),
             ("post_grayscale", POST_RAMP),
         ]
     ):
@@ -202,11 +207,6 @@ def test_luminance_step_before_any_reading_uses_pre_ramp(client):
 # ── step references, completeness and incremental re-measures ────────────────
 
 TINT = (0.2900, 0.3100)
-CMS6 = CMS + [
-    (0, 255, 255, 94.5, 0.225, 0.329),
-    (255, 0, 255, 34.2, 0.321, 0.154),
-    (255, 255, 0, 111.3, 0.419, 0.505),
-]
 BLACK = 0.024
 
 
@@ -757,19 +757,54 @@ def test_incomplete_step_returns_non_converged_and_next_stays_400(
     assert client.post(f"/api/session/{sid}/next").status_code == 400
 
 
-def test_incomplete_color_tuner_returns_non_converged(client, monkeypatch):
-    """Partial CMS colours (3/6) must not return converged."""
+@pytest.mark.parametrize(
+    "rows,expected_count,expected_missing",
+    [
+        (CMS, "3/6", ("Cyan", "Magenta", "Yellow")),
+        (CMS6[:5], "5/6", ("Yellow",)),
+    ],
+)
+def test_incomplete_color_tuner_returns_non_converged_and_next_stays_400(
+    client, monkeypatch, rows, expected_count, expected_missing
+):
+    """Partial CMS passes (3/6, 5/6) return source=incomplete and /next rejects with 400 (#829)."""
     sid = _at(client, "color_tuner")
-    _import(client, sid, 20, CMS)
+    _import(client, sid, 20, rows)
     urlopen = _fake_urlopen(monkeypatch)
 
     pred = _next_settings(client, sid)
 
     assert pred["converged"] is False
     assert pred["source"] == "incomplete"
+    assert pred["convergence"]["complete"] is False
     assert urlopen.call_count == 0
     gate = client.get(f"/api/session/{sid}").json()["quality_gates"]["color_tuner"]
     assert gate["passed"] is False
+
+    nxt = client.post(f"/api/session/{sid}/next")
+    assert nxt.status_code == 400
+    detail = nxt.json()["detail"]
+    assert expected_count in detail
+    for colour in expected_missing:
+        assert colour in detail
+    assert server.store.sessions[sid]["step"] == "color_tuner"
+
+
+def test_color_tuner_advances_when_complete_or_skipped(client):
+    """6/6 CMS (including split imports) advances; untouched 0/6 remains skippable (#829)."""
+    # Untouched 0/6 stays skippable.
+    sid_skip = _at(client, "color_tuner")
+    assert client.post(f"/api/session/{sid_skip}/next").status_code == 200
+    assert server.store.sessions[sid_skip]["step"] == "post_grayscale"
+
+    # Partial 3/6 blocked, then importing the remaining 3/6 completes and advances.
+    sid = _at(client, "color_tuner")
+    _import(client, sid, 20, CMS6[:3])
+    assert client.post(f"/api/session/{sid}/next").status_code == 400
+    _import(client, sid, 21, CMS6[3:])
+    nxt = client.post(f"/api/session/{sid}/next")
+    assert nxt.status_code == 200
+    assert nxt.json()["step"] == "post_grayscale"
 
 
 def test_luminance_without_reading_returns_non_converged_and_next_stays_400(client, monkeypatch):

@@ -55,6 +55,7 @@ from .utils import (
     atomic_write_text,
     delta_xy,
     eotf_from_luminance,
+    get_phase_completeness,
     is_bt1886_eotf,
     is_pq_eotf,
     stimulus_pct_from_code_value,
@@ -2471,6 +2472,13 @@ class SessionStore:
                     )
                 session["step"] = "color_tuner"
             elif step == "color_tuner":
+                # Color Tuner remains skippable when untouched (0 readings), but a
+                # started CMS pass must cover every colour in the TV profile,
+                # matching /next-settings completeness gating (#829).
+                if session.get("cms_measurements"):
+                    complete, detail = get_phase_completeness(session)
+                    if not complete:
+                        raise HTTPException(400, detail)
                 set_grayscale_bucket(session, "post_measurements", [], merged=False)
                 session["step"] = "post_grayscale"
             elif step == "post_grayscale":
