@@ -86,7 +86,7 @@ Edit `agent.json` (created from `agent.example.json` on first run):
 | `port` | Port to listen on (default `7071`). |
 | `path` | Full path to `Dogegen.exe`. Leave `""` to auto-detect — checks `path`, then `tools/dogegen/Dogegen.exe` next to this repo checkout, then `Dogegen.exe`/`dogegen.exe` on `PATH`. |
 | `resolve_host` | Hostname/IP passed to Dogegen's `resolve_hdr`/`resolve_sdr` launch args. Leave `""` (default) for direct-drive — see below. Set this only to point Dogegen at a remote ColourSpace/other Resolve-protocol host instead. |
-| `resolve_listen_port` | Port this agent's own direct-drive Resolve server listens on (default `20002`, Dogegen's own built-in default). Ignored when `resolve_host` is set to a remote target. |
+| `resolve_listen_port` | Port this agent's own direct-drive Resolve server listens on (default `20002`, Dogegen's own built-in default). Unused when `resolve_host` is set to a remote target — the agent then starts no listener at all, so the port stays free for ColourSpace (#840). |
 | `window_pct` | HDR window size, percent of screen, passed to `resolve_hdr`. |
 | `maxcll` | MaxCLL value passed to Dogegen for HDR10 patterns. |
 | `ready_delay_seconds` | Seconds after launch before Dogegen is reported `ready` in `/status`. |
@@ -153,8 +153,9 @@ for the common case:
    you want measured — see [`POST /patch`](#post-patch) below.
 
 If `resolve_host` is set (pointing Dogegen at a real ColourSpace instance
-instead), `/patch` will report `409` (`not_connected`) since Dogegen isn't
-connected to this agent in that mode.
+instead), the agent starts no Resolve listener at all — port 20002 stays
+free for ColourSpace on a shared PC (#840) — and `/patch` will report `409`
+(`not_connected`) since Dogegen isn't connected to this agent in that mode.
 
 ## API
 
@@ -193,9 +194,10 @@ process it launched (`managed: true`); a Dogegen instance detected via
 `resolve_listening`/`resolve_connected`/`resolve_peer`/`resolve_listen_port`/
 `resolve_last_error` describe the direct-drive Resolve server (#630, see
 above) — independent of `running`/`managed`/`pid`, which describe the
-Dogegen *process*. `resolve_listening` is normally always `true` once the
-agent has started (it only goes `false` if `resolve_listen_port` couldn't
-be bound, e.g. already in use — check `resolve_last_error`).
+Dogegen *process*. `resolve_listening` is `true` once the agent has started
+(it only goes `false` if `resolve_listen_port` couldn't be bound, e.g.
+already in use — check `resolve_last_error`) — except when `resolve_host`
+is set, in which case no listener is started and it stays `false` (#840).
 `resolve_connected` is `true` once a launched Dogegen has dialed back in.
 
 ### `POST /start`
