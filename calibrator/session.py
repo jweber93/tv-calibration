@@ -1341,6 +1341,7 @@ def _m_label(m: Any) -> str:
 
 
 _GRAYSCALE_SLOT_TOLERANCE_PCT = 1.5
+_GRAYSCALE_ENDPOINT_TOLERANCE_PCT = 0.5
 
 
 def _grayscale_slot_key(
@@ -1350,11 +1351,15 @@ def _grayscale_slot_key(
 ) -> Any:
     """Stable per-level key for merging a partial grayscale re-measure (#823, #827).
 
-    Grayscale patches within tolerance (and strictly closer than half the ramp
-    step) of a configured ramp level snap to that level so a re-measure at a
-    nearby code value (e.g. code 130 / 51% for 50%) replaces the stale reading.
-    Off-ramp readings (e.g. 75% on an 11-step ramp) fall back to rounded
-    stimulus percentage so they stay separate.
+    Interior grayscale patches within tolerance (1.5%, and strictly closer than
+    half the ramp step) of a configured ramp level snap to that level so a
+    re-measure at a nearby code value (e.g. code 130 / 51% for 50%) replaces
+    the stale reading. Ramp endpoints (0% and 100%) only snap when the decoded
+    stimulus is effectively exact (within 0.5%, matching black-floor and peak
+    detection) so distinct near-black/near-white patches (e.g. code 3 or 252)
+    do not overwrite the real black or white reading. Off-ramp readings (e.g.
+    75% on an 11-step ramp) fall back to rounded stimulus percentage so they
+    stay separate.
     """
     rgb = _m_rgb(m)
     if rgb and len(rgb) >= 3 and rgb[0] == rgb[1] == rgb[2]:
@@ -1368,7 +1373,12 @@ def _grayscale_slot_key(
                 if len(ordered) >= 2
                 else float("inf")
             )
-            if dist <= _GRAYSCALE_SLOT_TOLERANCE_PCT and dist < half_step:
+            tol = (
+                _GRAYSCALE_ENDPOINT_TOLERANCE_PCT
+                if nearest in (0, 100)
+                else _GRAYSCALE_SLOT_TOLERANCE_PCT
+            )
+            if dist <= tol and dist < half_step:
                 return ("level", nearest)
         return ("pct", round(pct))
     return ("label", _m_label(m))
