@@ -31,7 +31,11 @@ services:
     ports:
       - "8000:8000"
     volumes:
-      - calcore-data:/app/data
+      # State paths the app actually writes to (server.py, calibrator/history.py);
+      # without these, sessions/prefs/history are lost when the container is replaced.
+      - calcore-sessions:/app/.sessions
+      - calcore-prefs:/app/.prefs
+      - calcore-history:/app/.calibration-history
       # Same volume the samba service shares as zro-drops, so CSVs exported from
       # ColourSpace are visible to the watcher (issue #835).
       - calcore-zro:/data/zro-drops
@@ -97,7 +101,11 @@ services:
     restart: unless-stopped
 
 volumes:
-  calcore-data:
+  calcore-sessions:
+    driver: local
+  calcore-prefs:
+    driver: local
+  calcore-history:
     driver: local
   calcore-zro:
     driver: local

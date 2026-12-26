@@ -1,4 +1,4 @@
-"""Static guards for docker-compose.yml and litellm_config.yaml (issue #770)."""
+"""Static guards for docker-compose.yml and litellm_config.yaml (issues #770, #834)."""
 
 import re
 from pathlib import Path, PurePosixPath
@@ -8,10 +8,21 @@ import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
 
+STATE_PATHS = {
+    "/app/.sessions": "calcore-sessions",
+    "/app/.prefs": "calcore-prefs",
+    "/app/.calibration-history": "calcore-history",
+}
+
 
 @pytest.fixture(scope="module")
-def services():
-    return yaml.safe_load((ROOT / "docker-compose.yml").read_text(encoding="utf-8"))["services"]
+def compose():
+    return yaml.safe_load((ROOT / "docker-compose.yml").read_text(encoding="utf-8"))
+
+
+@pytest.fixture(scope="module")
+def services(compose):
+    return compose["services"]
 
 
 def test_litellm_image_is_official_and_pinned(services):
@@ -133,3 +144,41 @@ def test_unraid_template_sets_watch_root():
             f"ZRO Drops target {zro_target!r} is not inside WATCH_ROOT {label} "
             f"{value!r}; the app's relative_to check would reject it"
         )
+def parse_mount(entry):
+    """Split a short-syntax volume entry into (source, target, mode)."""
+    parts = entry.split(":")
+    target = parts[1] if len(parts) >= 2 else parts[0]
+    mode = parts[2] if len(parts) == 3 else ""
+    return parts[0], target, mode
+
+
+def test_parse_mount_handles_mode_suffix():
+    assert parse_mount("calcore-sessions:/app/.sessions") == ("calcore-sessions", "/app/.sessions", "")
+    assert parse_mount("calcore-sessions:/app/.sessions:rw") == ("calcore-sessions", "/app/.sessions", "rw")
+
+
+def test_server_persists_state_via_named_volumes(services, compose):
+    """Sessions, prefs and history each get a named volume at their real path (#834).
+
+    A bind mount also preserves state (it lives on the host), but the shipped
+    Compose file must not depend on host paths, so only a declared named
+    volume passes here; missing mounts and anonymous volumes are what lose
+    state when the container is replaced.
+    """
+    mounts = services["calcore-server"].get("volumes", [])
+    declared = set(compose.get("volumes", {}))
+    for path, volume in STATE_PATHS.items():
+        targets = [parsed for parsed in map(parse_mount, mounts) if parsed[1] == path]
+        assert targets, f"calcore-server has no volume at {path}"
+        source, _, mode = targets[0]
+        assert not source.startswith((".", "/")), f"{path} must use a named volume, not a bind"
+        assert source == volume, f"{path} must mount named volume {volume}"
+        assert source in declared, f"volume {volume} is not declared in the top-level volumes"
+        assert mode in ("", "rw"), f"{path} must be writable"
+
+
+def test_unused_app_data_mount_is_gone(services, compose):
+    """/app/data holds no app state; the mount and its declaration must be gone (#834)."""
+    mounts = services["calcore-server"].get("volumes", [])
+    assert not any(parse_mount(m)[1] == "/app/data" for m in mounts)
+    assert "calcore-data" not in compose.get("volumes", {})

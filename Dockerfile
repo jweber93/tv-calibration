@@ -9,7 +9,9 @@
 #   docker compose up
 #   # or:
 #   docker run --rm -p 8000:8000 \
-#     -v calcore-data:/app/data \
+#     -v calcore-sessions:/app/.sessions \
+#     -v calcore-prefs:/app/.prefs \
+#     -v calcore-history:/app/.calibration-history \
 #     -e LITELLM_ENDPOINT=http://litellm:4000 \
 #     tv-calibration/calcore-server:latest
 
@@ -44,10 +46,7 @@ COPY server.py cli.py ./
 COPY static/ static/
 
 # Create runtime directories
-RUN mkdir -p /app/data/zro-drops /app/.sessions /app/.calibration-history
-
-# Named volume for persisted state (see docker-compose.yml)
-VOLUME ["/app/data"]
+RUN mkdir -p /app/.sessions /app/.prefs /app/.calibration-history
 
 # Expose the FastAPI port
 EXPOSE 8000
