@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Card } from '../components/Card';
 import { Button } from '../components/Button';
 import { DogegenCard } from '../components/DogegenCard';
@@ -24,11 +24,20 @@ export function Prepare({ session, dogegenStatus, onConfirmPrepared, onPrev, onS
   const [selectedSignalRange, setSelectedSignalRange] = useState(currentSignalRange);
   const [selectedCodeScale,   setSelectedCodeScale]   = useState(currentCodeScale);
   const [selectedGenerator,   setSelectedGenerator]   = useState(currentGenerator);
+  const [signalRangeError,    setSignalRangeError]    = useState(null);
+  const signalRangeReqRef = useRef(0);
 
   useEffect(() => setSelectedTier(currentTier), [currentTier]);
   useEffect(() => setSelectedSteps(currentSteps), [currentSteps]);
-  useEffect(() => setSelectedSignalRange(currentSignalRange), [currentSignalRange]);
-  useEffect(() => setSelectedCodeScale(currentCodeScale), [currentCodeScale]);
+  useEffect(() => {
+    signalRangeReqRef.current += 1;
+    setSelectedSignalRange(currentSignalRange);
+    setSignalRangeError(null);
+  }, [session.id, currentSignalRange]);
+  useEffect(() => {
+    setSelectedCodeScale(currentCodeScale);
+    setSignalRangeError(null);
+  }, [currentCodeScale]);
   useEffect(() => setSelectedGenerator(currentGenerator), [currentGenerator]);
 
   const availableRamps = selectedGenerator === 'lightspace_connect'
@@ -60,9 +69,18 @@ export function Prepare({ session, dogegenStatus, onConfirmPrepared, onPrev, onS
     if (onSetGrayscaleRamp) onSetGrayscaleRamp(steps);
   }
 
-  function handleSignalRangeChange(range) {
+  async function handleSignalRangeChange(range) {
+    const reqId = ++signalRangeReqRef.current;
     setSelectedSignalRange(range);
-    if (onSetSignalRange) onSetSignalRange(range);
+    setSignalRangeError(null);
+    if (!onSetSignalRange) return;
+    try {
+      await onSetSignalRange(range);
+    } catch (err) {
+      if (signalRangeReqRef.current !== reqId) return;
+      setSelectedSignalRange(currentSignalRange);
+      setSignalRangeError(err?.message || String(err));
+    }
   }
 
   function handleGeneratorChange(generator) {
@@ -72,6 +90,7 @@ export function Prepare({ session, dogegenStatus, onConfirmPrepared, onPrev, onS
 
   function handleCodeScaleChange(codeScale) {
     setSelectedCodeScale(codeScale);
+    setSignalRangeError(null);
     if (onSetCodeScale) onSetCodeScale(codeScale);
   }
 
@@ -226,6 +245,15 @@ export function Prepare({ session, dogegenStatus, onConfirmPrepared, onPrev, onS
               </div>
             ))}
           </div>
+          {signalRangeError && (
+            <div
+              role="alert"
+              className="red text-sm"
+              style={{ marginTop: 10, padding: '8px 12px', background: 'var(--red-dim)', borderRadius: 'var(--radius)', border: '1px solid var(--line)' }}
+            >
+              {signalRangeError}
+            </div>
+          )}
         </Card>
 
         <Card title={<>Patch Code Scale <Tooltip text="Bit depth of patch codes sent to the generator. Use 10-bit for HDR Dogegen paths (0–1023) and 8-bit for standard SDR paths (0–255)." /></>}>

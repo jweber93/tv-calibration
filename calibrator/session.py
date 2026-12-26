@@ -2337,6 +2337,14 @@ class SessionStore:
             session = self.get(sid)
             if signal_range not in ("limited", "full"):
                 raise HTTPException(400, "signal_range must be 'limited' or 'full'")
+            if (
+                signal_range == "limited"
+                and session.get("code_scale") == "10bit"
+                and session.get("code_scale_explicit")
+            ):
+                raise HTTPException(
+                    400, "10bit code_scale currently requires Full signal range"
+                )
             session["signal_range"] = signal_range
             if not session.get("code_scale_explicit"):
                 session["code_scale"] = recommended_code_scale(

@@ -19,6 +19,7 @@ vi.mock('../api/client', () => ({
     startWatch: vi.fn(),
     stopWatch: vi.fn(),
     savePrefs: vi.fn(),
+    setSignalRange: vi.fn(),
   },
 }));
 
@@ -637,6 +638,53 @@ describe('useSession watch status polling (#713)', () => {
 
       await act(async () => { await vi.advanceTimersByTimeAsync(15_000); });
       expect(api.getWatchStatus).toHaveBeenCalledTimes(3);
+    } finally {
+      unmount();
+    }
+  });
+});
+
+describe('useSession setSignalRange (#698)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    MockEventSource.instances = [];
+    globalThis.EventSource = MockEventSource;
+    api.getSession.mockResolvedValue({
+      id: SID,
+      signal_range: 'full',
+      code_scale: '10bit',
+      code_scale_explicit: true,
+      llm_config: {},
+    });
+    api.getProfiles.mockResolvedValue([]);
+    api.getPrefs.mockResolvedValue({});
+    api.getWatchStatus.mockResolvedValue({ watching: false });
+    api.getAdbStatus.mockResolvedValue({});
+    api.getDogegenStatus.mockResolvedValue({ running: false });
+  });
+
+  it('propagates server rejection without updating session or saving prefs', async () => {
+    const err = new Error('10bit code_scale currently requires Full signal range');
+    api.setSignalRange.mockRejectedValueOnce(err);
+
+    const { result, unmount } = renderHook(() => useSession());
+    try {
+      await act(async () => {});
+      expect(result.current.session?.signal_range).toBe('full');
+
+      let caught;
+      await act(async () => {
+        try {
+          await result.current.setSignalRange('limited');
+        } catch (e) {
+          caught = e;
+        }
+      });
+
+      expect(api.setSignalRange).toHaveBeenCalledWith(SID, 'limited');
+      expect(caught).toBe(err);
+      expect(result.current.session?.signal_range).toBe('full');
+      expect(api.savePrefs).not.toHaveBeenCalled();
     } finally {
       unmount();
     }

@@ -1,5 +1,6 @@
 import { render, screen } from '@testing-library/react';
-import { describe, it, expect, vi } from 'vitest';
+import userEvent from '@testing-library/user-event';
+import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { Prepare } from './Prepare';
 
 // Mock the two LLM cards with minimal stubs that expose identifying text,
@@ -27,6 +28,7 @@ const baseSession = {
     ],
     code_scale_options: [
       { key: '8bit', label: '8-bit', desc: '0..255' },
+      { key: '10bit', label: '10-bit', desc: '0..1023' },
     ],
   },
   lightspace_tier: 'free',
@@ -37,6 +39,10 @@ const baseSession = {
 };
 
 describe('Prepare page — AI Assistant section (regression: issue #354)', () => {
+  beforeEach(() => {
+    localStorage.clear();
+  });
+
   it('wraps LLM cards in a CollapsibleSection titled "AI Assistant"', () => {
     render(<Prepare session={baseSession} />);
 
@@ -55,5 +61,70 @@ describe('Prepare page — AI Assistant section (regression: issue #354)', () =>
     // The stub bodies of the two LLM cards should NOT be in the DOM while closed.
     expect(screen.queryByText('LlmHistoryCard Stub')).not.toBeInTheDocument();
     expect(screen.queryByText('LlmConnectionCard Stub')).not.toBeInTheDocument();
+  });
+});
+
+describe('Prepare page — Signal Range rejection (#698)', () => {
+  const serverDetail = '10bit code_scale currently requires Full signal range';
+  const pinned10BitSession = {
+    ...baseSession,
+    mode: 'SDR',
+    signal_range: 'full',
+    code_scale: '10bit',
+    code_scale_explicit: true,
+  };
+
+  beforeEach(() => {
+    localStorage.clear();
+  });
+
+  it('reverts selection and shows the server error when signal range change is rejected', async () => {
+    const onSetSignalRange = vi.fn().mockRejectedValueOnce(new Error(serverDetail));
+    render(
+      <Prepare
+        session={pinned10BitSession}
+        onSetSignalRange={onSetSignalRange}
+      />,
+    );
+
+    const measurementToggle = screen.getByRole('button', { name: /Measurement Settings/i });
+    expect(measurementToggle).toHaveTextContent('11-step · Full Range · 10-bit');
+
+    await userEvent.click(measurementToggle);
+    const fullCard = screen.getByText('Full Range').closest('.mode-card');
+    const limitedCard = screen.getByText('Limited Range').closest('.mode-card');
+    expect(fullCard).toHaveClass('selected');
+    expect(limitedCard).not.toHaveClass('selected');
+
+    await userEvent.click(screen.getByText('Limited Range'));
+
+    expect(onSetSignalRange).toHaveBeenCalledOnce();
+    expect(onSetSignalRange).toHaveBeenCalledWith('limited');
+    expect(await screen.findByRole('alert')).toHaveTextContent(serverDetail);
+    expect(fullCard).toHaveClass('selected');
+    expect(limitedCard).not.toHaveClass('selected');
+
+    await userEvent.click(measurementToggle);
+    expect(measurementToggle).toHaveTextContent('11-step · Full Range · 10-bit');
+    expect(measurementToggle).not.toHaveTextContent('Limited Range');
+  });
+
+  it('clears the signal range error after a subsequent valid selection', async () => {
+    const onSetSignalRange = vi.fn()
+      .mockRejectedValueOnce(new Error(serverDetail))
+      .mockResolvedValueOnce({ ...pinned10BitSession, signal_range: 'full' });
+    render(
+      <Prepare
+        session={pinned10BitSession}
+        onSetSignalRange={onSetSignalRange}
+      />,
+    );
+
+    await userEvent.click(screen.getByRole('button', { name: /Measurement Settings/i }));
+    await userEvent.click(screen.getByText('Limited Range'));
+    expect(await screen.findByRole('alert')).toHaveTextContent(serverDetail);
+
+    await userEvent.click(screen.getByText('Full Range'));
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
 });

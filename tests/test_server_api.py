@@ -480,6 +480,41 @@ class TestPrepareStep:
         assert resp.status_code == 200
         assert resp.json()["code_scale"] == "8bit"
 
+    def test_signal_range_limited_rejected_when_10bit_code_scale_pinned(self, client, session_id):
+        """#698: pinning 10-bit on Full range then switching to Limited must not leave limited+10bit."""
+        resp_scale = client.post(
+            f"/api/session/{session_id}/code-scale", json={"code_scale": "10bit"}
+        )
+        assert resp_scale.status_code == 200
+        assert resp_scale.json()["code_scale"] == "10bit"
+        assert resp_scale.json()["code_scale_explicit"] is True
+
+        resp_range = client.post(
+            f"/api/session/{session_id}/signal-range", json={"signal_range": "limited"}
+        )
+        assert resp_range.status_code == 400
+        assert "10bit" in resp_range.json()["detail"]
+
+        state = client.get(f"/api/session/{session_id}").json()
+        assert state["signal_range"] == "full"
+        assert state["code_scale"] == "10bit"
+        cfg = server_module._session_to_analysis_config(server_module.store.get(session_id))
+        assert (cfg.signal_range, cfg.code_max) == ("full", 1023)
+
+    def test_signal_range_limited_rederives_unpinned_hdr10_10bit_to_8bit(self, client, session_id):
+        """#698: auto-derived (unpinned) HDR10 10-bit still switches cleanly to limited+8bit."""
+        client.post(f"/api/session/{session_id}/mode", json={"mode": "HDR10"})
+        assert client.get(f"/api/session/{session_id}").json()["code_scale"] == "10bit"
+
+        resp = client.post(
+            f"/api/session/{session_id}/signal-range", json={"signal_range": "limited"}
+        )
+        assert resp.status_code == 200
+        assert resp.json()["signal_range"] == "limited"
+        assert resp.json()["code_scale"] == "8bit"
+        cfg = server_module._session_to_analysis_config(server_module.store.get(session_id))
+        assert (cfg.signal_range, cfg.code_max) == ("limited", 255)
+
     def test_dogegen_hdr10_setup_mentions_hdr_signal_path(self, client, session_id):
         client.post(f"/api/session/{session_id}/mode", json={"mode": "HDR10"})
         resp = client.post(
