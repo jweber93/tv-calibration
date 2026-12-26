@@ -1471,11 +1471,13 @@ class ConvergenceAssessment:
     # ΔE was within tolerance but the absolute level failed (#822).
     peak_err_pct: Optional[float]
     detail: str
+    complete: bool = True
 
     def to_dict(self) -> Dict[str, Any]:
         return {
             "converged": self.converged,
             "stalled": self.stalled,
+            "complete": self.complete,
             "rounds_used": self.rounds_used,
             "rounds_remaining": self.rounds_remaining,
             "metric_key": self.metric_key,
@@ -1496,6 +1498,8 @@ def assess_convergence(
     round_cap: int = _REPATCH_MAX_PASSES,
     prev_avg_de: Optional[float] = None,
     target_gamma: Optional[float] = None,
+    step_complete: Optional[bool] = None,
+    incomplete_detail: Optional[str] = None,
 ) -> ConvergenceAssessment:
     """Decide — deterministically, no LLM — whether the current phase has converged.
 
@@ -1571,7 +1575,12 @@ def assess_convergence(
     if gate_metric_missing:
         has_data = False
 
-    converged = bool(within and has_data)
+    expected = summary.expected_patch_count
+    measured = summary.measured_patch_count
+    count_incomplete = expected is not None and measured < expected
+    complete = (step_complete is not False) and not count_incomplete
+
+    converged = bool(within and has_data and complete)
 
     # Luminance is an absolute-level step: ΔE alone tolerates more error than
     # the quality gate, so require the same nits tolerance the gate applies.
@@ -1579,21 +1588,22 @@ def assess_convergence(
     peak_err_pct: Optional[float] = None
     lum_failure: Optional[Tuple[float, float, float]] = None  # (measured, target, pct)
     if white and converged:
-        measured, target_nits = white
-        pct = abs(measured - target_nits) / target_nits * 100
+        measured_y, target_nits = white
+        pct = abs(measured_y - target_nits) / target_nits * 100
         if pct > LUMINANCE_GATE_PCT:
             # ΔE was within tolerance but the absolute level failed — surface the
             # gate failure in the contract (#822) so downstream prompts don't see
             # a "within tolerance" ΔE story on a step the gate just rejected.
             converged = False
             peak_err_pct = round(pct, 2)
-            lum_failure = (measured, target_nits, pct)
+            lum_failure = (measured_y, target_nits, pct)
 
     rounds_remaining = max(0, round_cap - rounds_used)
 
     stalled = False
     if (
-        not converged
+        complete
+        and not converged
         and lum_failure is None  # a nits-gate failure is the constraint, not a ΔE stall (#822)
         and prev_avg_de is not None
         and avg_de is not None
@@ -1602,7 +1612,20 @@ def assess_convergence(
     ):
         stalled = True
 
-    if converged:
+    if not complete:
+        if incomplete_detail:
+            detail = incomplete_detail
+        elif count_incomplete:
+            detail = (
+                f"{key} incomplete ({measured}/{expected} patches); "
+                "complete the measurement pass before assessing convergence."
+            )
+        else:
+            detail = (
+                f"{key} incomplete; "
+                "complete the measurement pass before assessing convergence."
+            )
+    elif converged:
         if key == "gamma" and pq_error is not None:
             detail = (
                 f"gamma within tolerance (PQ midtone error={round(pq_error, 2)}%); "
@@ -1661,6 +1684,7 @@ def assess_convergence(
         pq_error=round(pq_error, 2) if isinstance(pq_error, (int, float)) else pq_error,
         peak_err_pct=peak_err_pct,
         detail=detail,
+        complete=complete,
     )
 
 
@@ -1678,7 +1702,7 @@ class NextSettingsPrediction:
     rounds_remaining: int
     convergence: Dict[str, Any]  # ConvergenceAssessment.to_dict()
     message: str
-    source: str  # "converged" | "ceiling" | "llm"
+    source: str  # "converged" | "ceiling" | "incomplete" | "llm"
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -1781,12 +1805,15 @@ def predict_next_settings(
     tv_settings: Optional["TVSettings"] = None,
     tv_schema: Optional[Dict[str, Any]] = None,
     target_gamma: Optional[float] = None,
+    step_complete: Optional[bool] = None,
+    incomplete_detail: Optional[str] = None,
 ) -> Optional[NextSettingsPrediction]:
     """Predict the next round of settings, aware of convergence trend and round cap.
 
     Unlike ``call_llm`` (single-shot, stateless), this folds in prior adjustment
-    rounds and short-circuits — with no network call — when the phase has either
-    converged (``next_step="verify"``) or hit the round cap / stalled
+    rounds and short-circuits — with no network call — when the phase is
+    incomplete (``source="incomplete"``), has converged
+    (``next_step="verify"``), or hit the round cap / stalled
     (``next_step="ceiling"``). Otherwise it asks the LLM for the next deltas,
     feeding it the suggested-vs-resulting residual history and a damping
     instruction so it corrects rather than repeating an overshooting delta.
@@ -1809,7 +1836,32 @@ def predict_next_settings(
         round_cap=round_cap,
         prev_avg_de=prev_avg_de,
         target_gamma=target_gamma,
+        step_complete=step_complete,
+        incomplete_detail=incomplete_detail,
     )
+
+    # Short-circuit 0 — incomplete measurement pass: never emit converged,
+    # ceiling, or burn a round until the step's required coverage is present (#823).
+    if not assessment.complete:
+        incomplete_next_step = (
+            "rerun_wb"
+            if assessment.metric_key == "white_balance"
+            else "proceed_cms"
+            if assessment.metric_key == "color_tuner"
+            else "rerun_grayscale"
+        )
+        return NextSettingsPrediction(
+            adjustments=[],
+            next_step=incomplete_next_step,
+            confidence=0.0,
+            converged=False,
+            stalled=False,
+            rounds_used=rounds_used,
+            rounds_remaining=assessment.rounds_remaining,
+            convergence=assessment.to_dict(),
+            message=assessment.detail,
+            source="incomplete",
+        )
 
     # Short-circuit 1 — converged: surface a high-confidence proceed, no network.
     if assessment.converged:

@@ -576,3 +576,210 @@ def test_selector_handles_untimestamped_readings():
 
 def test_selector_returns_nothing_for_empty_session():
     assert get_phase_measurements({"step": "gamma"}) == []
+
+
+# ── partial re-measure preservation & step-completeness gating (#823) ────────
+
+
+def test_partial_remeasure_at_post_grayscale_keeps_report_levels(client, monkeypatch):
+    """Single-patch re-measure >45s after a full ramp keeps the other 10 levels."""
+    sid = _at(client, "post_grayscale")
+    bad_mid = (POST_RAMP[5][0], POST_RAMP[5][1], POST_RAMP[5][2], POST_RAMP[5][3], *TINT)
+    initial_ramp = [*POST_RAMP[:5], bad_mid, *POST_RAMP[6:]]
+    _import(client, sid, 20, initial_ramp)
+    assert client.get(f"/api/session/{sid}/report").json()["post_cal"]["max_de"] > 2.0
+
+    # Re-measure only 50% Gray one hour (>45s) later with corrected chromaticity.
+    _import(client, sid, 21, [POST_RAMP[5]])
+
+    report = client.get(f"/api/session/{sid}/report").json()
+    assert len(report["post_cal"]["measurements"]) == len(LEVELS)
+    assert report["post_cal"]["max_de"] < 0.1
+
+    view = client.get(f"/api/session/{sid}").json()
+    assert view["quality_gates"]["post_grayscale"]["passed"] is True
+    assert view["quality_gates"]["post_grayscale"]["score"] == len(LEVELS)
+    assert view["grayscale_data"]["done"] == len(LEVELS)
+    assert len(view["grayscale_data"]["measurements"]) == len(LEVELS)
+
+    seen = _spy_analyze(monkeypatch)
+    _fake_urlopen(monkeypatch)
+    pred = _next_settings(client, sid)
+    assert pred["source"] == "converged"
+    assert _rows(seen[-1].patches) == _expected(POST_RAMP)
+
+    assert client.post(f"/api/session/{sid}/next").status_code == 200
+
+
+def test_repass_repatch_single_patch_keeps_prior_ramp_levels(client):
+    """POST /repass (repatch) + single-patch import must merge, not wipe post_measurements."""
+    from calibrator.quality import step_quality
+    from calibrator.profiles import TV_PROFILES
+    from calibrator.reports import report_payload
+    from calibrator.session import deserialize_session, serialize_session
+
+    sid = _at(client, "post_grayscale")
+    bad_mid = (POST_RAMP[5][0], POST_RAMP[5][1], POST_RAMP[5][2], POST_RAMP[5][3], *TINT)
+    _import(client, sid, 20, [*POST_RAMP[:5], bad_mid, *POST_RAMP[6:]])
+    _next(client, sid)
+    assert server.store.sessions[sid]["step"] == "report"
+
+    repass = client.post(
+        f"/api/session/{sid}/repass",
+        json={"action": "repatch", "patches": ["50% Gray"], "reason": "50% gray off target"},
+    )
+    assert repass.status_code == 200
+    assert server.store.sessions[sid]["step"] == "post_grayscale"
+
+    _import(client, sid, 21, [POST_RAMP[5]])
+
+    report = client.get(f"/api/session/{sid}/report").json()
+    assert len(report["post_cal"]["measurements"]) == len(LEVELS)
+    assert report["post_cal"]["max_de"] < 0.1
+
+    gate = client.get(f"/api/session/{sid}").json()["quality_gates"]["post_grayscale"]
+    assert gate["passed"] is True
+    assert gate["score"] == len(LEVELS)
+
+    # Survives persistence round-trip (server restart).
+    reloaded = deserialize_session(serialize_session(server.store.sessions[sid]))
+    assert len(report_payload(reloaded)["post_cal"]["measurements"]) == len(LEVELS)
+    assert step_quality(reloaded, TV_PROFILES["u8g"])["post_grayscale"]["passed"] is True
+
+    assert client.post(f"/api/session/{sid}/next").status_code == 200
+
+
+def test_partial_remeasure_at_report_step_keeps_report_levels(client):
+    """Importing a 1-patch re-measure directly at report keeps prior ramp levels."""
+    sid = _at(client, "post_grayscale")
+    bad_mid = (POST_RAMP[5][0], POST_RAMP[5][1], POST_RAMP[5][2], POST_RAMP[5][3], *TINT)
+    _import(client, sid, 20, [*POST_RAMP[:5], bad_mid, *POST_RAMP[6:]])
+    _next(client, sid)
+    assert server.store.sessions[sid]["step"] == "report"
+
+    _import(client, sid, 21, [POST_RAMP[5]])
+
+    report = client.get(f"/api/session/{sid}/report").json()
+    assert len(report["post_cal"]["measurements"]) == len(LEVELS)
+    assert report["post_cal"]["max_de"] < 0.1
+    gate = client.get(f"/api/session/{sid}").json()["quality_gates"]["post_grayscale"]
+    assert gate["passed"] is True
+    assert gate["score"] == len(LEVELS)
+
+
+def test_partial_remeasure_at_pre_grayscale_keeps_report_levels(client):
+    """Single-patch re-measure >45s after a full pre-cal ramp keeps all 11 levels."""
+    sid = _at(client, "pre_grayscale")
+    _import(client, sid, 12, PRE_RAMP)
+    _import(client, sid, 13, [POST_RAMP[5]])
+
+    report = client.get(f"/api/session/{sid}/report").json()
+    assert len(report["pre_cal"]["measurements"]) == len(LEVELS)
+    gate = client.get(f"/api/session/{sid}").json()["quality_gates"]["pre_grayscale"]
+    assert gate["passed"] is True
+    assert gate["score"] == len(LEVELS)
+    assert client.post(f"/api/session/{sid}/next").status_code == 200
+
+
+def test_partial_remeasure_does_not_hide_other_bad_patch(client, monkeypatch):
+    """Re-measuring one bad patch keeps another untouched bad patch visible to /next-settings."""
+    sid = _at(client, "post_grayscale")
+    bad_50 = (POST_RAMP[5][0], POST_RAMP[5][1], POST_RAMP[5][2], POST_RAMP[5][3], *TINT)
+    bad_70 = (POST_RAMP[7][0], POST_RAMP[7][1], POST_RAMP[7][2], POST_RAMP[7][3], *TINT)
+    _import(client, sid, 20, [*POST_RAMP[:5], bad_50, POST_RAMP[6], bad_70, *POST_RAMP[8:]])
+    _import(client, sid, 21, [POST_RAMP[5]])
+
+    urlopen = _fake_urlopen(monkeypatch)
+    pred = _next_settings(client, sid)
+
+    assert pred["converged"] is False
+    assert pred["source"] == "llm"
+    assert urlopen.call_count == 1
+
+
+def test_full_new_ramp_replaces_merged_ramp(client):
+    """A subsequent full ramp replaces a previously merged ramp cleanly."""
+    sid = _at(client, "post_grayscale")
+    _import(client, sid, 20, PRE_RAMP)
+    _import(client, sid, 21, [POST_RAMP[5]])
+    _import(client, sid, 22, POST_RAMP)
+
+    report = client.get(f"/api/session/{sid}/report").json()
+    assert len(report["post_cal"]["measurements"]) == len(LEVELS)
+    assert report["post_cal"]["max_de"] < 0.1
+    assert server.store.sessions[sid].get("merged_grayscale_buckets") == []
+
+
+def test_two_sequential_partial_remeasures_preserve_all_ramp_levels(client):
+    """Two separate >45s partial re-measures update both patches without losing the ramp."""
+    sid = _at(client, "post_grayscale")
+    bad_50 = (POST_RAMP[5][0], POST_RAMP[5][1], POST_RAMP[5][2], POST_RAMP[5][3], *TINT)
+    bad_70 = (POST_RAMP[7][0], POST_RAMP[7][1], POST_RAMP[7][2], POST_RAMP[7][3], *TINT)
+    _import(client, sid, 20, [*POST_RAMP[:5], bad_50, POST_RAMP[6], bad_70, *POST_RAMP[8:]])
+
+    _import(client, sid, 21, [POST_RAMP[5]])
+    _import(client, sid, 22, [POST_RAMP[7]])
+
+    report = client.get(f"/api/session/{sid}/report").json()
+    assert len(report["post_cal"]["measurements"]) == len(LEVELS)
+    assert report["post_cal"]["max_de"] < 0.1
+    gate = client.get(f"/api/session/{sid}").json()["quality_gates"]["post_grayscale"]
+    assert gate["passed"] is True
+    assert gate["score"] == len(LEVELS)
+
+
+@pytest.mark.parametrize(
+    "step,rows",
+    [
+        ("pre_grayscale", [POST_RAMP[5]]),
+        ("post_grayscale", [POST_RAMP[5]]),
+        ("post_grayscale", POST_RAMP[:6]),
+        ("white_balance", [WB[0]]),
+        ("white_balance", [(191, 191, 191, 120.0 * (191 / 255) ** 2.2, *D65), WB[0]]),
+        ("gamma", GAMMA[:2]),
+    ],
+)
+def test_incomplete_step_returns_non_converged_and_next_stays_400(
+    client, monkeypatch, step, rows
+):
+    """Incomplete measurements must not return converged and /next must stay 400."""
+    sid = _at(client, step)
+    _import(client, sid, 20, rows)
+    urlopen = _fake_urlopen(monkeypatch)
+
+    pred = _next_settings(client, sid)
+
+    assert pred["converged"] is False
+    assert pred["source"] == "incomplete"
+    assert pred["convergence"]["complete"] is False
+    assert urlopen.call_count == 0
+    assert server.store.sessions[sid].get("llm_adjustment_rounds", []) == []
+    assert client.post(f"/api/session/{sid}/next").status_code == 400
+
+
+def test_incomplete_color_tuner_returns_non_converged(client, monkeypatch):
+    """Partial CMS colours (3/6) must not return converged."""
+    sid = _at(client, "color_tuner")
+    _import(client, sid, 20, CMS)
+    urlopen = _fake_urlopen(monkeypatch)
+
+    pred = _next_settings(client, sid)
+
+    assert pred["converged"] is False
+    assert pred["source"] == "incomplete"
+    assert urlopen.call_count == 0
+    gate = client.get(f"/api/session/{sid}").json()["quality_gates"]["color_tuner"]
+    assert gate["passed"] is False
+
+
+def test_luminance_without_reading_returns_non_converged_and_next_stays_400(client, monkeypatch):
+    """Luminance step with only pre-ramp data (0 lum readings) is incomplete."""
+    sid = _at(client, "luminance")
+    urlopen = _fake_urlopen(monkeypatch)
+
+    pred = _next_settings(client, sid)
+
+    assert pred["converged"] is False
+    assert pred["source"] == "incomplete"
+    assert urlopen.call_count == 0
+    assert client.post(f"/api/session/{sid}/next").status_code == 400

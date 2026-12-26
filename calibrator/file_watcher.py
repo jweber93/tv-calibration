@@ -360,7 +360,10 @@ class _ZROHandler(FileSystemEventHandler):
             # load time, so a module-level import here would be circular.
             from .session import (
                 bucket_map_for_session_step,
+                grayscale_levels_for_ramp,
+                merge_grayscale_measurements,
                 recontextualize_import_result,
+                set_grayscale_bucket,
                 warnings_for_session_step,
             )
 
@@ -375,24 +378,39 @@ class _ZROHandler(FileSystemEventHandler):
             counts: Dict[str, int] = {}
             date_updates = 0
             deser = self._measurement_deserializer
+            gray_levels = grayscale_levels_for_ramp(
+                session.get("grayscale_ramp_steps", 11)
+            )
+            signal_range = session.get("signal_range", "auto")
+            code_scale = session.get("code_scale", "8bit")
             for key, meas_dicts in bucket_map.items():
                 if key in ("pre_measurements", "post_measurements"):
                     candidate_measurements = [
                         deser(d) if deser is not None else d for d in meas_dicts
                     ]
+                    if not candidate_measurements:
+                        continue
+                    existing = session.setdefault(key, [])
+                    merged_measurements, did_merge = merge_grayscale_measurements(
+                        existing,
+                        candidate_measurements,
+                        gray_levels,
+                        signal_range=signal_range,
+                        code_scale=code_scale,
+                        already_merged=key in (session.get("merged_grayscale_buckets") or ()),
+                    )
                     existing_signatures = [
                         _measurement_signature(measurement)
-                        for measurement in session.setdefault(key, [])
+                        for measurement in existing
                     ]
-                    candidate_signatures = [
+                    merged_signatures = [
                         _measurement_signature(measurement)
-                        for measurement in candidate_measurements
+                        for measurement in merged_measurements
                     ]
-                    if (
-                        candidate_measurements
-                        and candidate_signatures != existing_signatures
-                    ):
-                        session[key] = candidate_measurements
+                    if merged_signatures != existing_signatures:
+                        set_grayscale_bucket(
+                            session, key, merged_measurements, did_merge
+                        )
                         counts[key] = len(candidate_measurements)
                     continue
 
