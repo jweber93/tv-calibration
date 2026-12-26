@@ -50,3 +50,44 @@ def test_litellm_fallbacks_reference_known_models():
         assert len(entry) == 1
         for model, fallbacks in entry.items():
             assert {model, *fallbacks} <= models
+
+
+def _env_dict(entries):
+    """Parse a compose ``environment`` list of KEY=*** strings into a dict."""
+    return dict(entry.split("=", 1) for entry in entries)
+
+
+def test_zro_drops_volume_shared_by_server_and_samba(services):
+    """calcore-server must see the same volume samba shares, or CSV auto-import
+    can never start (issue #835)."""
+    def mounts(service):
+        result = {}
+        for entry in services[service].get("volumes", []):
+            source, _, target = entry.partition(":")
+            result[source] = target
+        return result
+
+    server_mounts = mounts("calcore-server")
+    samba_mounts = mounts("samba")
+    assert "calcore-zro" in samba_mounts
+    assert server_mounts.get("calcore-zro") == "/data/zro-drops"
+
+
+def test_watch_root_covers_zro_drops_mount(services):
+    """WATCH_ROOT must contain the ZRO drops mount path, else /api/watch/config
+    rejects the folder with 400 (issue #835)."""
+    env = _env_dict(services["calcore-server"]["environment"])
+    assert env.get("WATCH_ROOT") == "/data/zro-drops"
+
+
+def test_unraid_template_sets_watch_root():
+    """The Unraid template must ship WATCH_ROOT so the template alone produces a
+    working watch folder (issue #835)."""
+    import xml.etree.ElementTree as ET
+
+    tree = ET.parse(ROOT / "unraid-template.xml")
+    configs = {c.get("Target"): c for c in tree.getroot().findall("Config")}
+    watch_root = configs.get("WATCH_ROOT")
+    assert watch_root is not None, "unraid-template.xml has no WATCH_ROOT Config entry"
+    assert watch_root.get("Type") == "Variable"
+    assert "/data/zro-drops" in (watch_root.get("Default") or "")
