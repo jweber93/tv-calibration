@@ -66,7 +66,7 @@ The shipped `calcore-server` service does not include everything a lasting setup
 | To get | Change on `calcore-server` |
 | --- | --- |
 | Sessions, history and preferences that survive container replacement | Mount volumes at `/app/.sessions`, `/app/.calibration-history` and `/app/.prefs`. The included `/app/data` volume does not hold them. |
-| A remote ZRO Bridge or Dogegen agent | Fill in `ZRO_BRIDGE_URL` and `DOGEGEN_AGENT_URL` in the file. They are set to empty there, so exporting them in your shell has no effect. You can also set both in the app. |
+| A remote ZRO Bridge or Dogegen agent | Set `ZRO_BRIDGE_URL` and `DOGEGEN_AGENT_URL` via shell export or a `.env` file (`export ZRO_BRIDGE_URL=http://<pc-ip>:7070`), or enter both URLs in the app. |
 
 For the `litellm` service, see [AI Assistant](ai-assistant.md#litellm-proxy).
 

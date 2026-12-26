@@ -39,11 +39,11 @@ services:
       - WATCH_ROOT=/data/zro-drops
       - LITELLM_ENDPOINT=http://litellm:4000
       - LITELLM_MODEL=tvcal-analyst
-      - ZRO_BRIDGE_URL=
+      - ZRO_BRIDGE_URL=${ZRO_BRIDGE_URL:-}
       # DOGEGEN_PATH is for same-host installs only (bind-mounted exe) and is
       # ignored whenever DOGEGEN_AGENT_URL is set — see README.md.
-      - DOGEGEN_PATH=
-      - DOGEGEN_AGENT_URL=
+      - DOGEGEN_PATH=${DOGEGEN_PATH:-}
+      - DOGEGEN_AGENT_URL=${DOGEGEN_AGENT_URL:-}
       - PYTHONUNBUFFERED=1
     # No depends_on for litellm: the LLM is optional and must not block the app.
     healthcheck:
