@@ -490,9 +490,13 @@ def main():
 
     # Started eagerly (rather than on first /start) so it's already
     # listening before Dogegen ever attempts its one synchronous connect —
-    # see _resolve_server's docstring comment above.
-    _resolve_server.port = int(_config.get("resolve_listen_port") or DEFAULT_RESOLVE_PORT)
-    _resolve_server.start()
+    # see _resolve_server's docstring comment above. Skipped when
+    # resolve_host points Dogegen at a remote target: this agent is then
+    # only a launcher, and binding 20002 here would steal the port from
+    # ColourSpace on a shared PC (#840).
+    if not (_config.get("resolve_host") or "").strip():
+        _resolve_server.port = int(_config.get("resolve_listen_port") or DEFAULT_RESOLVE_PORT)
+        _resolve_server.start()
 
     uvicorn.run(app, host=_config["host"], port=_config["port"], log_level="warning")
 

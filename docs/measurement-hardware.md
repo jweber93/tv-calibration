@@ -74,7 +74,7 @@ The app starts Dogegen when you choose **Start** in the card, or when you choose
 Recommended HDR10 path: ST2084 Rec.2020, 10 bpc, RGB 4:4:4 Full, a 10% window on black, Full range and the 21-step ramp.
 
 > [!IMPORTANT]
-> When the Dogegen agent and ColourSpace run on the same PC, both use port 20002 by default. If the agent gets it, ColourSpace cannot control Dogegen. In `agent.json`, set `resolve_host` to `127.0.0.1` and `resolve_listen_port` to an unused port such as `20003`, then restart the agent.
+> When the Dogegen agent and ColourSpace run on the same PC, both use port 20002 by default. If the agent gets it, ColourSpace cannot control Dogegen. Set `resolve_host` in `agent.json` to the ColourSpace host (`127.0.0.1` on the same PC) and restart the agent: the agent then points Dogegen at ColourSpace and does not start its own Resolve listener at all, leaving port 20002 free (#840).
 
 The agent can also display a single RGB patch without ColourSpace, through its [`POST /patch`](../tools/dogegen-agent/README.md#post-patch) endpoint. The app does not call that endpoint yet.
 
