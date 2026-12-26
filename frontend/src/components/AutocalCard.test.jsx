@@ -99,6 +99,21 @@ describe('AutocalCard', () => {
     expect(api.autocalConfirm).toHaveBeenCalledWith(sid);
   });
 
+  it('clears the waiting badge when a stopped run ends', async () => {
+    render(<AutocalCard sid={sid} colours={['Red']} />);
+    await screen.findByText('Not started');
+    await userEvent.click(screen.getByText('Start Autocal'));
+    await screen.findByText('Stop');
+
+    const es = MockEventSource.instances[0];
+    act(() => { es.emit('autocal_waiting', { colour: 'Red', iteration: 0, message: 'Show Red' }); });
+    expect(await screen.findByText('Waiting on you')).toBeInTheDocument();
+    act(() => { es.emit('autocal_done', { cancelled: true }); });
+
+    expect(screen.queryByText('Waiting on you')).not.toBeInTheDocument();
+    expect(screen.getByText('Not started')).toBeInTheDocument();
+  });
+
   it('shows the confirmation banner on autocal_waiting and clears it after confirm', async () => {
     render(<AutocalCard sid={sid} colours={['Red']} />);
     await screen.findByText('Not started');

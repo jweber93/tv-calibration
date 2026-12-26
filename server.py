@@ -1078,7 +1078,10 @@ class _SessionCmsMeasurementSource(MeasurementSource):
             seen_before = len(session.get("cms_measurements", []))
             step = session.get("step")
             response = _trigger_bridge_measure(read_timeout=self.timeout)
-            if self.cancelled():
+            left_tuner = step == "color_tuner" and (
+                (_sessions.get(self.sid) or {}).get("step") != step
+            )
+            if self.cancelled() or left_tuner:
                 raise AutocalCancelled
             if not _has_reading(response):
                 break
@@ -3507,13 +3510,14 @@ def _run_autocal_background(
         on_waiting_data = {"colour": colour, "iteration": 0, "message": message}
         confirm_event.clear()
         _autocal_broadcast(sid, {"event": "autocal_waiting", "data": on_waiting_data})
-        while not loop.cancelled:
-            # Leaving Color Tuner unmounts the prompt, so end the run.
-            if (_sessions.get(sid) or {}).get("step") != "color_tuner":
-                break
+        def on_tuner() -> bool:
+            return (_sessions.get(sid) or {}).get("step") == "color_tuner"
+
+        # Leaving Color Tuner unmounts the prompt, so end the run.
+        while not loop.cancelled and on_tuner():
             if confirm_event.wait(timeout=1.0):
                 confirm_event.clear()
-                return not loop.cancelled
+                return not loop.cancelled and on_tuner()
         return False
 
     loop.measurement_source.cancelled = lambda: loop.cancelled

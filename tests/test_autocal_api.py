@@ -1921,6 +1921,30 @@ class TestAutocalArgyllReadings:
             assert _wait_until(lambda: session_id not in server_module._autocal_loops)
         run = server_module._autocal_last_run[session_id]
         assert run["cancelled"] is True and "error" not in run
-        assert list(run["colours"]) == ["Red"]
+        assert list(run["colours"]) == ["Red", "Green"]
+        assert run["colours"]["Green"]["reason"] == "cancelled"
         cms = server_module.store.get(session_id)["cms_measurements"]
         assert [m.label for m in cms] == ["Red"]
+
+    def test_leaving_color_tuner_during_a_read_cancels_cleanly(self, client, session_id):
+        server_module.store.get(session_id)["step"] = "color_tuner"
+        server_module._zro_bridge.set("http://bridge.invalid:7070")
+
+        def leave(*_args, **_kwargs):
+            server_module.store.get(session_id)["step"] = "post_grayscale"
+            resp = MagicMock()
+            resp.json.return_value = {
+                "ok": True, "method": "argyll", "x": 0.64, "y": 0.33,
+                "X": 40.0, "Y": 21.0, "Z": 2.0,
+            }
+            return resp
+
+        with patch("server.httpx.post", side_effect=leave):
+            client.post(
+                f"/api/session/{session_id}/autocal/run",
+                json={"colours": ["Red"], "apply_mode": "manual"},
+            )
+            assert _wait_until(lambda: session_id in server_module._autocal_last_run)
+        run = server_module._autocal_last_run[session_id]
+        assert run["cancelled"] is True and "error" not in run
+        assert server_module.store.get(session_id)["cms_measurements"] == []

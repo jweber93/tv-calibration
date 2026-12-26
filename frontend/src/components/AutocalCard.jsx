@@ -167,6 +167,12 @@ export function AutocalCard({ sid, colours }) {
         setRunning(false);
         setDone(true);
         setCancelled(!!d.cancelled);
+        // A stopped colour may never send autocal_colour_done.
+        setColourState(prev => Object.fromEntries(Object.entries(prev).map(([name, cs]) => (
+          [name, cs.status === 'waiting' || cs.status === 'running'
+            ? { ...cs, status: 'pending', waiting: false }
+            : cs]
+        ))));
         setWaiting(null);
         stopStream();
       });
