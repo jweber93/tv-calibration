@@ -64,7 +64,15 @@ class TestSuggestedPatchesAPI(unittest.TestCase):
             files={"file": ("gamma.csv", gamma_csv.encode(), "text/csv")},
         )
         self.client.post(f"/api/session/{sid}/next")  # color_tuner
-        cms_csv = "Date and time\tR\tG\tB\tY\tx\ty\tmsec\n01/01/2024 16:00:00\t235\t16\t16\t30.00\t0.6400\t0.3300\t50\n01/01/2024 16:00:05\t16\t235\t16\t30.00\t0.3000\t0.6000\t50\n01/01/2024 16:00:10\t16\t16\t235\t30.00\t0.1500\t0.0600\t50"
+        cms_csv = (
+            "Date and time\tR\tG\tB\tY\tx\ty\tmsec\n"
+            "01/01/2024 16:00:00\t235\t16\t16\t30.00\t0.6400\t0.3300\t50\n"
+            "01/01/2024 16:00:05\t16\t235\t16\t30.00\t0.3000\t0.6000\t50\n"
+            "01/01/2024 16:00:10\t16\t16\t235\t30.00\t0.1500\t0.0600\t50\n"
+            "01/01/2024 16:00:15\t16\t235\t235\t94.50\t0.2250\t0.3290\t50\n"
+            "01/01/2024 16:00:20\t235\t16\t235\t34.20\t0.3210\t0.1540\t50\n"
+            "01/01/2024 16:00:25\t235\t235\t16\t111.30\t0.4190\t0.5050\t50"
+        )
         self.client.post(
             f"/api/session/{sid}/import/zro",
             files={"file": ("cms.csv", cms_csv.encode(), "text/csv")},

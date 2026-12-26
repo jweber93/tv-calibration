@@ -14,8 +14,15 @@ export function ColorTuner({ session, adbStatus, onAdbApply, onAdbReset, onAdbDe
   const cd = session.cms_data || {};
   const plan = cd.control_plan || [];
   const meas = cd.measurements || [];
+  const colors = cd.colors || [];
   const lastMeasLabel  = meas.length ? meas[meas.length - 1].label : '';
   const activeColour   = lastMeasLabel.replace(/ 100%$/, '');
+  const findColourReading = (name) =>
+    meas.find(x => x.label === name || x.label === name + ' 100%');
+  const missingColours = colors
+    .filter(c => !findColourReading(c.name))
+    .map(c => c.name);
+  const incompleteCms = meas.length > 0 && missingColours.length > 0;
 
   return (
     <>
@@ -23,13 +30,13 @@ export function ColorTuner({ session, adbStatus, onAdbApply, onAdbReset, onAdbDe
       <QualityGate gate={(session.quality_gates || {}).color_tuner} />
       <PredictedSettingsCard getPredictedSettings={getPredictedSettings} phase="color_tuner" />
 
-      <AutocalCard sid={session.id} colours={(cd.colors || []).map(c => c.name)} />
+      <AutocalCard sid={session.id} colours={colors.map(c => c.name)} />
 
       <Card title="Color Status">
         <div className="three-col">
-          {(cd.colors || []).map((c, i) => {
+          {colors.map((c, i) => {
             const [r, g, b] = c.rgb;
-            const m = meas.find(x => x.label === c.name || x.label === c.name + ' 100%');
+            const m = findColourReading(c.name);
             return (
               <div key={i} style={{ display: 'flex', alignItems: 'center', gap: 8, padding: 8, background: 'var(--panel2)', borderRadius: 'var(--radius)', border: '1px solid var(--line)' }}>
                 <div style={{ width: 18, height: 18, borderRadius: 3, background: `rgb(${r},${g},${b})`, flexShrink: 0 }} />
@@ -78,8 +85,13 @@ export function ColorTuner({ session, adbStatus, onAdbApply, onAdbReset, onAdbDe
 
       <div className="btn-group">
         <Button onClick={onPrev}>← Back</Button>
-        <Button primary onClick={onNext}>Continue to Post-Cal Grayscale →</Button>
+        <Button primary onClick={onNext} disabled={incompleteCms}>Continue to Post-Cal Grayscale →</Button>
       </div>
+      {incompleteCms && (
+        <div className="text-sm muted" style={{ marginTop: 8 }}>
+          Measure remaining colours to continue: {missingColours.join(', ')}.
+        </div>
+      )}
     </>
   );
 }

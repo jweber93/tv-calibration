@@ -3,6 +3,17 @@ import userEvent from '@testing-library/user-event';
 import { describe, it, expect, vi } from 'vitest';
 import { ColorTuner } from './ColorTuner';
 
+vi.mock('../api/client', () => ({
+  api: {
+    getPrefs: vi.fn(() => Promise.resolve({})),
+    autocalRun: vi.fn(),
+    autocalStop: vi.fn(),
+    autocalConfirm: vi.fn(),
+    autocalHistory: vi.fn(),
+    savePrefs: vi.fn(),
+  },
+}));
+
 const adbReady = { connected: true, cms_tool_deployed: true };
 
 const baseSession = {
@@ -176,5 +187,92 @@ describe('ColorTuner', () => {
     );
     expect(screen.getByText('← Back')).toBeInTheDocument();
     expect(screen.getByText('Continue to Post-Cal Grayscale →')).toBeInTheDocument();
+  });
+});
+
+const sixColours = [
+  { name: 'Red', rgb: [255, 0, 0] },
+  { name: 'Green', rgb: [0, 255, 0] },
+  { name: 'Blue', rgb: [0, 0, 255] },
+  { name: 'Cyan', rgb: [0, 255, 255] },
+  { name: 'Magenta', rgb: [255, 0, 255] },
+  { name: 'Yellow', rgb: [255, 255, 0] },
+];
+
+const cmsSessionWith = (measurements) => ({
+  id: 'session-cms',
+  cms_data: {
+    colors: sixColours,
+    measurements,
+    control_plan: [],
+    latest_hint: null,
+  },
+});
+
+describe('ColorTuner — Continue button CMS completeness gate (#829)', () => {
+  it('keeps Continue enabled at 0 measurements so untouched Color Tuner stays skippable', async () => {
+    const onNext = vi.fn();
+    render(
+      <ColorTuner
+        session={cmsSessionWith([])}
+        adbStatus={adbReady}
+        onAdbApply={vi.fn()}
+        onNext={onNext}
+      />,
+    );
+    const continueBtn = screen.getByRole('button', { name: 'Continue to Post-Cal Grayscale →' });
+    expect(continueBtn).toBeEnabled();
+    expect(screen.queryByText(/Measure remaining colours to continue:/i)).not.toBeInTheDocument();
+    await userEvent.click(continueBtn);
+    expect(onNext).toHaveBeenCalledOnce();
+  });
+
+  it('disables Continue and lists missing colours on a partial CMS pass', async () => {
+    const onNext = vi.fn();
+    const partial = [
+      { label: 'Red', delta_e: 1.4 },
+      { label: 'Green 100%', delta_e: 1.8 },
+      { label: 'Blue', delta_e: 1.2 },
+    ];
+    render(
+      <ColorTuner
+        session={cmsSessionWith(partial)}
+        adbStatus={adbReady}
+        onAdbApply={vi.fn()}
+        onNext={onNext}
+      />,
+    );
+    const continueBtn = screen.getByRole('button', { name: 'Continue to Post-Cal Grayscale →' });
+    expect(continueBtn).toBeDisabled();
+    expect(
+      screen.getByText('Measure remaining colours to continue: Cyan, Magenta, Yellow.'),
+    ).toBeInTheDocument();
+    await userEvent.click(continueBtn);
+    expect(onNext).not.toHaveBeenCalled();
+  });
+
+  it('enables Continue and hides missing-colours notice when all 6/6 profile colours are measured', async () => {
+    const onNext = vi.fn();
+    const complete = [
+      { label: 'Red', delta_e: 1.1 },
+      { label: 'Green 100%', delta_e: 1.2 },
+      { label: 'Blue', delta_e: 0.9 },
+      { label: 'Cyan 100%', delta_e: 1.3 },
+      { label: 'Magenta', delta_e: 1.0 },
+      { label: 'Yellow 100%', delta_e: 1.4 },
+    ];
+    render(
+      <ColorTuner
+        session={cmsSessionWith(complete)}
+        adbStatus={adbReady}
+        onAdbApply={vi.fn()}
+        onNext={onNext}
+      />,
+    );
+    const continueBtn = screen.getByRole('button', { name: 'Continue to Post-Cal Grayscale →' });
+    expect(continueBtn).toBeEnabled();
+    expect(screen.queryByText(/Measure remaining colours to continue:/i)).not.toBeInTheDocument();
+    await userEvent.click(continueBtn);
+    expect(onNext).toHaveBeenCalledOnce();
   });
 });
