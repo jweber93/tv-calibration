@@ -61,13 +61,27 @@ The Samba login is a published default. Change it in `docker-compose.yml` before
 
 ### Edit the Compose File First
 
-The shipped `calcore-server` service does not include everything a lasting setup needs. Edit it in `docker-compose.yml`:
+The shipped `calcore-server` service already persists sessions, preferences and calibration history through the named volumes `calcore-sessions`, `calcore-prefs` and `calcore-history`. It does not include everything a lasting setup needs. Edit it in `docker-compose.yml`:
 
 | To get | Change on `calcore-server` |
 | --- | --- |
-| Sessions, history and preferences that survive container replacement | Mount volumes at `/app/.sessions`, `/app/.calibration-history` and `/app/.prefs`. The included `/app/data` volume does not hold them. |
 | Auto-import from the Samba share | Mount `calcore-zro` at `/data/zro-drops` and set `WATCH_ROOT=/data/zro-drops` |
 | A remote ZRO Bridge or Dogegen agent | Fill in `ZRO_BRIDGE_URL` and `DOGEGEN_AGENT_URL` in the file. They are set to empty there, so exporting them in your shell has no effect. You can also set both in the app. |
+
+> [!WARNING]
+> **Migrating from an older image:** state written before this fix lived inside the container, not in a volume. Before `docker compose up -d --force-recreate`, copy `/app/.sessions`, `/app/.prefs` and `/app/.calibration-history` out of the old container and into the new named volumes, or that state is lost:
+>
+> ```bash
+> # 1. Copy the state out of the running (old) container to the host.
+> docker cp <old-container>:/app/.sessions /tmp/migrate-sessions
+> docker cp <old-container>:/app/.prefs /tmp/migrate-prefs
+> docker cp <old-container>:/app/.calibration-history /tmp/migrate-history
+> # 2. Recreate the stack, then copy the state into the new named volumes
+> #    using a throwaway container that mounts each volume.
+> docker run --rm -v calcore-sessions:/dst -v /tmp/migrate-sessions:/src:ro alpine \
+>   sh -c 'cp -a /src/. /dst/'
+> # Repeat the same for calcore-prefs and calcore-history.
+> ```
 
 For the `litellm` service, see [AI Assistant](ai-assistant.md#litellm-proxy).
 
