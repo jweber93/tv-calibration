@@ -20,6 +20,7 @@ from calcore.models import (
     DV_TARGET,
     HDR10_TARGET,
     Measurement,
+    Patch,
     SDR_TARGET,
 )
 from calcore.eotf import bt1886_eotf, pq_target_nits
@@ -2833,6 +2834,77 @@ class SessionStore:
             session.setdefault("zro_imports", []).append(import_meta)
             self.save_session(sid)
         return session, import_meta
+
+    def import_meter_reading(
+        self,
+        sid: str,
+        reading: Dict[str, Any],
+        *,
+        step: str,
+        colour: Optional[str] = None,
+    ) -> Measurement:
+        """Save a reading returned by the meter itself (ArgyllCMS, #838).
+
+        Nothing displays a chosen patch for the meter (#540), so the patch is
+        identified from the reading: its chromaticity must be nearest to one of
+        the six colour targets rather than another colour or white. Grayscale
+        levels cannot be told apart that way, so only colour patches in the
+        Color Tuner step are saved.
+
+        *step* is the session step when the read was triggered; *colour*, when
+        given, is the patch the caller expects. Raises ``ValueError`` with a
+        user-facing reason when nothing is saved.
+        """
+        from .csv_adapter import patches_to_session_buckets
+
+        X, Y, Z, x, y = (float(reading[k]) for k in ("X", "Y", "Z", "x", "y"))
+        if not (Y > 0 and x > 0 and y > 0):
+            raise ValueError("Meter returned no light; reading not saved.")
+
+        with self._lock:
+            session = self.get(sid)
+            if session.get("step") != step:
+                raise ValueError("The session step changed during the read; reading not saved.")
+            if step != "color_tuner":
+                raise ValueError(
+                    "Meter readings are only saved in the Color Tuner step; "
+                    "import a CSV for this step."
+                )
+            target = session["target"]
+            signal_range = session.get("signal_range", "auto")
+            code_scale = session.get("code_scale", "8bit")
+            patches = cms_patches(signal_range, code_scale)
+            refs = {name: target_xy_for_colour(target, name) for name in patches}
+            refs["White"] = target.white_point_xy
+            seen = min(refs, key=lambda name: math.dist((x, y), refs[name]))
+            if seen == "White" or (colour is not None and seen != colour):
+                expected = colour or "a colour"
+                raise ValueError(
+                    f"Reading looks like {seen}, not {expected}; display the patch "
+                    "and measure again."
+                )
+            r, g, b = patches[seen]
+            patch = Patch(
+                label=seen, r_target=r, g_target=g, b_target=b,
+                meas_xyz=(X, Y, Z), meas_yxy=(Y, x, y), kind="color",
+            )
+            session, _ = self._locked_import(
+                sid=sid,
+                filename="ArgyllCMS reading",
+                bucket_map=patches_to_session_buckets(
+                    [patch], target, step, signal_range, code_scale
+                ),
+                step_warnings=[],
+                import_warnings=[],
+                total_rows=1,
+                sessions_detected=1,
+                colour_sessions=1,
+                grayscale_sessions=0,
+                session_breaks=0,
+                unknown_rows=0,
+                raw_rows=[],
+            )
+            return session["cms_measurements"][-1]
 
     def import_zro_bytes(
         self,

@@ -684,6 +684,7 @@ class ZroBridgeInstrumentBody(BaseModel):
 
 class ZroBridgeMeasureBody(BaseModel):
     url: Optional[str] = None
+    session_id: Optional[str] = None
 
 
 class WatchConfigBody(BaseModel):
@@ -1047,11 +1048,11 @@ def _autocal_broadcast(sid: str, payload: Dict[str, Any]) -> None:
 
 
 class _SessionCmsMeasurementSource(MeasurementSource):
-    """Triggers a ZRO Bridge measurement, then waits for the watch-folder
-    import pipeline to land a new CMS measurement for this colour on the
-    session — the bridge itself only fires the meter, it does not return
-    a parsed reading synchronously (see docs/autocal-roadmap.md Item 3's
-    note on RGB-ignored `/measure/sequence` for the same limitation)."""
+    """Triggers a ZRO Bridge measurement and returns the new CMS reading.
+
+    The ArgyllCMS backend answers with the reading itself, which is saved and
+    returned. Other backends only fire ColourSpace, so wait for the
+    watch-folder import to land a measurement for this colour (#838)."""
 
     def __init__(
         self,
@@ -1069,7 +1070,12 @@ class _SessionCmsMeasurementSource(MeasurementSource):
         colour = patch.label
         session = store.get(self.sid)
         seen_before = len(session.get("cms_measurements", []))
-        _trigger_bridge_measure()
+        step = session.get("step")
+        response = _trigger_bridge_measure()
+        if _has_reading(response):
+            measurement = _save_bridge_reading(self.sid, response, step=step, colour=colour)
+            _maybe_trigger_llm(self.sid, store.get(self.sid))
+            return measurement
         deadline = _time.monotonic() + self.timeout
         while _time.monotonic() < deadline:
             session = store.get(self.sid)
@@ -3095,11 +3101,53 @@ def _trigger_bridge_measure(url: Optional[str] = None) -> Dict[str, Any]:
         raise HTTPException(500, f"ZRO Bridge proxy error: {exc}")
 
 
+def _has_reading(response: Any) -> bool:
+    """True when the bridge answered with a reading (ArgyllCMS), not just a trigger."""
+    return isinstance(response, dict) and (
+        response.get("method") == "argyll" or any(k in response for k in ("X", "Y", "Z"))
+    )
+
+
+def _save_bridge_reading(
+    sid: str, response: Dict[str, Any], *, step: str, colour: Optional[str] = None
+) -> Any:
+    """Validate and save a bridge reading; raises ``ValueError`` if not saved."""
+    reading = _checked_reading(response)
+    if not reading.get("ok") or not all(k in reading for k in ("X", "Y", "Z", "x", "y")):
+        raise ValueError(reading.get("error") or "Meter returned an invalid reading")
+    return store.import_meter_reading(sid, reading, step=step, colour=colour)
+
+
 @app.post("/api/zro/trigger")
 @app.post("/api/bridge/measure")
 def zro_trigger(body: ZroBridgeMeasureBody = Body(default_factory=dict)):
+    """Trigger one measurement.
+
+    With ``session_id``, a reading returned by the bridge is saved to that
+    session and the reply carries ``saved`` plus ``session`` or ``reason``.
+    """
     url_val = body.get("url") if isinstance(body, dict) else getattr(body, "url", None)
-    return _trigger_bridge_measure(url_val)
+    sid = body.get("session_id") if isinstance(body, dict) else getattr(body, "session_id", None)
+    step = store.get(sid).get("step") if sid else None
+    response = _trigger_bridge_measure(url_val)
+    if not _has_reading(response):
+        return response
+    # NaN/inf cannot be serialised into the reply, so bad values are stripped.
+    reading = _checked_reading(response)
+    if not sid:
+        return reading
+    try:
+        measurement = _save_bridge_reading(sid, response, step=step)
+    except ValueError as exc:
+        return {**reading, "saved": False, "reason": str(exc)}
+    session = store.get(sid)
+    _maybe_trigger_llm(sid, session)
+    return {
+        **reading,
+        "saved": True,
+        "label": measurement.label,
+        "session": _session_view(session),
+    }
 
 
 # ── Autocal: guided closed-loop measure → correct → apply → re-measure ───────

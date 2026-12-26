@@ -2,7 +2,7 @@
 import json
 import threading
 import time
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 from fastapi.testclient import TestClient
@@ -1833,3 +1833,38 @@ class TestAutocalInitialValues:
             client.post(f"/api/session/{sid}/autocal/stop")
             _wait_until(lambda: sid not in server_module._autocal_loops)
             server_module._autocal_unsubscribe(sid, ev_queue)
+
+
+class TestAutocalArgyllReadings:
+    """One colour completes on bridge readings alone, with no CSV import (#838)."""
+
+    def _run(self, client, session_id, shown):
+        server_module.store.get(session_id)["step"] = "color_tuner"
+        server_module._zro_bridge.set("http://bridge.invalid:7070")
+        target = server_module.store.get(session_id)["target"]
+        x, y = target_xy_for_colour(target, shown)
+        nits = target_nits_for_colour(target, shown)
+        resp = MagicMock()
+        resp.json.return_value = {
+            "ok": True, "method": "argyll", "x": x, "y": y,
+            "X": x * nits / y, "Y": nits, "Z": (1 - x - y) * nits / y,
+        }
+        with patch("server.httpx.post", return_value=resp):
+            started = client.post(
+                f"/api/session/{session_id}/autocal/run",
+                json={"colours": ["Red"], "apply_mode": "manual", "max_iterations": 1},
+            )
+            assert started.status_code == 200
+            assert _wait_until(lambda: session_id in server_module._autocal_last_run)
+        return server_module._autocal_last_run[session_id]
+
+    def test_colour_completes(self, client, session_id):
+        run = self._run(client, session_id, "Red")
+        assert run["colours"]["Red"]["converged"] is True
+        cms = server_module.store.get(session_id)["cms_measurements"]
+        assert [m.label for m in cms] == ["Red"]
+
+    def test_wrong_patch_on_screen_fails_without_saving(self, client, session_id):
+        run = self._run(client, session_id, "Green")
+        assert "looks like Green, not Red" in run["error"]
+        assert server_module.store.get(session_id)["cms_measurements"] == []

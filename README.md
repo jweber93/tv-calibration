@@ -36,7 +36,7 @@ flowchart LR
 | Pattern generator | **Dogegen** on a Windows PC, or **LightSpace Connect** on an Apple TV |
 
 > [!IMPORTANT]
-> The guided workflow needs measurements in CSV form. The bundled ArgyllCMS backend can read a meter without ColourSpace, but its readings are [not imported into the workflow yet](docs/measurement-hardware.md#argyllcms-backend).
+> The guided workflow needs measurements in CSV form. The bundled ArgyllCMS backend can read a meter without ColourSpace, but only [Color Tuner readings are saved](docs/measurement-hardware.md#argyllcms-backend).
 
 ## Installation
 

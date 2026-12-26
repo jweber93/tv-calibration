@@ -57,8 +57,10 @@ export function InstrumentPanel({
     setMeasureBusy(true);
     setMeasureMsg('');
     try {
-      await onMeasure();
-      setMeasureMsg('Triggered');
+      const result = await onMeasure();
+      setMeasureMsg(
+        result?.saved ? `Saved ${result.label}` : result?.reason ? `Not saved: ${result.reason}` : 'Triggered'
+      );
     } catch (e) {
       setMeasureMsg(`Error: ${e.message}`);
     } finally {

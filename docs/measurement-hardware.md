@@ -28,7 +28,7 @@ Set `backend` in `bridge.json`:
 | Backend | What it does | Status |
 | --- | --- | --- |
 | `pyautogui` (default) | Focuses the ColourSpace window and sends a key press or click | Works with the guided workflow |
-| `argyll` | Reads the meter with ArgyllCMS `spotread` | Readings are not imported; see below |
+| `argyll` | Reads the meter with ArgyllCMS `spotread` | Only Color Tuner readings are saved; see below |
 | `remote_control` | Light Illusion Remote Control protocol | Experimental stub; measuring always fails |
 
 Installation, configuration and the bridge API are in the [ZRO Bridge README](../tools/zro-bridge/README.md).
@@ -38,7 +38,7 @@ Installation, configuration and the bridge API are in the [ZRO Bridge README](..
 With `"backend": "argyll"`, the bridge runs `spotread` and returns an absolute XYZ reading without ColourSpace.
 
 > [!IMPORTANT]
-> This does not replace ColourSpace in the guided workflow yet. A reading from **Measure** is returned by the API but not saved to the session. Readings from a suggested-patch run are saved as `sequence_readings` but not analyzed. Autocal waits for a CSV import, so it times out with this backend.
+> This does not replace ColourSpace for the whole guided workflow yet. In the **Color Tuner** step, **Measure** and Autocal save the reading, with no CSV import. Display the colour patch yourself first: the app identifies it from the reading's chromaticity, and rejects one that looks like white or, in Autocal, like a different colour. It cannot tell saturation or brightness levels apart, so show the Color Tuner patch for that colour. Grayscale, luminance, white balance and gamma readings are not saved; import a CSV for those steps. Readings from a suggested-patch run are saved as `sequence_readings` but not analyzed.
 
 To set it up:
 
