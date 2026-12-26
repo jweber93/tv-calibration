@@ -2904,6 +2904,10 @@ class SessionStore:
         from .csv_adapter import patches_to_session_buckets
 
         X, Y, Z, x, y = (float(reading[k]) for k in ("X", "Y", "Z", "x", "y"))
+        # NaN fails the comparisons below by accident; inf passes them, so the
+        # finite check must come first (#849).
+        if not all(math.isfinite(v) for v in (X, Y, Z, x, y)):
+            raise ValueError("Meter returned an invalid reading; reading not saved.")
         if not (Y > 0 and x > 0 and y > 0):
             raise ValueError("Meter returned no light; reading not saved.")
         if X < 0 or Z < 0 or x + y >= 1:
