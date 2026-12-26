@@ -205,3 +205,32 @@ def test_off_hue_or_weak_colour_is_rejected(client, sid, xy):
     body = _measure(client, sid, {"ok": True, "method": "argyll", **_xyz(*xy, 100.0)})
     assert body["saved"] is False
     assert server_module.store.get(sid)["cms_measurements"] == []
+
+
+# ── #849: import_meter_reading guard and save-path coverage ──────────────────
+
+
+@pytest.mark.parametrize("key", ["X", "Y", "Z", "x", "y"])
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf")])
+def test_non_finite_values_are_rejected_before_saving(client, sid, key, value):
+    reading = {**_reading(sid, "Red"), key: value}
+    with pytest.raises(ValueError, match="invalid reading"):
+        server_module.store.import_meter_reading(sid, reading, step="color_tuner")
+    assert server_module.store.get(sid)["cms_measurements"] == []
+
+
+def test_saved_reading_survives_load_sessions(client, sid):
+    # TestClient(app) skips the startup lifespan that creates the store dir.
+    server_module.SESSION_STORE_DIR.mkdir(parents=True, exist_ok=True)
+    reading = _reading(sid, "Red")
+    body = _measure(client, sid, reading)
+    assert body["saved"] is True
+    # Simulate a restart: drop the in-memory state, reload from disk.
+    server_module.store.sessions.clear()
+    server_module.store.load_sessions()
+    reloaded = server_module.store.get(sid)["cms_measurements"]
+    assert [m.label for m in reloaded] == ["Red"]
+    assert (reloaded[0].X, reloaded[0].Y, reloaded[0].Z) == pytest.approx(
+        (reading["X"], reading["Y"], reading["Z"])
+    )
+    assert (reloaded[0].x, reloaded[0].y) == pytest.approx((reading["x"], reading["y"]))
