@@ -61,13 +61,38 @@ The Samba login is a published default. Change it in `docker-compose.yml` before
 
 ### Edit the Compose File First
 
-The shipped `calcore-server` service does not include everything a lasting setup needs. Edit it in `docker-compose.yml`:
+The shipped `calcore-server` service already persists sessions, preferences and calibration history through the named volumes `calcore-sessions`, `calcore-prefs` and `calcore-history`. It does not include everything a lasting setup needs. Edit it in `docker-compose.yml`:
 
 | To get | Change on `calcore-server` |
 | --- | --- |
-| Sessions, history and preferences that survive container replacement | Mount volumes at `/app/.sessions`, `/app/.calibration-history` and `/app/.prefs`. The included `/app/data` volume does not hold them. |
 | Auto-import from the Samba share | Mount `calcore-zro` at `/data/zro-drops` and set `WATCH_ROOT=/data/zro-drops` |
 | A remote ZRO Bridge or Dogegen agent | Set `ZRO_BRIDGE_URL` and `DOGEGEN_AGENT_URL` via shell export or a `.env` file (`export ZRO_BRIDGE_URL=http://<pc-ip>:7070`), or enter both URLs in the app. |
+
+> [!WARNING]
+> **Migrating from an older image:** state written before this fix lived inside the container, not in a volume. Copy `/app/.sessions`, `/app/.prefs` and `/app/.calibration-history` out of the old container and into the new named volumes before starting the recreated stack, or that state is lost:
+>
+> ```bash
+> # 1. Stop the old container first so no file is copied mid-write, then copy
+> #    the state out of it to the host.
+> docker stop <old-container>
+> docker cp <old-container>:/app/.sessions /tmp/migrate-sessions
+> docker cp <old-container>:/app/.prefs /tmp/migrate-prefs
+> docker cp <old-container>:/app/.calibration-history /tmp/migrate-history
+> # 2. Recreate the stack WITHOUT starting it: the app loads state once at
+> #    startup, so starting first can overwrite migrated files with empty
+> #    state. Then copy each host copy into the compose-managed volumes via
+> #    the service itself — Compose prefixes declared volumes with the project
+> #    name, so a plain `docker run -v calcore-sessions:...` would target an
+> #    orphan, unprefixed volume the app never mounts.
+> docker compose up --no-start --force-recreate
+> docker compose run --rm --no-deps --entrypoint sh -v /tmp/migrate-sessions:/src:ro calcore-server -c 'cp -a /src/. /app/.sessions/'
+> docker compose run --rm --no-deps --entrypoint sh -v /tmp/migrate-prefs:/src:ro calcore-server -c 'cp -a /src/. /app/.prefs/'
+> docker compose run --rm --no-deps --entrypoint sh -v /tmp/migrate-history:/src:ro calcore-server -c 'cp -a /src/. /app/.calibration-history/'
+> # 3. Start the stack.
+> docker compose up -d
+> ```
+>
+> The `cp -a /src/. /dst/` content-copy form copies the contents into the mount itself, so re-running it never nests the directory.
 
 For the `litellm` service, see [AI Assistant](ai-assistant.md#litellm-proxy).
 
