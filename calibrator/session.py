@@ -2044,6 +2044,42 @@ def repass_phase_used(session: Dict[str, Any], step: str) -> int:
 MAX_SEQUENCE_READINGS = 1000
 
 
+_MIN_COLOUR_CHROMA_UV = 0.035
+
+
+class PatchMismatch(ValueError):
+    """The reading does not look like the patch it was expected to be."""
+
+
+def _identify_colour(x: float, y: float, target: CalibrationTarget) -> str:
+    """Name the colour patch behind chromaticity (x, y), or ``"White"``.
+
+    Matches by hue angle around the white point in CIE u'v', so a panel that
+    covers less than the target gamut (P3 or Rec.709 against BT.2020) still
+    reads as the right colour. Plain xy distance calls such a green yellow.
+    """
+    def uv(point):
+        px, py = point
+        d = -2 * px + 12 * py + 3
+        return 4 * px / d, 9 * py / d
+
+    white = uv(target.white_point_xy)
+
+    def hue(point):
+        u, v = uv(point)
+        return math.atan2(v - white[1], u - white[0])
+
+    if math.dist(uv((x, y)), white) < _MIN_COLOUR_CHROMA_UV:
+        return "White"
+    seen = hue((x, y))
+    return min(
+        CMS_PATCHES,
+        key=lambda name: abs(math.remainder(
+            seen - hue(target_xy_for_colour(target, name)), math.tau
+        )),
+    )
+
+
 class SessionStore:
     def __init__(
         self,
@@ -2845,21 +2881,23 @@ class SessionStore:
     ) -> Measurement:
         """Save a reading returned by the meter itself (ArgyllCMS, #838).
 
-        Nothing displays a chosen patch for the meter (#540), so the patch is
-        identified from the reading: its chromaticity must be nearest to one of
-        the six colour targets rather than another colour or white. Grayscale
-        levels cannot be told apart that way, so only colour patches in the
-        Color Tuner step are saved.
+        Nothing displays a chosen patch for the meter (#540), so the colour is
+        identified from the reading's hue. Saturation and brightness levels,
+        and therefore grayscale levels, cannot be told apart that way, so only
+        colour patches in the Color Tuner step are saved.
 
         *step* is the session step when the read was triggered; *colour*, when
         given, is the patch the caller expects. Raises ``ValueError`` with a
-        user-facing reason when nothing is saved.
+        user-facing reason when nothing is saved (``PatchMismatch`` when the
+        wrong patch appears to be on screen).
         """
         from .csv_adapter import patches_to_session_buckets
 
         X, Y, Z, x, y = (float(reading[k]) for k in ("X", "Y", "Z", "x", "y"))
         if not (Y > 0 and x > 0 and y > 0):
             raise ValueError("Meter returned no light; reading not saved.")
+        if X < 0 or Z < 0 or x + y >= 1:
+            raise ValueError("Meter returned an impossible colour; reading not saved.")
 
         with self._lock:
             session = self.get(sid)
@@ -2874,12 +2912,10 @@ class SessionStore:
             signal_range = session.get("signal_range", "auto")
             code_scale = session.get("code_scale", "8bit")
             patches = cms_patches(signal_range, code_scale)
-            refs = {name: target_xy_for_colour(target, name) for name in patches}
-            refs["White"] = target.white_point_xy
-            seen = min(refs, key=lambda name: math.dist((x, y), refs[name]))
+            seen = _identify_colour(x, y, target)
             if seen == "White" or (colour is not None and seen != colour):
                 expected = colour or "a colour"
-                raise ValueError(
+                raise PatchMismatch(
                     f"Reading looks like {seen}, not {expected}; display the patch "
                     "and measure again."
                 )

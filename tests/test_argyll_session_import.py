@@ -155,3 +155,46 @@ def test_nan_reading_does_not_break_the_reply(client, sid, body):
     with _bridge(payload):
         resp = client.post("/api/bridge/measure", json=body)
     assert resp.status_code == 200 and resp.json()["ok"] is False
+
+
+@pytest.mark.parametrize("name,xy", [
+    # Rec.709 and P3 panels measured against the BT.2020 HDR target.
+    ("Red", (0.640, 0.330)), ("Green", (0.300, 0.600)), ("Blue", (0.150, 0.060)),
+    ("Cyan", (0.225, 0.329)), ("Magenta", (0.321, 0.154)), ("Yellow", (0.419, 0.505)),
+    ("Green", (0.265, 0.690)), ("Green", (0.279, 0.582)), ("Red", (0.500, 0.325)),
+])
+def test_narrow_gamut_panel_is_identified_against_bt2020(client, sid, name, xy):
+    client.post(f"/api/session/{sid}/mode", json={"mode": "HDR10"})
+    server_module.store.get(sid)["step"] = "color_tuner"
+    body = _measure(client, sid, {"ok": True, "method": "argyll", **_xyz(*xy, 100.0)})
+    assert (body["saved"], body.get("label")) == (True, name)
+
+
+@pytest.mark.parametrize("values", [
+    {**_xyz(0.33, 0.35, 100.0)},  # tinted white
+    {"X": -1.0, "Y": 50.0, "Z": 5.0, "x": 0.64, "y": 0.33},
+    {"X": 50.0, "Y": 50.0, "Z": 5.0, "x": 0.7, "y": 0.4},
+])
+def test_tinted_white_and_impossible_readings_are_rejected(client, sid, values):
+    body = _measure(client, sid, {"ok": True, "method": "argyll", **values})
+    assert body["saved"] is False
+    assert server_module.store.get(sid)["cms_measurements"] == []
+
+
+def test_saved_reading_wakes_session_event_clients(client, sid):
+    events = server_module._fw_subscribe()
+    try:
+        _measure(client, sid, _reading(sid))
+        assert events.get_nowait() == {"type": "session_updated"}
+    finally:
+        server_module._fw_unsubscribe(events)
+
+
+@pytest.mark.parametrize("error,status", [
+    (server_module.httpx.ReadTimeout("slow"), 504),
+    (server_module.httpx.ConnectTimeout("down"), 502),
+])
+def test_bridge_timeouts(client, sid, error, status):
+    with patch("server.httpx.post", side_effect=error) as post:
+        assert client.post("/api/bridge/measure", json={"session_id": sid}).status_code == status
+    assert post.call_args.kwargs["timeout"].read >= 25

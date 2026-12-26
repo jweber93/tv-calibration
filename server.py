@@ -74,6 +74,7 @@ from calibrator.file_watcher import (
     get_status as _fw_status,
     start_watching as _fw_start,
     stop_watching as _fw_stop,
+    _broadcast_event as _fw_broadcast,
     subscribe as _fw_subscribe,
     unsubscribe as _fw_unsubscribe,
 )
@@ -88,6 +89,7 @@ from calibrator.reports import (
 )
 from calibrator.osd import translate_from_adjustment_plan as _osd_translate
 from calibrator.session import (
+    PatchMismatch,
     cms_patches as _cms_patches,
     cv as _cv,
     MODE_OPTIONS,
@@ -1063,17 +1065,29 @@ class _SessionCmsMeasurementSource(MeasurementSource):
         self.sid = sid
         self.timeout = timeout
         self.poll_interval = poll_interval
+        # Asks the user to show the right patch; returns False if the run stops.
+        self.wait_for_patch: Optional[Callable[[str, str], bool]] = None
 
     def measure(self, patch: Patch) -> Any:
         import time as _time
 
         colour = patch.label
-        session = store.get(self.sid)
-        seen_before = len(session.get("cms_measurements", []))
-        step = session.get("step")
-        response = _trigger_bridge_measure()
-        if _has_reading(response):
-            measurement = _save_bridge_reading(self.sid, response, step=step, colour=colour)
+        while True:
+            session = store.get(self.sid)
+            seen_before = len(session.get("cms_measurements", []))
+            step = session.get("step")
+            response = _trigger_bridge_measure()
+            if not _has_reading(response):
+                break
+            try:
+                measurement = _save_bridge_reading(
+                    self.sid, response, step=step, colour=colour
+                )
+            except PatchMismatch as exc:
+                # The meter cannot change the patch (#540): pause for the user.
+                if self.wait_for_patch and self.wait_for_patch(colour, str(exc)):
+                    continue
+                raise
             _maybe_trigger_llm(self.sid, store.get(self.sid))
             return measurement
         deadline = _time.monotonic() + self.timeout
@@ -3086,10 +3100,16 @@ def _trigger_bridge_measure(url: Optional[str] = None) -> Dict[str, Any]:
             400,
             'ZRO Bridge URL not configured.  Set ZRO_BRIDGE_URL env var or POST /api/zro/bridge/config { "url": "http://<windows-pc>:7070" }',
         )
+    # The argyll backend replies only after the meter read (up to 20 s by default).
+    timeout = httpx.Timeout(_ZRO_PATCH_ALLOWANCE_S, connect=_ZRO_CONNECT_TIMEOUT_S)
     try:
-        resp = httpx.post(f"{target_url}/measure", timeout=_ZRO_BRIDGE_TIMEOUT)
+        resp = httpx.post(f"{target_url}/measure", timeout=timeout)
         resp.raise_for_status()
         return resp.json()
+    except httpx.ConnectTimeout:
+        raise HTTPException(502, f"Cannot reach ZRO Bridge at {target_url}")
+    except httpx.TimeoutException:
+        raise HTTPException(504, "ZRO Bridge timed out while measuring; check the meter.")
     except httpx.ConnectError:
         raise HTTPException(
             502,
@@ -3115,7 +3135,9 @@ def _save_bridge_reading(
     reading = _checked_reading(response)
     if not reading.get("ok") or not all(k in reading for k in ("X", "Y", "Z", "x", "y")):
         raise ValueError(reading.get("error") or "Meter returned an invalid reading")
-    return store.import_meter_reading(sid, reading, step=step, colour=colour)
+    measurement = store.import_meter_reading(sid, reading, step=step, colour=colour)
+    _fw_broadcast({"type": "session_updated"})  # refreshes /events/{sid} clients
+    return measurement
 
 
 @app.post("/api/zro/trigger")
@@ -3472,6 +3494,17 @@ def _run_autocal_background(
             pending_manual.clear()
         return confirmed
 
+    def wait_for_patch(colour: str, message: str) -> bool:
+        on_waiting_data = {"colour": colour, "iteration": 0, "message": message}
+        confirm_event.clear()
+        _autocal_broadcast(sid, {"event": "autocal_waiting", "data": on_waiting_data})
+        while not loop.cancelled:
+            if confirm_event.wait(timeout=1.0):
+                confirm_event.clear()
+                return True
+        return False
+
+    loop.measurement_source.wait_for_patch = wait_for_patch
     loop.on_iteration = on_iteration
     loop.on_waiting = on_waiting
     loop.confirm_step = confirm_step

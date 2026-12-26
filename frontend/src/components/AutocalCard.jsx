@@ -340,11 +340,11 @@ export function AutocalCard({ sid, colours }) {
                 <div style={{ marginTop: 4 }}>then confirm.</div>
               </>
             ) : (
-              <>Apply the shown change on the TV, then confirm.</>
+              <> {waiting.message || 'Apply the shown change on the TV, then confirm.'}</>
             )}
           </div>
           <Button small primary onClick={handleConfirm} disabled={confirming}>
-            {confirming ? 'Confirming…' : 'I made the change — Remeasure'}
+            {confirming ? 'Confirming…' : waiting.message ? 'Patch is on screen — Remeasure' : 'I made the change — Remeasure'}
           </Button>
         </div>
       )}

@@ -82,6 +82,23 @@ describe('AutocalCard', () => {
     expect(screen.getByText('ΔE 4.20')).toBeInTheDocument();
   });
 
+  it('asks for the right patch when autocal_waiting carries a message', async () => {
+    render(<AutocalCard sid={sid} colours={['Red']} />);
+    await screen.findByText('Not started');
+    await userEvent.click(screen.getByText('Start Autocal'));
+    await screen.findByText('Stop');
+
+    act(() => {
+      MockEventSource.instances[0].emit('autocal_waiting', {
+        colour: 'Red', iteration: 0, message: 'Reading looks like Green, not Red',
+      });
+    });
+
+    expect(await screen.findByText(/looks like Green/)).toBeInTheDocument();
+    await userEvent.click(screen.getByText('Patch is on screen — Remeasure'));
+    expect(api.autocalConfirm).toHaveBeenCalledWith(sid);
+  });
+
   it('shows the confirmation banner on autocal_waiting and clears it after confirm', async () => {
     render(<AutocalCard sid={sid} colours={['Red']} />);
     await screen.findByText('Not started');

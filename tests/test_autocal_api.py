@@ -1864,7 +1864,52 @@ class TestAutocalArgyllReadings:
         cms = server_module.store.get(session_id)["cms_measurements"]
         assert [m.label for m in cms] == ["Red"]
 
-    def test_wrong_patch_on_screen_fails_without_saving(self, client, session_id):
-        run = self._run(client, session_id, "Green")
-        assert "looks like Green, not Red" in run["error"]
+    def test_wrong_patch_pauses_until_the_right_one_is_shown(self, client, session_id):
+        server_module.store.get(session_id)["step"] = "color_tuner"
+        server_module._zro_bridge.set("http://bridge.invalid:7070")
+        target = server_module.store.get(session_id)["target"]
+        shown = {"colour": "Red"}
+
+        def bridge(*_args, **_kwargs):
+            x, y = target_xy_for_colour(target, shown["colour"])
+            nits = target_nits_for_colour(target, shown["colour"])
+            resp = MagicMock()
+            resp.json.return_value = {
+                "ok": True, "method": "argyll", "x": x, "y": y,
+                "X": x * nits / y, "Y": nits, "Z": (1 - x - y) * nits / y,
+            }
+            return resp
+
+        events = server_module._autocal_subscribe(session_id)
+        with patch("server.httpx.post", side_effect=bridge):
+            client.post(
+                f"/api/session/{session_id}/autocal/run",
+                json={"colours": ["Red", "Green"], "apply_mode": "manual", "max_iterations": 1},
+            )
+            assert _wait_for_autocal_waiting(events)  # Red is still on screen
+            shown["colour"] = "Green"
+            client.post(f"/api/session/{session_id}/autocal/confirm")
+            assert _wait_until(lambda: session_id in server_module._autocal_last_run)
+        run = server_module._autocal_last_run[session_id]
+        assert [run["colours"][c]["converged"] for c in ("Red", "Green")] == [True, True]
+        cms = server_module.store.get(session_id)["cms_measurements"]
+        assert [m.label for m in cms] == ["Red", "Green"]
+
+    def test_stop_while_waiting_for_the_patch_saves_nothing(self, client, session_id):
+        server_module.store.get(session_id)["step"] = "color_tuner"
+        server_module._zro_bridge.set("http://bridge.invalid:7070")
+        resp = MagicMock()
+        resp.json.return_value = {
+            "ok": True, "method": "argyll", "x": 0.3127, "y": 0.329,
+            "X": 95.0, "Y": 100.0, "Z": 108.9,
+        }
+        events = server_module._autocal_subscribe(session_id)
+        with patch("server.httpx.post", return_value=resp):
+            client.post(
+                f"/api/session/{session_id}/autocal/run",
+                json={"colours": ["Red"], "apply_mode": "manual"},
+            )
+            assert _wait_for_autocal_waiting(events)
+            client.post(f"/api/session/{session_id}/autocal/stop")
+            assert _wait_until(lambda: session_id not in server_module._autocal_loops)
         assert server_module.store.get(session_id)["cms_measurements"] == []

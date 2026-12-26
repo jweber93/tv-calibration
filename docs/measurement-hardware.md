@@ -38,7 +38,7 @@ Installation, configuration and the bridge API are in the [ZRO Bridge README](..
 With `"backend": "argyll"`, the bridge runs `spotread` and returns an absolute XYZ reading without ColourSpace.
 
 > [!IMPORTANT]
-> This does not replace ColourSpace for the whole guided workflow yet. In the **Color Tuner** step, **Measure** and Autocal save the reading, with no CSV import. Display the colour patch yourself first: the app identifies it from the reading's chromaticity, and rejects one that looks like white or, in Autocal, like a different colour. It cannot tell saturation or brightness levels apart, so show the Color Tuner patch for that colour. Grayscale, luminance, white balance and gamma readings are not saved; import a CSV for those steps. Readings from a suggested-patch run are saved as `sequence_readings` but not analyzed.
+> This does not replace ColourSpace for the whole guided workflow yet. In the **Color Tuner** step, **Measure** and Autocal save the reading, with no CSV import. Display the colour patch yourself first: the app identifies it from the reading's hue and rejects one that looks like white. Autocal pauses and asks for the right patch when the reading looks like a different colour. It cannot tell saturation or brightness levels apart, so show the Color Tuner patch for that colour. Grayscale, luminance, white balance and gamma readings are not saved; import a CSV for those steps. Readings from a suggested-patch run are saved as `sequence_readings` but not analyzed.
 
 To set it up:
 
