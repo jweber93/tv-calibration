@@ -431,17 +431,17 @@ def get_phase_completeness(session: dict) -> tuple[bool, str]:
         key = "pre_measurements" if step == "pre_grayscale" else "post_measurements"
         bucket = session.get(key) or []
         levels = grayscale_levels_for_ramp(session.get("grayscale_ramp_steps", 11))
-        run = (
-            bucket
-            if key in (session.get("merged_grayscale_buckets") or ())
-            else _latest_pass(bucket)
-        )
+        # Mirror next_step's gate exactly (#828): same call, same
+        # detect_sessions flag. Pre-selecting a "latest pass" here used to
+        # disagree with the gate on descending-timestamp CSVs — the gate's
+        # run selection tolerates reversed row order, _latest_pass stopped
+        # at the first out-of-order pair and reported 1/11 on a full ramp.
         done, missing = grayscale_levels_covered(
-            run,
+            bucket,
             levels,
             signal_range=signal_range,
             code_scale=code_scale,
-            detect_sessions=False,
+            detect_sessions=key not in (session.get("merged_grayscale_buckets") or ()),
         )
         total = len(levels)
         if done < total:
