@@ -533,9 +533,25 @@ class TestSessionCodeScalePin:
 
     def test_pinned_code_scale_survives_signal_range_change(self, store):
         sid = store.create_session("u8g")["id"]
+        store.select_mode(sid, "HDR10")
+        # Pin 8bit against HDR10 + Dogegen + Full (which recommends 10bit).
+        store.set_code_scale(sid, "8bit")
+        store.set_signal_range(sid, "limited")
+        session = store.set_signal_range(sid, "full")
+        assert session["code_scale"] == "8bit"
+        assert session["code_scale_explicit"] is True
+
+    def test_pinned_10bit_rejects_limited_signal_range(self, store):
+        """#698: set_signal_range('limited') must enforce the 10-bit Full-range invariant."""
+        sid = store.create_session("u8g")["id"]
         store.set_code_scale(sid, "10bit")
-        session = store.set_signal_range(sid, "limited")
+        with pytest.raises(HTTPException) as exc_info:
+            store.set_signal_range(sid, "limited")
+        assert exc_info.value.status_code == 400
+        session = store.get(sid)
+        assert session["signal_range"] == "full"
         assert session["code_scale"] == "10bit"
+        assert session["code_scale_explicit"] is True
 
     def test_pinned_code_scale_survives_pattern_generator_change(self, store):
         sid = store.create_session("u8g")["id"]
