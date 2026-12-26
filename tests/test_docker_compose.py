@@ -1,7 +1,7 @@
 """Static guards for docker-compose.yml and litellm_config.yaml (issue #770)."""
 
 import re
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 import pytest
 import yaml
@@ -62,8 +62,16 @@ def test_litellm_fallbacks_reference_known_models():
 
 
 def _env_dict(entries):
-    """Parse a compose ``environment`` list of KEY=*** strings into a dict."""
-    return dict(entry.split("=", 1) for entry in entries)
+    """Parse a compose ``environment`` list of KEY=*** strings (or a YAML
+    mapping) into a dict; bare passthrough entries without ``=`` are skipped."""
+    if isinstance(entries, dict):
+        return dict(entries)
+    result = {}
+    for entry in entries:
+        if "=" in entry:
+            key, _, value = entry.partition("=")
+            result[key] = value
+    return result
 
 
 def test_zro_drops_volume_shared_by_server_and_samba(services):
@@ -72,7 +80,9 @@ def test_zro_drops_volume_shared_by_server_and_samba(services):
     def mounts(service):
         result = {}
         for entry in services[service].get("volumes", []):
-            source, _, target = entry.partition(":")
+            parts = entry.split(":")
+            source = parts[0]
+            target = parts[1] if len(parts) >= 2 else parts[0]
             result[source] = target
         return result
 
@@ -86,7 +96,19 @@ def test_watch_root_covers_zro_drops_mount(services):
     """WATCH_ROOT must contain the ZRO drops mount path, else /api/watch/config
     rejects the folder with 400 (issue #835)."""
     env = _env_dict(services["calcore-server"]["environment"])
-    assert env.get("WATCH_ROOT") == "/data/zro-drops"
+    watch_root = env.get("WATCH_ROOT")
+    assert watch_root, "calcore-server environment is missing WATCH_ROOT"
+    mount_target = None
+    for entry in services["calcore-server"].get("volumes", []):
+        parts = entry.split(":")
+        if parts[0] == "calcore-zro":
+            mount_target = parts[1] if len(parts) >= 2 else parts[0]
+            break
+    assert mount_target is not None, "calcore-server has no calcore-zro volume mount"
+    assert PurePosixPath(mount_target).is_relative_to(PurePosixPath(watch_root)), (
+        f"ZRO drops mount target {mount_target!r} is not inside WATCH_ROOT "
+        f"{watch_root!r}; /api/watch/config would reject it with 400"
+    )
 
 
 def test_unraid_template_sets_watch_root():
@@ -99,4 +121,15 @@ def test_unraid_template_sets_watch_root():
     watch_root = configs.get("WATCH_ROOT")
     assert watch_root is not None, "unraid-template.xml has no WATCH_ROOT Config entry"
     assert watch_root.get("Type") == "Variable"
-    assert "/data/zro-drops" in (watch_root.get("Default") or "")
+    zro = configs.get("/data/zro-drops")
+    assert zro is not None, "unraid-template.xml has no ZRO Drops Share Config"
+    zro_target = zro.get("Target")
+    for label, value in (
+        ("Default", watch_root.get("Default") or ""),
+        ("text", (watch_root.text or "").strip()),
+    ):
+        assert value, f"unraid-template.xml WATCH_ROOT Config has empty {label}"
+        assert PurePosixPath(zro_target).is_relative_to(PurePosixPath(value)), (
+            f"ZRO Drops target {zro_target!r} is not inside WATCH_ROOT {label} "
+            f"{value!r}; the app's relative_to check would reject it"
+        )
