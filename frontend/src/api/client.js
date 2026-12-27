@@ -126,7 +126,7 @@ export const api = {
   // Autocal (#519 / #526 / #527)
   autocalRun:     (sid, body) => api.post(`/api/session/${sid}/autocal/run`, body || {}),
   autocalStop:    (sid)       => api.post(`/api/session/${sid}/autocal/stop`),
-  autocalConfirm: (sid)       => api.post(`/api/session/${sid}/autocal/confirm`),
+  autocalConfirm: (sid, waitId) => api.post(`/api/session/${sid}/autocal/confirm`, { wait_id: waitId }),
   autocalHistory: (sid)       => api.get(`/api/session/${sid}/autocal/history`),
 
   // LLM

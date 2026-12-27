@@ -240,11 +240,18 @@ export function AutocalCard({ sid, colours }) {
   }
 
   async function handleConfirm() {
-    if (!sid || confirming) return;
+    if (!sid || confirming || !waiting) return;
+    const waitId = waiting.wait_id;
     setConfirming(true);
     try {
-      await api.autocalConfirm(sid);
-      setWaiting(null);
+      const result = await api.autocalConfirm(sid, waitId);
+      if (result?.status === 'confirmed') {
+        // Only clear the pause this confirm answered; a newer pause that
+        // arrived while the request was in flight must stay visible.
+        setWaiting(prev => (prev?.wait_id === waitId ? null : prev));
+      }
+      // not_waiting: the pause already ended or was superseded; leave the
+      // current waiting state alone and do not advance anything.
     } catch (err) {
       setError(err.message);
     } finally {
