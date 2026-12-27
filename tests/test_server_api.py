@@ -1621,13 +1621,50 @@ class TestGrayscalePassHelpers:
 
         for detect_sessions in (True, False):
             latest = latest_grayscale_pass(
-                measurements, max_count=len(levels), detect_sessions=detect_sessions
+                measurements,
+                max_count=len(levels),
+                detect_sessions=detect_sessions,
+                levels=levels,
             )
             assert [m.label for m in latest] == [f"{pct}% Gray" for pct in levels]
             fifty_rows = [m for m in latest if m.label == "50% Gray"]
             assert len(fifty_rows) == 1
             assert fifty_rows[0].Y == 55.5
             assert fifty_rows[0].timestamp == "2026-03-15T16:00:15"
+
+    def test_latest_grayscale_pass_deduplicates_nearby_code_130_without_dropping_zero(self):
+        """Issue #857: a 50% re-measure at nearby limited-range code 130 (51%)
+        must share the 50% ramp slot so 0% is not dropped."""
+        levels = list(range(0, 101, 10))
+        measurements = [
+            Measurement(
+                x=0.3127, y=0.3290, Y=float(pct), X=float(pct), Z=float(pct),
+                timestamp=f"2026-03-15T16:00:{i:02d}",
+                label=f"{pct}% Gray",
+                stimulus_rgb=(round(16 + pct * 2.19),) * 3,
+            )
+            for i, pct in enumerate(levels)
+        ]
+        remeasured_nearby = Measurement(
+            x=0.3127, y=0.3290, Y=56.2, X=56.2, Z=56.2,
+            timestamp="2026-03-15T16:00:15",
+            label="51% Gray",
+            stimulus_rgb=(130, 130, 130),
+        )
+        measurements.append(remeasured_nearby)
+
+        for detect_sessions in (True, False):
+            latest = latest_grayscale_pass(
+                measurements,
+                max_count=len(levels),
+                signal_range="limited",
+                detect_sessions=detect_sessions,
+                levels=levels,
+            )
+            assert len(latest) == len(levels)
+            assert latest[0].label == "0% Gray"
+            assert any(m.stimulus_rgb == (130, 130, 130) and m.Y == 56.2 for m in latest)
+            assert not any(m.stimulus_rgb == (126, 126, 126) for m in latest)
 
 
 # ── Report ────────────────────────────────────────────────────────────────────
@@ -2837,7 +2874,7 @@ class TestReportPayloadInvalidMeasurements:
                         stimulus_rgb=(128, 128, 128), label="50% Gray",
                         timestamp="2024-01-01T10:00:00"),
             Measurement(x=-1.0, y=-1.0, Y=-1.0, X=48.0, Z=56.0,
-                        stimulus_rgb=(129, 129, 129), label="Bad Gray",
+                        stimulus_rgb=(150, 150, 150), label="Bad Gray",
                         timestamp="2024-01-01T10:00:01"),
         ]
         _sessions[session_id]["post_measurements"] = [
@@ -2881,7 +2918,7 @@ class TestReportPayloadInvalidMeasurements:
                         stimulus_rgb=(128, 128, 128), label="Bad Gray 1",
                         timestamp="2024-01-01T10:00:00"),
             Measurement(x=0.0, y=0.0, Y=0.0, X=48.0, Z=56.0,
-                        stimulus_rgb=(129, 129, 129), label="Bad Gray 2",
+                        stimulus_rgb=(150, 150, 150), label="Bad Gray 2",
                         timestamp="2024-01-01T10:00:01"),
         ]
         _sessions[session_id]["post_measurements"] = []

@@ -1289,12 +1289,14 @@ def scoring_target_for_step(
         return scoring_target(session, target)
     is_pre = step == "pre_grayscale"
     key = "pre_measurements" if is_pre else "post_measurements"
+    grayscale_levels = grayscale_levels_for_ramp(session.get("grayscale_ramp_steps", 11))
     ramp = latest_grayscale_pass(
         session[key],
-        max_count=len(grayscale_levels_for_ramp(session.get("grayscale_ramp_steps", 11))),
+        max_count=len(grayscale_levels),
         signal_range=session.get("signal_range", "auto"),
         code_scale=session.get("code_scale", "8bit"),
         detect_sessions=key not in (session.get("merged_grayscale_buckets") or ()),
+        levels=grayscale_levels,
     )
     return scoring_target(session, target, ramp=ramp, use_luminance_step=not is_pre)
 
@@ -1420,6 +1422,7 @@ def merge_grayscale_measurements(
                 max_count=len(existing),
                 signal_range=signal_range,
                 code_scale=code_scale,
+                levels=levels,
             )
             or list(existing)
         )
@@ -1536,6 +1539,7 @@ def latest_grayscale_pass(
     signal_range: str = "auto",
     code_scale: str = "8bit",
     detect_sessions: bool = True,
+    levels: Optional[List[int]] = None,
 ) -> List[Measurement]:
     """Extract the latest contiguous grayscale pass from a list of measurements.
 
@@ -1572,7 +1576,7 @@ def latest_grayscale_pass(
     latest: List[Measurement] = []
     seen_keys = set()
     for m in reversed(run):
-        key = _grayscale_slot_key(m, decode_range)
+        key = _grayscale_slot_key(m, decode_range, levels)
         if key in seen_keys:
             continue
         seen_keys.add(key)
@@ -1803,6 +1807,7 @@ def session_view(s: Dict[str, Any]) -> Dict[str, Any]:
             signal_range=signal_range,
             code_scale=code_scale,
             detect_sessions=detect_sessions,
+            levels=levels,
         )
         ramp_target = scoring_target_for_step(s, target, step) if target else None
         measurement_dicts = (
