@@ -26,7 +26,7 @@ The endpoint and model carry over to new sessions. The API key does not, so ente
 
 The server makes these requests, not your browser. If the server runs in a container, `localhost` means that container.
 
-The web app does not read `LITELLM_ENDPOINT` or `LITELLM_MODEL`, although the Compose file and Unraid template set them. It also ignores the template's `OPENROUTER_API_KEY`; only the LiteLLM proxy uses that variable. Enter the values in the app. The [command line](cli-and-api.md#command-line) uses its own `TVCAL_LLM_*` variables.
+`LITELLM_ENDPOINT` and `LITELLM_MODEL` seed the endpoint and model when no value is saved in the app; a saved value wins for that field, and an unrelated save does not pin the env values into prefs. The API key is never taken from the environment, so enter the LiteLLM master key in the app (or for each session). The Unraid template no longer offers `OPENROUTER_API_KEY`: only the LiteLLM proxy itself uses that variable. The [command line](cli-and-api.md#command-line) uses its own `TVCAL_LLM_*` variables.
 
 ## LiteLLM Proxy
 

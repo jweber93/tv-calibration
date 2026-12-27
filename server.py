@@ -412,6 +412,22 @@ _DOGEGEN_AGENT_TIMEOUT = 5.0
 _DOGEGEN_READY_DELAY_SECONDS = 2.0
 _DOGEGEN_DEFAULT_WINDOW_PCT = 10
 _DOGEGEN_DEFAULT_MAXCLL = 1000
+# Env defaults for the AI assistant (#837). Saved prefs win per field; these
+# are never written back into _prefs, so an unrelated save cannot pin them.
+_llm_config: Dict[str, str] = {
+    "endpoint": os.getenv("LITELLM_ENDPOINT", "").strip(),
+    "model": os.getenv("LITELLM_MODEL", "").strip(),
+}
+
+
+def _effective_llm() -> Dict[str, str]:
+    saved = _prefs.get("llm") or {}
+    return {
+        "endpoint": saved.get("endpoint") or _llm_config.get("endpoint", ""),
+        "model": saved.get("model") or _llm_config.get("model", ""),
+    }
+
+
 _dogegen_config: Dict[str, Any] = {
     "path": os.getenv("DOGEGEN_PATH", "").strip(),
     "resolve_host": os.getenv("DOGEGEN_RESOLVE_HOST", "").strip(),
@@ -1417,7 +1433,7 @@ def create_session(req: CreateSessionReq):
             session = store.set_code_scale(sid, sd["code_scale"])
         except Exception as exc:
             _default_failed("code_scale", sd["code_scale"], exc)
-    llm = _prefs.get("llm", {})
+    llm = _effective_llm()
     if llm.get("endpoint") or llm.get("model"):
         llm_cfg = session.setdefault("llm_config", {})
         if llm.get("endpoint") and not llm_cfg.get("endpoint"):
@@ -3069,6 +3085,7 @@ def get_prefs():
         "bridge_url": _zro_bridge.get(),
         "dogegen": dict(_dogegen_config),
         "dogegen_agent_url": _dogegen_agent.get(),
+        "llm": _effective_llm(),
     }
 
 
