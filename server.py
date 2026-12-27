@@ -2306,7 +2306,13 @@ def get_predicted_settings(sid: str, phase: Optional[str] = None):
         return {"predicted": None, "reason": "LLM not configured"}
 
     tv_key = session.get("tv_key", "unknown")
-    history = _load_history(tv_key, limit=10)
+    mode = session.get("mode")
+    # Load all entries before applying the warm-start window so mode filtering
+    # cannot hide older same-mode sessions behind other modes.
+    history = _load_history(tv_key, limit=None)
+    if mode:
+        history = [entry for entry in history if entry.get("mode") == mode]
+    history = history[:10]
     baseline = _load_baseline(tv_key)
 
     tv_schema: Optional[Dict[str, Any]] = None
@@ -2322,7 +2328,7 @@ def get_predicted_settings(sid: str, phase: Optional[str] = None):
         baseline=baseline,
         tv_schema=tv_schema,
         llm=llm_cfg,
-        mode=session.get("mode"),
+        mode=mode,
     )
 
     if predicted is None:
