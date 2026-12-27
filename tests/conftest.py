@@ -155,6 +155,7 @@ def reset_server_globals() -> None:
     server._autocal_queues.clear()
     server._autocal_last_run.clear()
     server._autocal_confirm_events.clear()
+    server._autocal_wait_ids.clear()
 
 
 @pytest.fixture(autouse=True)
