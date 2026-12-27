@@ -22,6 +22,7 @@ import queue
 import shutil
 import subprocess
 import threading
+import uuid
 from contextlib import asynccontextmanager, suppress as context_suppress
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -438,6 +439,9 @@ _autocal_history_lock = threading.Lock()
 # confirms (via POST .../autocal/confirm) that they've made the instructed
 # change on the TV — see AutocalLoop.confirm_step (roadmap Item 1e/1f).
 _autocal_confirm_events: Dict[str, threading.Event] = {}
+# Current pause's wait id per session, guarded by _autocal_confirm_lock.
+# A confirm only releases the pause whose id it carries (#848).
+_autocal_wait_ids: Dict[str, str] = {}
 _autocal_confirm_lock = threading.Lock()
 _AUTOCAL_BRIDGE_TIMEOUT = 30.0
 _AUTOCAL_POLL_INTERVAL = 0.5
@@ -630,6 +634,10 @@ class AutocalRunReq(BaseModel):
     bridge_timeout: Optional[float] = None
     bridge_poll_interval: Optional[float] = None
     device: Optional[str] = None
+
+
+class AutocalConfirmReq(BaseModel):
+    wait_id: Optional[str] = None
 
 
 class AdbCmsSetReq(BaseModel):
@@ -2306,7 +2314,13 @@ def get_predicted_settings(sid: str, phase: Optional[str] = None):
         return {"predicted": None, "reason": "LLM not configured"}
 
     tv_key = session.get("tv_key", "unknown")
-    history = _load_history(tv_key, limit=10)
+    mode = session.get("mode")
+    # Load all entries before applying the warm-start window so mode filtering
+    # cannot hide older same-mode sessions behind other modes.
+    history = _load_history(tv_key, limit=None)
+    if mode:
+        history = [entry for entry in history if entry.get("mode") == mode]
+    history = history[:10]
     baseline = _load_baseline(tv_key)
 
     tv_schema: Optional[Dict[str, Any]] = None
@@ -2322,7 +2336,7 @@ def get_predicted_settings(sid: str, phase: Optional[str] = None):
         baseline=baseline,
         tv_schema=tv_schema,
         llm=llm_cfg,
-        mode=session.get("mode"),
+        mode=mode,
     )
 
     if predicted is None:
@@ -2812,7 +2826,10 @@ def adb_cms_push(device: Optional[str] = None):
         result = _adb.push_cms_tool(device=device)
     except Exception as exc:
         raise HTTPException(500, f"ADB error: {exc}") from exc
-    if not result["ok"]:
+    # Execution errors are structured results; other push failures retain 502.
+    if not result["ok"] and not (result["stderr"] or "").startswith(
+        "adb failed to execute:"
+    ):
         raise HTTPException(502, f"Push failed: {result['stderr'] or result['stdout']}")
     return result
 
@@ -3218,6 +3235,29 @@ def _autocal_get_confirm_event(sid: str) -> threading.Event:
         return ev
 
 
+def _autocal_begin_wait(sid: str, ev: threading.Event) -> str:
+    """Start a fresh pause: clear the event and mint a new wait id atomically."""
+    with _autocal_confirm_lock:
+        ev.clear()
+        wait_id = uuid.uuid4().hex
+        _autocal_wait_ids[sid] = wait_id
+        return wait_id
+
+
+def _autocal_end_wait(sid: str, wait_id: Optional[str]) -> None:
+    """Clear the wait id only if it still belongs to this pause."""
+    if not wait_id:
+        return
+    with _autocal_confirm_lock:
+        if _autocal_wait_ids.get(sid) == wait_id:
+            _autocal_wait_ids.pop(sid, None)
+
+
+def _autocal_clear_wait(sid: str) -> None:
+    with _autocal_confirm_lock:
+        _autocal_wait_ids.pop(sid, None)
+
+
 _ADB_CMS_KEY_BY_CANONICAL: Dict[str, str] = {
     "Hue": "hue",
     "Saturation": "sat",
@@ -3464,7 +3504,10 @@ def _run_autocal_background(
     pending_manual: Dict[Tuple[str, str], int] = {}
 
     confirm_event = _autocal_get_confirm_event(sid)
-    confirm_event.clear()
+    with _autocal_confirm_lock:
+        confirm_event.clear()
+        _autocal_wait_ids.pop(sid, None)
+    current_wait_id: Optional[str] = None
 
     def on_iteration(event: Any) -> None:
         if event.apply_result.ok:
@@ -3486,20 +3529,23 @@ def _run_autocal_background(
         _autocal_broadcast(sid, {"event": "autocal_iteration", "data": _iteration_event_to_dict(event)})
 
     def on_waiting(colour: str, iteration: int) -> None:
+        nonlocal current_wait_id
         # Clear any early /autocal/confirm that arrived before this pause so it
         # cannot auto-advance and save an unapplied value (#697).
-        confirm_event.clear()
-        _autocal_broadcast(sid, {"event": "autocal_waiting", "data": {"colour": colour, "iteration": iteration}})
+        current_wait_id = _autocal_begin_wait(sid, confirm_event)
+        _autocal_broadcast(sid, {"event": "autocal_waiting", "data": {"colour": colour, "iteration": iteration, "wait_id": current_wait_id}})
 
     def confirm_step() -> bool:
         # Poll rather than wait indefinitely so a stop request (which only
         # sets loop.cancel(), not this event) is noticed within ~1s.
         confirmed = False
-        while not loop.cancelled:
-            if confirm_event.wait(timeout=1.0):
-                confirm_event.clear()
-                confirmed = True
-                break
+        try:
+            while not loop.cancelled:
+                if confirm_event.wait(timeout=1.0):
+                    confirmed = True
+                    break
+        finally:
+            _autocal_end_wait(sid, current_wait_id)
         if pending_manual:
             if confirmed:
                 _update_session_cms_sliders(sid, confirmed=dict(pending_manual))
@@ -3507,18 +3553,20 @@ def _run_autocal_background(
         return confirmed
 
     def wait_for_patch(colour: str, message: str) -> bool:
-        on_waiting_data = {"colour": colour, "iteration": 0, "message": message}
-        confirm_event.clear()
+        wait_id = _autocal_begin_wait(sid, confirm_event)
+        on_waiting_data = {"colour": colour, "iteration": 0, "message": message, "wait_id": wait_id}
         _autocal_broadcast(sid, {"event": "autocal_waiting", "data": on_waiting_data})
         def on_tuner() -> bool:
             return (_sessions.get(sid) or {}).get("step") == "color_tuner"
 
         # Leaving Color Tuner unmounts the prompt, so end the run.
-        while not loop.cancelled and on_tuner():
-            if confirm_event.wait(timeout=1.0):
-                confirm_event.clear()
-                return not loop.cancelled and on_tuner()
-        return False
+        try:
+            while not loop.cancelled and on_tuner():
+                if confirm_event.wait(timeout=1.0):
+                    return not loop.cancelled and on_tuner()
+            return False
+        finally:
+            _autocal_end_wait(sid, wait_id)
 
     loop.measurement_source.cancelled = lambda: loop.cancelled
     loop.measurement_source.wait_for_patch = wait_for_patch
@@ -3567,6 +3615,7 @@ def _run_autocal_background(
             _autocal_loops.pop(sid, None)
         with _autocal_confirm_lock:
             _autocal_confirm_events.pop(sid, None)
+            _autocal_wait_ids.pop(sid, None)
 
 
 class StartingAutocalLoop:
@@ -3770,6 +3819,7 @@ def autocal_stop(sid: str):
     if loop is None:
         return {"status": "not_running"}
     loop.cancel()
+    _autocal_clear_wait(sid)
     # StartingAutocalLoop placeholder: .cancel() sets its event, the worker
     # thread reads it on startup via starting.cancelled and cancels the real
     # loop before running (#641).
@@ -3777,7 +3827,7 @@ def autocal_stop(sid: str):
 
 
 @app.post("/api/session/{sid}/autocal/confirm")
-def autocal_confirm(sid: str):
+def autocal_confirm(sid: str, req: Optional[AutocalConfirmReq] = None):
     """Unblocks a running autocal loop that's paused waiting for the user to
     apply a manual (or ADB-fallback) instruction on the TV — call this after
     making the change, in lieu of a physical "Remeasure" button."""
@@ -3786,11 +3836,15 @@ def autocal_confirm(sid: str):
         loop = _autocal_loops.get(sid)
     if not loop:
         return {"status": "not_running"}
+    wait_id = req.wait_id if req is not None else None
+    # Validate and release atomically under the same lock that begins and
+    # ends pauses, so a pause cannot change between check and ev.set().
     with _autocal_confirm_lock:
         ev = _autocal_confirm_events.get(sid)
-    if ev is None:
-        return {"status": "not_waiting"}
-    ev.set()
+        if ev is None or not wait_id or _autocal_wait_ids.get(sid) != wait_id:
+            return {"status": "not_waiting"}
+        _autocal_wait_ids.pop(sid, None)
+        ev.set()
     return {"status": "confirmed"}
 
 

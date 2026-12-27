@@ -42,6 +42,7 @@ export function InstrumentPanel({
   const inputRef = useRef(null);
   const [uploadBusy, setUploadBusy] = useState(false);
   const [uploadStatus, setUploadStatus] = useState('');
+  const [importWarnings, setImportWarnings] = useState([]);
   const [dragging, setDragging] = useState(false);
 
   const bridgeOk = bridgeStatus?.ok;
@@ -77,11 +78,18 @@ export function InstrumentPanel({
     if (!file) return;
     setUploadBusy(true);
     setUploadStatus('Uploading…');
+    setImportWarnings([]);
     try {
       const result = await onUpload(file);
-      setUploadStatus(`Imported ${result?.total_rows ?? '?'} rows`);
+      setUploadStatus(`Imported ${result?.import_summary?.total_rows ?? '?'} rows`);
+      setImportWarnings(
+        Array.isArray(result?.import_summary?.import_warnings)
+          ? result.import_summary.import_warnings
+          : []
+      );
     } catch (e) {
       setUploadStatus(`Error: ${e.message}`);
+      setImportWarnings([]);
     } finally {
       setUploadBusy(false);
     }
@@ -269,6 +277,9 @@ export function InstrumentPanel({
             {uploadStatus}
           </div>
         )}
+        {importWarnings.map((w, j) => (
+          <div className="abl-warn" key={j}>⚠ {w}</div>
+        ))}
       </div>
 
     </div>

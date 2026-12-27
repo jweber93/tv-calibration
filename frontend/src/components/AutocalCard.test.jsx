@@ -90,13 +90,13 @@ describe('AutocalCard', () => {
 
     act(() => {
       MockEventSource.instances[0].emit('autocal_waiting', {
-        colour: 'Red', iteration: 0, message: 'Reading looks like Green, not Red',
+        colour: 'Red', iteration: 0, message: 'Reading looks like Green, not Red', wait_id: 'w-patch-1',
       });
     });
 
     expect(await screen.findByText(/looks like Green/)).toBeInTheDocument();
     await userEvent.click(screen.getByText('Patch is on screen — Remeasure'));
-    expect(api.autocalConfirm).toHaveBeenCalledWith(sid);
+    expect(api.autocalConfirm).toHaveBeenCalledWith(sid, 'w-patch-1');
   });
 
   it('clears the waiting badge when a stopped run ends', async () => {
@@ -126,14 +126,48 @@ describe('AutocalCard', () => {
         colour: 'Red', control: 'Saturation', iteration: 1, error: 0.01, delta_e: 5.0,
         apply_ok: true, apply_message: 'Raise Saturation to 4', requires_user_action: true,
       });
-      es.emit('autocal_waiting', { colour: 'Red', iteration: 1 });
+      es.emit('autocal_waiting', { colour: 'Red', iteration: 1, wait_id: 'w-manual-1' });
     });
 
     expect(await screen.findByText('Waiting on you')).toBeInTheDocument();
     const confirmBtn = screen.getByText('I made the change — Remeasure');
     await userEvent.click(confirmBtn);
 
-    expect(api.autocalConfirm).toHaveBeenCalledWith(sid);
+    expect(api.autocalConfirm).toHaveBeenCalledWith(sid, 'w-manual-1');
+  });
+
+  it('does not clear a newer pause when an older confirm resolves', async () => {
+    let resolveConfirm;
+    api.autocalConfirm.mockImplementation(() => new Promise(r => { resolveConfirm = r; }));
+    render(<AutocalCard sid={sid} colours={['Red']} />);
+    await screen.findByText('Not started');
+    await userEvent.click(screen.getByText('Start Autocal'));
+    await screen.findByText('Stop');
+    const es = MockEventSource.instances[0];
+    act(() => { es.emit('autocal_waiting', { colour: 'Red', iteration: 1, wait_id: 'w-old' }); });
+    await userEvent.click(await screen.findByText('I made the change — Remeasure'));
+    expect(api.autocalConfirm).toHaveBeenCalledWith(sid, 'w-old');
+    // A newer pause arrives before the old confirm response returns.
+    act(() => { es.emit('autocal_waiting', { colour: 'Red', iteration: 2, wait_id: 'w-new' }); });
+    await act(async () => { resolveConfirm({ status: 'confirmed' }); });
+    expect(await screen.findByText('Waiting on you')).toBeInTheDocument();
+    await userEvent.click(screen.getByText('I made the change — Remeasure'));
+    expect(api.autocalConfirm).toHaveBeenLastCalledWith(sid, 'w-new');
+  });
+
+  it('keeps the waiting banner on a not_waiting response', async () => {
+    let resolveConfirm;
+    api.autocalConfirm.mockImplementation(() => new Promise(r => { resolveConfirm = r; }));
+    render(<AutocalCard sid={sid} colours={['Red']} />);
+    await screen.findByText('Not started');
+    await userEvent.click(screen.getByText('Start Autocal'));
+    await screen.findByText('Stop');
+    const es = MockEventSource.instances[0];
+    act(() => { es.emit('autocal_waiting', { colour: 'Red', iteration: 1, wait_id: 'w-stale' }); });
+    await userEvent.click(await screen.findByText('I made the change — Remeasure'));
+    expect(api.autocalConfirm).toHaveBeenCalledWith(sid, 'w-stale');
+    await act(async () => { resolveConfirm({ status: 'not_waiting' }); });
+    expect(await screen.findByText('I made the change — Remeasure')).toBeInTheDocument();
   });
 
   it('shows every actionable instruction for the waiting iteration', async () => {

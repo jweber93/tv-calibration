@@ -60,6 +60,18 @@ def _wait_for_autocal_waiting(ev_queue, timeout=5.0):
     return False
 
 
+def _current_wait_id(sid, timeout=5.0):
+    assert _wait_until(lambda: sid in server_module._autocal_wait_ids, timeout=timeout)
+    return server_module._autocal_wait_ids[sid]
+
+
+def _confirm_current(client, sid):
+    resp = client.post(f"/api/session/{sid}/autocal/confirm", json={"wait_id": _current_wait_id(sid)})
+    assert resp.status_code == 200
+    assert resp.json()["status"] == "confirmed"
+    return resp
+
+
 class TestAutocalRunValidation:
     def test_requires_target(self, client):
         resp = client.post("/api/session", json={"tv_key": "u8g"})
@@ -257,7 +269,7 @@ class TestAutocalConfirm:
                 time.sleep(0.2)
                 assert session_id in server_module._autocal_loops  # still running, paused
 
-                confirm_resp = client.post(f"/api/session/{session_id}/autocal/confirm")
+                confirm_resp = _confirm_current(client, session_id)
                 assert confirm_resp.status_code == 200
                 assert confirm_resp.json()["status"] == "confirmed"
 
@@ -756,7 +768,7 @@ class TestAutocalInitialValues:
                 assert "fallback_reason" in resp.json()
 
                 assert _wait_for_autocal_waiting(ev_queue)
-                client.post(f"/api/session/{session_id}/autocal/confirm")
+                _confirm_current(client, session_id)
                 assert _wait_until(lambda: session_id not in server_module._autocal_loops)
         finally:
             server_module._autocal_unsubscribe(session_id, ev_queue)
@@ -796,7 +808,7 @@ class TestAutocalInitialValues:
                 assert resp.status_code == 200
                 assert resp.json()["apply_mode"] == "manual"
                 assert _wait_for_autocal_waiting(ev_queue)
-                client.post(f"/api/session/{session_id}/autocal/confirm")
+                _confirm_current(client, session_id)
                 assert _wait_until(lambda: session_id not in server_module._autocal_loops)
         finally:
             server_module._autocal_unsubscribe(session_id, ev_queue)
@@ -832,7 +844,7 @@ class TestAutocalInitialValues:
                 assert resp.status_code == 200
                 assert resp.json()["apply_mode"] == "manual"
                 assert _wait_for_autocal_waiting(ev_queue)
-                client.post(f"/api/session/{session_id}/autocal/confirm")
+                _confirm_current(client, session_id)
                 assert _wait_until(lambda: session_id not in server_module._autocal_loops)
         finally:
             server_module._autocal_unsubscribe(session_id, ev_queue)
@@ -864,7 +876,7 @@ class TestAutocalInitialValues:
                 )
                 assert resp.status_code == 200
                 assert _wait_for_autocal_waiting(ev_queue)
-                client.post(f"/api/session/{session_id}/autocal/confirm")
+                _confirm_current(client, session_id)
                 assert _wait_until(lambda: session_id not in server_module._autocal_loops)
         finally:
             server_module._autocal_unsubscribe(session_id, ev_queue)
@@ -900,7 +912,7 @@ class TestAutocalInitialValues:
 
                 for _ in range(2):
                     assert _wait_for_autocal_waiting(ev_queue)
-                    client.post(f"/api/session/{session_id}/autocal/confirm")
+                    _confirm_current(client, session_id)
 
                 assert _wait_until(lambda: session_id not in server_module._autocal_loops)
         finally:
@@ -941,7 +953,7 @@ class TestAutocalInitialValues:
                 )
                 assert resp.status_code == 200
                 assert _wait_for_autocal_waiting(ev_queue)
-                client.post(f"/api/session/{session_id}/autocal/confirm")
+                _confirm_current(client, session_id)
                 assert _wait_until(lambda: session_id not in server_module._autocal_loops)
         finally:
             server_module._autocal_unsubscribe(session_id, ev_queue)
@@ -974,7 +986,7 @@ class TestAutocalInitialValues:
                 )
                 assert resp.status_code == 200
                 assert _wait_for_autocal_waiting(ev_queue)
-                client.post(f"/api/session/{session_id}/autocal/confirm")
+                _confirm_current(client, session_id)
                 assert _wait_until(lambda: session_id not in server_module._autocal_loops)
         finally:
             server_module._autocal_unsubscribe(session_id, ev_queue)
@@ -1070,7 +1082,7 @@ class TestAutocalInitialValues:
                 )
                 assert resp.status_code == 200
                 assert _wait_for_autocal_waiting(ev_queue)
-                client.post(f"/api/session/{session_id}/autocal/confirm")
+                _confirm_current(client, session_id)
                 assert _wait_until(lambda: session_id not in server_module._autocal_loops)
         finally:
             server_module._autocal_unsubscribe(session_id, ev_queue)
@@ -1123,9 +1135,9 @@ class TestAutocalInitialValues:
                 )
                 assert r1.status_code == 200
                 assert _wait_for_waiting()
-                assert client.post(f"/api/session/{session_id}/autocal/confirm").status_code == 200
+                assert _confirm_current(client, session_id).status_code == 200
                 assert _wait_for_waiting()
-                assert client.post(f"/api/session/{session_id}/autocal/confirm").status_code == 200
+                assert _confirm_current(client, session_id).status_code == 200
                 assert _wait_until(lambda: session_id not in server_module._autocal_loops)
 
             run1_history = client.get(f"/api/session/{session_id}/autocal/history").json()["colours"]["Red"]["history"]
@@ -1153,7 +1165,7 @@ class TestAutocalInitialValues:
                 )
                 assert r2.status_code == 200
                 assert _wait_for_waiting()
-                assert client.post(f"/api/session/{session_id}/autocal/confirm").status_code == 200
+                assert _confirm_current(client, session_id).status_code == 200
                 assert _wait_until(lambda: session_id not in server_module._autocal_loops)
 
             run2_history = client.get(f"/api/session/{session_id}/autocal/history").json()["colours"]["Red"]["history"]
@@ -1225,7 +1237,7 @@ class TestAutocalInitialValues:
                 )
                 assert r2.status_code == 200
                 assert _wait_for_waiting()
-                assert client.post(f"/api/session/{session_id}/autocal/confirm").status_code == 200
+                assert _confirm_current(client, session_id).status_code == 200
                 assert _wait_until(lambda: session_id not in server_module._autocal_loops)
 
             run2_history = client.get(f"/api/session/{session_id}/autocal/history").json()["colours"]["Red"]["history"]
@@ -1270,7 +1282,7 @@ class TestAutocalInitialValues:
                 assert r1.status_code == 200
                 # Confirm iteration 1, then stop on unconfirmed iteration 2.
                 assert _wait_for_waiting()
-                assert client.post(f"/api/session/{session_id}/autocal/confirm").status_code == 200
+                assert _confirm_current(client, session_id).status_code == 200
                 assert _wait_for_waiting()
                 assert client.post(f"/api/session/{session_id}/autocal/stop").status_code == 200
                 assert _wait_until(lambda: session_id not in server_module._autocal_loops)
@@ -1313,7 +1325,7 @@ class TestAutocalInitialValues:
                 )
                 assert r1.status_code == 200
                 assert _wait_for_waiting()
-                assert client.post(f"/api/session/{session_id}/autocal/confirm").status_code == 200
+                assert _confirm_current(client, session_id).status_code == 200
                 assert _wait_until(lambda: session_id not in server_module._autocal_loops)
 
             tv_settings = server_module.store.get(session_id).get("tv_settings") or {}
@@ -1360,7 +1372,7 @@ class TestAutocalInitialValues:
                 )
                 assert r1.status_code == 200
                 assert _wait_for_waiting()
-                assert client.post(f"/api/session/{session_id}/autocal/confirm").status_code == 200
+                assert _confirm_current(client, session_id).status_code == 200
                 assert _wait_until(lambda: session_id not in server_module._autocal_loops)
 
             r1_sat = next(
@@ -1495,7 +1507,7 @@ class TestAutocalInitialValues:
                 )
                 assert r2.status_code == 200
                 assert _wait_for_autocal_waiting(ev_queue)
-                assert client.post(f"/api/session/{session_id}/autocal/confirm").status_code == 200
+                assert _confirm_current(client, session_id).status_code == 200
                 assert _wait_until(lambda: session_id not in server_module._autocal_loops)
 
             run2_history = client.get(f"/api/session/{session_id}/autocal/history").json()["colours"]["Red"]["history"]
@@ -1582,7 +1594,7 @@ class TestAutocalInitialValues:
                 assert r2.json()["apply_mode"] == "manual"
                 assert "fallback_reason" in r2.json()
                 assert _wait_for_autocal_waiting(ev_queue)
-                assert client.post(f"/api/session/{session_id}/autocal/confirm").status_code == 200
+                assert _confirm_current(client, session_id).status_code == 200
                 assert _wait_until(lambda: session_id not in server_module._autocal_loops)
 
             set_mock.assert_not_called()
@@ -1667,7 +1679,7 @@ class TestAutocalInitialValues:
                 paused_red = server_module.store.get(session_id)["tv_settings"]["cms_sliders"].get("Red", {})
                 assert "Saturation" not in paused_red
 
-                assert client.post(f"/api/session/{session_id}/autocal/confirm").status_code == 200
+                assert _confirm_current(client, session_id).status_code == 200
                 assert _wait_until(lambda: session_id not in server_module._autocal_loops)
 
             hist1 = client.get(f"/api/session/{session_id}/autocal/history").json()
@@ -1749,6 +1761,7 @@ class TestAutocalInitialValues:
                 # Send an early confirm while measurement 1 is still in flight.
                 early_resp = client.post(f"/api/session/{session_id}/autocal/confirm")
                 assert early_resp.status_code == 200
+                assert early_resp.json()["status"] == "not_waiting"
 
                 release_measure1.set()
                 assert _wait_for_autocal_waiting(ev_queue)
@@ -1760,7 +1773,7 @@ class TestAutocalInitialValues:
                 assert paused_red.get("Saturation") != -3
 
                 # Now send a real confirm after autocal_waiting: the loop must advance and save -3.
-                confirm_resp = client.post(f"/api/session/{session_id}/autocal/confirm")
+                confirm_resp = _confirm_current(client, session_id)
                 assert confirm_resp.status_code == 200
                 assert measure2_started.wait(timeout=5.0)
                 assert _wait_until(lambda: session_id not in server_module._autocal_loops)
@@ -1840,7 +1853,7 @@ class TestAutocalInitialValues:
                 )
                 assert r2.status_code == 200
                 assert _wait_for_autocal_waiting(ev_queue)
-                assert client.post(f"/api/session/{sid}/autocal/confirm").status_code == 200
+                assert _confirm_current(client, sid).status_code == 200
                 assert _wait_until(lambda: sid not in server_module._autocal_loops)
 
             run2_history = client.get(f"/api/session/{sid}/autocal/history").json()["colours"]["Red"]["history"]
@@ -1909,7 +1922,7 @@ class TestAutocalArgyllReadings:
             )
             assert _wait_for_autocal_waiting(events)  # Red is still on screen
             shown["colour"] = "Green"
-            client.post(f"/api/session/{session_id}/autocal/confirm")
+            _confirm_current(client, session_id)
             assert _wait_until(lambda: session_id in server_module._autocal_last_run)
         run = server_module._autocal_last_run[session_id]
         assert [run["colours"][c]["converged"] for c in ("Red", "Green")] == [True, True]
@@ -1969,3 +1982,98 @@ class TestAutocalArgyllReadings:
         run = server_module._autocal_last_run[session_id]
         assert run["cancelled"] is True and "error" not in run
         assert server_module.store.get(session_id)["cms_measurements"] == []
+
+
+def _wait_for_waiting_data(ev_queue, timeout=5.0):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        try:
+            msg = ev_queue.get(timeout=0.05)
+        except Exception:
+            continue
+        if msg.get("event") == "autocal_waiting":
+            return msg.get("data", {})
+    raise AssertionError("no autocal_waiting received")
+
+
+class TestAutocalConfirmWaitIds:
+    def test_stale_id_does_not_release_next_manual_pause(self, client, session_id):
+        session = server_module.store.get(session_id)
+        off, on = _red_measurements(session["target"], sat_dx=0.02)
+        calls = {"n": 0}
+
+        def fake_measure(self, patch_obj):
+            calls["n"] += 1
+            return off if calls["n"] <= 2 else on
+
+        ev_queue = server_module._autocal_subscribe(session_id)
+        try:
+            with patch("server._SessionCmsMeasurementSource.measure", fake_measure):
+                resp = client.post(
+                    f"/api/session/{session_id}/autocal/run",
+                    json={"colours": ["Red"], "apply_mode": "manual", "max_iterations": 4},
+                )
+                assert resp.status_code == 200
+                first = _wait_for_waiting_data(ev_queue)
+                assert first.get("wait_id")
+                assert client.post(
+                    f"/api/session/{session_id}/autocal/confirm", json={"wait_id": first["wait_id"]}
+                ).json()["status"] == "confirmed"
+                second = _wait_for_waiting_data(ev_queue)
+                assert second.get("wait_id") and second["wait_id"] != first["wait_id"]
+                # Missing, wrong, and stale ids must not release pause 2.
+                for body in (None, {"wait_id": "wrong"}, {"wait_id": first["wait_id"]}, {"wait_id": ""}):
+                    r = client.post(f"/api/session/{session_id}/autocal/confirm", json=body) if body is not None else client.post(f"/api/session/{session_id}/autocal/confirm")
+                    assert r.json()["status"] == "not_waiting", body
+                assert session_id in server_module._autocal_loops
+                assert not server_module._autocal_confirm_events[session_id].is_set()
+                assert client.post(
+                    f"/api/session/{session_id}/autocal/confirm", json={"wait_id": second["wait_id"]}
+                ).json()["status"] == "confirmed"
+                assert _wait_until(lambda: session_id not in server_module._autocal_loops)
+        finally:
+            server_module._autocal_unsubscribe(session_id, ev_queue)
+
+    def test_stale_id_does_not_release_next_patch_pause(self, client, session_id):
+        server_module.store.get(session_id)["step"] = "color_tuner"
+        server_module._zro_bridge.set("http://bridge.invalid:7070")
+        target = server_module.store.get(session_id)["target"]
+        shown = {"colour": "Red"}
+
+        def bridge(*_args, **_kwargs):
+            x, y = target_xy_for_colour(target, shown["colour"])
+            nits = target_nits_for_colour(target, shown["colour"])
+            resp = MagicMock()
+            resp.json.return_value = {
+                "ok": True, "method": "argyll", "x": x, "y": y,
+                "X": x * nits / y, "Y": nits, "Z": (1 - x - y) * nits / y,
+            }
+            return resp
+
+        events = server_module._autocal_subscribe(session_id)
+        with patch("server.httpx.post", side_effect=bridge):
+            client.post(
+                f"/api/session/{session_id}/autocal/run",
+                json={"colours": ["Red", "Green", "Blue"], "apply_mode": "manual", "max_iterations": 1},
+            )
+            first = _wait_for_waiting_data(events)
+            assert first.get("wait_id")
+            shown["colour"] = "Green"
+            assert client.post(
+                f"/api/session/{session_id}/autocal/confirm", json={"wait_id": first["wait_id"]}
+            ).json()["status"] == "confirmed"
+            second = _wait_for_waiting_data(events)
+            assert second.get("wait_id") and second["wait_id"] != first["wait_id"]
+            assert client.post(
+                f"/api/session/{session_id}/autocal/confirm", json={"wait_id": first["wait_id"]}
+            ).json()["status"] == "not_waiting"
+            assert session_id in server_module._autocal_loops
+            assert not server_module._autocal_confirm_events[session_id].is_set()
+            shown["colour"] = "Blue"
+            assert client.post(
+                f"/api/session/{session_id}/autocal/confirm", json={"wait_id": second["wait_id"]}
+            ).json()["status"] == "confirmed"
+            assert _wait_until(lambda: session_id in server_module._autocal_last_run)
+        run = server_module._autocal_last_run[session_id]
+        assert [run["colours"][c]["converged"] for c in ("Red", "Green", "Blue")] == [True, True, True]
+
