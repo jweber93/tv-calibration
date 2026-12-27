@@ -207,6 +207,26 @@ class TestGenericImportMalformedCsv:
         assert summary["total_rows"] == 1
         assert summary["unknown_rows"] == 1
 
+    @pytest.mark.parametrize("columns", [
+        "r,g,b,X,Y,Z",
+        "r,g,b,Y,x,y",
+        "r,g,b,y_measured,x_measured,y_measured_2",
+        "r,g,b,y,x,y2",
+    ])
+    def test_blank_rows_and_incomplete_measurements(self, client, session_id, columns):
+        _advance_to_pre_grayscale(client, session_id)
+        csv = _headered_csv([
+            ("", "", "", "", "", ""),
+            (129, 129, 129, "", "", ""),
+            (130, 130, 130, 6, " ", 0.3),
+            (128, 128, 128, 6, 0.31, 0.33),
+        ], columns)
+        resp = _upload_generic(client, session_id, csv.encode())
+        assert resp.status_code == 200
+        summary = resp.json()["import_summary"]
+        assert summary["total_rows"] == 1
+        assert summary["unknown_rows"] == 2
+
 
 class TestGenericImportGrayscaleOnly:
     def test_grayscale_only_populates_pre_and_lum(self, client, session_id):
@@ -329,6 +349,15 @@ class TestGenericImportPeakLuminance:
 
 
 class TestGenericImportHeaderlessFormat:
+    def test_headerless_skipped_rows_are_counted(self, client, session_id):
+        _advance_to_pre_grayscale(client, session_id)
+        csv = b"0,128,128,128,5,6,4\nnote\n1,2\n"
+        resp = _upload_generic(client, session_id, csv, fmt="XYZ")
+        assert resp.status_code == 200
+        summary = resp.json()["import_summary"]
+        assert summary["total_rows"] == 1
+        assert summary["unknown_rows"] == 2
+
     def test_headerless_xyz_csv_requires_format_param(self, client, session_id):
         """Headerless XYZ CSV without format=XYZ → 400 (plausibility check catches it)."""
         _advance_to_pre_grayscale(client, session_id)

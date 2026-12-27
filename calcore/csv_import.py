@@ -137,19 +137,16 @@ def parse_measurement_csv(
             )
 
         for row in reader:
-            keys = {
-                k.lower().strip(): v
-                for k, v in row.items()
-                if k is not None and v is not None
-            }
+            # Treat blank cells like missing columns. Ignore empty rows, but
+            # count partial measurements through the existing layout checks.
             raw_keys = {
                 k.strip(): v
                 for k, v in row.items()
-                if k is not None and v is not None
+                if k is not None and v is not None and v.strip()
             }
-            if not keys:
-                unknown_rows += 1
+            if not raw_keys:
                 continue
+            keys = {k.lower(): v for k, v in raw_keys.items()}
 
             rt = keys.get("r_target") or keys.get("stimulus_r") or keys.get("r")
             gt = keys.get("g_target") or keys.get("stimulus_g") or keys.get("g")
