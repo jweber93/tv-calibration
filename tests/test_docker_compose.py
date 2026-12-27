@@ -144,6 +144,21 @@ def test_unraid_template_sets_watch_root():
             f"ZRO Drops target {zro_target!r} is not inside WATCH_ROOT {label} "
             f"{value!r}; the app's relative_to check would reject it"
         )
+
+def test_unraid_template_llm_defaults():
+    """LITELLM_* Config entries must carry non-empty Default and element text
+    (Unraid uses the text), and the app never reads OPENROUTER_API_KEY (#837)."""
+    import xml.etree.ElementTree as ET
+
+    configs = {c.get("Target"): c for c in ET.parse(ROOT / "unraid-template.xml").getroot().findall("Config")}
+    for target in ("LITELLM_ENDPOINT", "LITELLM_MODEL"):
+        entry = configs.get(target)
+        assert entry is not None, f"unraid-template.xml has no {target} Config entry"
+        assert entry.get("Default"), f"{target} has empty Default"
+        assert (entry.text or "").strip(), f"{target} has empty element text"
+    assert "OPENROUTER_API_KEY" not in configs
+
+
 def parse_mount(entry):
     """Split a short-syntax volume entry into (source, target, mode)."""
     parts = entry.split(":")

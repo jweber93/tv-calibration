@@ -36,14 +36,59 @@ def test_unrelated_save_does_not_pin_env_defaults(prefs_file):
 def test_saved_value_wins_per_field(prefs_file):
     client = TestClient(srv.app)
     assert client.post("/api/prefs", json={"llm_endpoint": "http://chosen:4000"}).status_code == 200
+    assert json.loads(prefs_file.read_text())["llm"] == {"endpoint": "http://chosen:4000", "model": ""}
     assert client.get("/api/prefs").json()["llm"] == {"endpoint": "http://chosen:4000", "model": _ENV["model"]}
 
-    srv._llm_config.update(_ENV)  # env changed, then restart
+    # Simulate a restart with different env defaults: the saved endpoint must
+    # survive, and the model must follow the new env value (not be pinned).
+    srv._prefs["llm"] = {"endpoint": "", "model": ""}
+    srv._llm_config.update({"endpoint": "http://other:4000", "model": "other-model"})
     srv._load_prefs()
     assert TestClient(srv.app).get("/api/prefs").json()["llm"] == {
         "endpoint": "http://chosen:4000",
-        "model": _ENV["model"],
+        "model": "other-model",
     }
+
+
+def test_configure_api_key_only_does_not_pin_env(prefs_file, monkeypatch):
+    monkeypatch.setattr(srv, "_probe_llm", lambda cfg: (False, ""))
+    client = TestClient(srv.app)
+    sid = client.post("/api/session", json={"tv_key": "u8g"}).json()["id"]
+    r = client.post(f"/api/session/{sid}/llm/configure", json={"api_key": "secret"})
+    assert r.status_code == 200
+    assert r.json()["configured"] is True
+    assert not prefs_file.exists() or json.loads(prefs_file.read_text())["llm"] == {
+        "endpoint": "",
+        "model": "",
+    }
+
+
+def test_llm_status_reports_env_endpoint(prefs_file, monkeypatch):
+    monkeypatch.setattr(srv, "_probe_llm", lambda cfg: (False, ""))
+    client = TestClient(srv.app)
+    sid = client.post("/api/session", json={"tv_key": "u8g"}).json()["id"]
+    body = client.get(f"/api/session/{sid}/llm/status").json()
+    assert body["endpoint"] == _ENV["endpoint"]
+    assert body["model"] == _ENV["model"]
+    assert body["configured"] is True
+
+
+def test_clearing_saved_endpoint_falls_back_to_env(prefs_file):
+    client = TestClient(srv.app)
+    client.post("/api/prefs", json={"llm_endpoint": "http://chosen:4000"})
+    assert client.post("/api/prefs", json={"llm_endpoint": ""}).status_code == 200
+    assert client.get("/api/prefs").json()["llm"]["endpoint"] == _ENV["endpoint"]
+    srv._load_prefs()
+    assert TestClient(srv.app).get("/api/prefs").json()["llm"]["endpoint"] == _ENV["endpoint"]
+
+
+def test_malformed_saved_llm_does_not_crash(prefs_file):
+    prefs_file.write_text(json.dumps({"llm": None}))
+    srv._load_prefs()
+    assert TestClient(srv.app).get("/api/prefs").json()["llm"] == _ENV
+    prefs_file.write_text(json.dumps({"llm": {"endpoint": "   ", "model": 42}}))
+    srv._load_prefs()
+    assert TestClient(srv.app).get("/api/prefs").json()["llm"] == _ENV
 
 
 def test_saved_prefs_file_wins_over_env(prefs_file):
