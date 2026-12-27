@@ -1555,16 +1555,31 @@ def latest_grayscale_pass(
     if not measurements:
         return []
 
-    if detect_sessions:
-        latest = _latest_contiguous(measurements, max_count)
-    else:
-        # Use all measurements — assume they form a single coherent pass
-        # (appropriate for freshly imported CSV data)
-        latest = list(measurements)
-
     decode_range = (
         "full10" if signal_range == "full" and code_scale == "10bit" else signal_range
     )
+
+    if detect_sessions:
+        run = _latest_contiguous(measurements)
+    else:
+        # Use all measurements — assume they form a single coherent pass
+        # (appropriate for freshly imported CSV data)
+        run = list(measurements)
+
+    # Keep only the latest reading per grayscale level before applying
+    # max_count so repeated patches do not push earlier levels (e.g. 0%)
+    # off the front of the window (#857).
+    latest: List[Measurement] = []
+    seen_keys = set()
+    for m in reversed(run):
+        key = _grayscale_slot_key(m, decode_range)
+        if key in seen_keys:
+            continue
+        seen_keys.add(key)
+        latest.append(m)
+        if detect_sessions and len(latest) == max_count:
+            break
+
     return sorted(
         latest,
         key=lambda m: (

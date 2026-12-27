@@ -1598,6 +1598,37 @@ class TestGrayscalePassHelpers:
             "Black (0%)", "25% Gray", "50% Gray", "White (100%)"
         ]
 
+    def test_latest_grayscale_pass_deduplicates_repeated_patch_without_dropping_zero(self):
+        """Issue #857: an 11-point ramp plus a re-measured 50% patch must keep
+        all 11 levels (including 0%) with only the latest 50% reading."""
+        levels = list(range(0, 101, 10))
+        measurements = [
+            Measurement(
+                x=0.3127, y=0.3290, Y=float(pct), X=float(pct), Z=float(pct),
+                timestamp=f"2026-03-15T16:00:{i:02d}",
+                label=f"{pct}% Gray",
+                stimulus_rgb=(round(16 + pct * 2.19),) * 3,
+            )
+            for i, pct in enumerate(levels)
+        ]
+        remeasured_50 = Measurement(
+            x=0.3127, y=0.3290, Y=55.5, X=55.5, Z=55.5,
+            timestamp="2026-03-15T16:00:15",
+            label="50% Gray",
+            stimulus_rgb=(round(16 + 50 * 2.19),) * 3,
+        )
+        measurements.append(remeasured_50)
+
+        for detect_sessions in (True, False):
+            latest = latest_grayscale_pass(
+                measurements, max_count=len(levels), detect_sessions=detect_sessions
+            )
+            assert [m.label for m in latest] == [f"{pct}% Gray" for pct in levels]
+            fifty_rows = [m for m in latest if m.label == "50% Gray"]
+            assert len(fifty_rows) == 1
+            assert fifty_rows[0].Y == 55.5
+            assert fifty_rows[0].timestamp == "2026-03-15T16:00:15"
+
 
 # ── Report ────────────────────────────────────────────────────────────────────
 
