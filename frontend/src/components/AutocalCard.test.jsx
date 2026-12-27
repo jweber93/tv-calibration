@@ -156,7 +156,8 @@ describe('AutocalCard', () => {
   });
 
   it('keeps the waiting banner on a not_waiting response', async () => {
-    api.autocalConfirm.mockResolvedValue({ status: 'not_waiting' });
+    let resolveConfirm;
+    api.autocalConfirm.mockImplementation(() => new Promise(r => { resolveConfirm = r; }));
     render(<AutocalCard sid={sid} colours={['Red']} />);
     await screen.findByText('Not started');
     await userEvent.click(screen.getByText('Start Autocal'));
@@ -164,7 +165,9 @@ describe('AutocalCard', () => {
     const es = MockEventSource.instances[0];
     act(() => { es.emit('autocal_waiting', { colour: 'Red', iteration: 1, wait_id: 'w-stale' }); });
     await userEvent.click(await screen.findByText('I made the change — Remeasure'));
-    expect(await screen.findByText('Waiting on you')).toBeInTheDocument();
+    expect(api.autocalConfirm).toHaveBeenCalledWith(sid, 'w-stale');
+    await act(async () => { resolveConfirm({ status: 'not_waiting' }); });
+    expect(await screen.findByText('I made the change — Remeasure')).toBeInTheDocument();
   });
 
   it('shows every actionable instruction for the waiting iteration', async () => {
