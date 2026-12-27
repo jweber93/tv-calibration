@@ -113,6 +113,15 @@ class TestAdbMissingBinary:
         assert result["ok"] is False
         assert result["stderr"] == "adb not found on PATH"
 
+    def test_push_cms_tool_returns_ok_false_when_adb_missing(self):
+        exc = FileNotFoundError(2, "No such file or directory", "adb")
+        with patch("subprocess.run", side_effect=exc), \
+             patch("pathlib.Path.exists", return_value=True):
+            result = adb_mod.push_cms_tool()
+        assert result["ok"] is False
+        assert result["stdout"] == ""
+        assert "adb" in result["stderr"]
+
 
 class TestGetConnectedDevices:
     def test_parses_device_list(self):
@@ -365,6 +374,14 @@ class TestAdbCmsPushEndpoint:
                           return_value={"ok": False, "stdout": "", "stderr": "no devices"}):
             r = client.post("/api/adb/cms/push")
         assert r.status_code == 502
+
+    def test_missing_adb_returns_ok_false(self, client):
+        exc = FileNotFoundError(2, "No such file or directory", "adb")
+        with patch("subprocess.run", side_effect=exc), \
+             patch("pathlib.Path.exists", return_value=True):
+            r = client.post("/api/adb/cms/push")
+        assert r.status_code == 200
+        assert r.json()["ok"] is False
 
 
 class TestAdbCmsSetEndpoint:

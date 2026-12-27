@@ -2812,7 +2812,10 @@ def adb_cms_push(device: Optional[str] = None):
         result = _adb.push_cms_tool(device=device)
     except Exception as exc:
         raise HTTPException(500, f"ADB error: {exc}") from exc
-    if not result["ok"]:
+    # Execution errors are structured results; other push failures retain 502.
+    if not result["ok"] and not (result["stderr"] or "").startswith(
+        "adb failed to execute:"
+    ):
         raise HTTPException(502, f"Push failed: {result['stderr'] or result['stdout']}")
     return result
 
