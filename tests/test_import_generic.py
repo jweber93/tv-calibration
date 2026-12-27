@@ -12,6 +12,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 import server as server_module
+from calcore.csv_import import parse_measurement_csv
 from calibrator.session import SessionStore, session_view
 from server import app, _sessions
 
@@ -206,6 +207,29 @@ class TestGenericImportMalformedCsv:
         summary = resp.json()["import_summary"]
         assert summary["total_rows"] == 1
         assert summary["unknown_rows"] == 1
+
+
+def test_headerless_unknown_rows_count_invalid_rows():
+    csv_text = (
+        "0,128,128,128,5.0,6.0,4.0\n"
+        "note\n"
+        "1,2\n"
+    )
+    patches = parse_measurement_csv(csv_text, format="XYZ")
+    assert len(patches) == 1
+    assert patches.unknown_rows == 2
+
+
+def test_headered_empty_rows_are_skipped_and_incomplete_rows_counted():
+    csv_text = (
+        "r_target,g_target,b_target,X,Y,Z\n"
+        "128,128,128,5.0,6.0,4.0\n"
+        ",,,,,\n"
+        "129,129,129,,,\n"
+    )
+    patches = parse_measurement_csv(csv_text)
+    assert len(patches) == 1
+    assert patches.unknown_rows == 1
 
 
 class TestGenericImportGrayscaleOnly:

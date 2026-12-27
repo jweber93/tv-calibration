@@ -2306,7 +2306,13 @@ def get_predicted_settings(sid: str, phase: Optional[str] = None):
         return {"predicted": None, "reason": "LLM not configured"}
 
     tv_key = session.get("tv_key", "unknown")
-    history = _load_history(tv_key, limit=10)
+    mode = session.get("mode")
+    # Load all entries before applying the warm-start window so mode filtering
+    # cannot hide older same-mode sessions behind other modes.
+    history = _load_history(tv_key, limit=None)
+    if mode:
+        history = [entry for entry in history if entry.get("mode") == mode]
+    history = history[:10]
     baseline = _load_baseline(tv_key)
 
     tv_schema: Optional[Dict[str, Any]] = None
@@ -2322,7 +2328,7 @@ def get_predicted_settings(sid: str, phase: Optional[str] = None):
         baseline=baseline,
         tv_schema=tv_schema,
         llm=llm_cfg,
-        mode=session.get("mode"),
+        mode=mode,
     )
 
     if predicted is None:
@@ -2812,7 +2818,10 @@ def adb_cms_push(device: Optional[str] = None):
         result = _adb.push_cms_tool(device=device)
     except Exception as exc:
         raise HTTPException(500, f"ADB error: {exc}") from exc
-    if not result["ok"]:
+    # Execution errors are structured results; other push failures retain 502.
+    if not result["ok"] and not (result["stderr"] or "").startswith(
+        "adb failed to execute:"
+    ):
         raise HTTPException(502, f"Push failed: {result['stderr'] or result['stdout']}")
     return result
 

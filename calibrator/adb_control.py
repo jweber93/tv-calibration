@@ -176,6 +176,12 @@ def push_cms_tool(device: Optional[str] = None) -> dict:
             "stdout": _timeout_stdout(exc),
             "stderr": f"adb timed out after 30s: {' '.join(cmd)}",
         }
+    except OSError as exc:
+        return {
+            "ok": False,
+            "stdout": "",
+            "stderr": f"adb failed to execute: {exc}",
+        }
     return {"ok": result.returncode == 0, "stdout": result.stdout, "stderr": result.stderr}
 
 
