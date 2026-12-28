@@ -15,6 +15,7 @@ from calcore.models import (
 )
 from .profiles import TVProfile
 from .utils import (
+    decode_range_for,
     delta_xy,
     eotf_from_luminance,
     is_pq_eotf,
@@ -42,7 +43,7 @@ def measurement_stimulus_pct(
 ) -> Optional[float]:
     if not m.stimulus_rgb:
         return None
-    decode_range = "full10" if signal_range == "full" and code_scale == "10bit" else signal_range
+    decode_range = decode_range_for(signal_range, code_scale)
     return stimulus_pct_from_code_value(m.stimulus_rgb[0], decode_range)
 
 

@@ -41,7 +41,7 @@ LABEL_CASES = [
     ("Black", "full", "10bit", [0, 0, 0]),
     ("White", "full", "10bit", [1023, 1023, 1023]),
     ("235,16,16", "full", "10bit", [235, 16, 16]),
-    ("Red", "limited", "10bit", [235, 16, 16]),
+    ("Red", "limited", "10bit", [940, 64, 64]),
 ]
 
 

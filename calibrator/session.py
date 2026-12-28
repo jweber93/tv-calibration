@@ -52,6 +52,7 @@ from .zro_import import (
     parse_zro_csv,
 )
 from .utils import (
+    decode_range_for,
     delta_e_ciede2000_xyY,
     atomic_write_text,
     delta_xy,
@@ -205,6 +206,14 @@ def lim(pct: float) -> int:
     return round(16 + (pct / 100.0) * (235 - 16))
 
 
+def lim10(pct: float) -> int:
+    if pct <= 0:
+        return 64
+    if pct >= 100:
+        return 940
+    return round(64 + (pct / 100.0) * (940 - 64))
+
+
 def full(pct: float) -> int:
     if pct <= 0:
         return 0
@@ -222,8 +231,8 @@ def full10(pct: float) -> int:
 
 
 def cv(pct: float, signal_range: str, code_scale: str = "8bit") -> int:
-    if signal_range == "full" and code_scale == "10bit":
-        return full10(pct)
+    if code_scale == "10bit":
+        return full10(pct) if signal_range == "full" else lim10(pct)
     return full(pct) if signal_range == "full" else lim(pct)
 
 
@@ -231,7 +240,7 @@ def cms_patches(
     signal_range: str, code_scale: str = "8bit"
 ) -> Dict[str, Tuple[int, int, int]]:
     if signal_range != "full":
-        return CMS_PATCHES
+        return _cms_patch_set(940, 64) if code_scale == "10bit" else CMS_PATCHES
     return _cms_patch_set(1023 if code_scale == "10bit" else 255, 0)
 
 
@@ -881,9 +890,9 @@ def recontextualize_import_result(
     signal_range: str,
     code_scale: str,
 ) -> ZROImportResult:
-    if not (signal_range == "full" and code_scale == "10bit"):
+    decode_range = decode_range_for(signal_range, code_scale)
+    if decode_range not in ("full10", "limited10"):
         return result
-    decode_range = "full10"
 
     def retag_list(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         return [retag_measurement_dict(item, decode_range) for item in items]
@@ -970,9 +979,7 @@ def measured_black_nits(session: Dict[str, Any]) -> float:
     """
     signal_range = session.get("signal_range", "auto")
     code_scale = session.get("code_scale", "8bit")
-    decode_range = (
-        "full10" if signal_range == "full" and code_scale == "10bit" else signal_range
-    )
+    decode_range = decode_range_for(signal_range, code_scale)
     ys = [
         m.Y
         for key in ("pre_measurements", "post_measurements")
@@ -1046,11 +1053,7 @@ def m_to_dict(
     """
     stim_pct = 100.0
     if m.stimulus_rgb:
-        decode_range = (
-            "full10"
-            if signal_range == "full" and code_scale == "10bit"
-            else signal_range
-        )
+        decode_range = decode_range_for(signal_range, code_scale)
         stim_pct = stimulus_pct_from_code_value(m.stimulus_rgb[0], decode_range)
 
     floor = (
@@ -1233,9 +1236,7 @@ def reference_peak_nits(
     configured = target.peak_luminance_nits
     signal_range = session.get("signal_range", "auto")
     code_scale = session.get("code_scale", "8bit")
-    decode_range = (
-        "full10" if signal_range == "full" and code_scale == "10bit" else signal_range
-    )
+    decode_range = decode_range_for(signal_range, code_scale)
     candidates: List[float] = []
     grays = [
         m
@@ -1423,9 +1424,7 @@ def merge_grayscale_measurements(
             )
             or list(existing)
         )
-    decode_range = (
-        "full10" if signal_range == "full" and code_scale == "10bit" else signal_range
-    )
+    decode_range = decode_range_for(signal_range, code_scale)
     incoming_keys = {_grayscale_slot_key(m, decode_range, levels) for m in incoming}
     preserved = [
         m for m in base if _grayscale_slot_key(m, decode_range, levels) not in incoming_keys
@@ -1562,9 +1561,7 @@ def latest_grayscale_pass(
         # (appropriate for freshly imported CSV data)
         latest = list(measurements)
 
-    decode_range = (
-        "full10" if signal_range == "full" and code_scale == "10bit" else signal_range
-    )
+    decode_range = decode_range_for(signal_range, code_scale)
     return sorted(
         latest,
         key=lambda m: (
@@ -1595,9 +1592,7 @@ def grayscale_levels_covered(
     if not measurements:
         return 0, list(levels)
     run = _latest_contiguous(measurements) if detect_sessions else list(measurements)
-    decode_range = (
-        "full10" if signal_range == "full" and code_scale == "10bit" else signal_range
-    )
+    decode_range = decode_range_for(signal_range, code_scale)
     covered = set()
     for m in run:
         rgb = _m_rgb(m)
