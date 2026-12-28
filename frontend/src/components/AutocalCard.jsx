@@ -66,25 +66,40 @@ export function AutocalCard({ sid, colours }) {
 
   useEffect(() => stopStream, []);
 
+  function clearActiveColours() {
+    // A stopped colour may never send autocal_colour_done.
+    setColourState(prev => Object.fromEntries(Object.entries(prev).map(([name, cs]) => (
+      [name, cs.status === 'waiting' || cs.status === 'running'
+        ? { ...cs, status: 'pending', waiting: false }
+        : cs]
+    ))));
+  }
+
   async function reconcileHistory(generation = esGenRef.current) {
     try {
       const history = await api.autocalHistory(sid);
-      if (esGenRef.current !== generation || !history) return;
+      if (esGenRef.current !== generation || !history) return false;
       // No recorded result yet: keep running only if the loop is still active.
-      if (!history.available && history.running) return;
+      if (!history.available && history.running) return false;
       if (history.error) {
         setError(String(history.error));
         setRunning(false);
         setWaiting(null);
+        clearActiveColours();
         stopStream();
-        return;
+        return true;
       }
       setRunning(false);
       setDone(!!history.available);
       setCancelled(!!history.cancelled);
       setWaiting(null);
+      clearActiveColours();
       stopStream();
-    } catch { /* history reconciliation is best-effort */ }
+      return !!history.available;
+    } catch {
+      /* history reconciliation is best-effort */
+      return false;
+    }
   }
 
   function startStream() {
@@ -169,12 +184,7 @@ export function AutocalCard({ sid, colours }) {
         setRunning(false);
         setDone(true);
         setCancelled(!!d.cancelled);
-        // A stopped colour may never send autocal_colour_done.
-        setColourState(prev => Object.fromEntries(Object.entries(prev).map(([name, cs]) => (
-          [name, cs.status === 'waiting' || cs.status === 'running'
-            ? { ...cs, status: 'pending', waiting: false }
-            : cs]
-        ))));
+        clearActiveColours();
         setWaiting(null);
         stopStream();
       });
@@ -233,10 +243,14 @@ export function AutocalCard({ sid, colours }) {
       const result = await api.autocalStop(sid);
       if (result?.status === 'not_running' && runRequestedRef.current) {
         runRequestedRef.current = false;
-        setRunning(false);
-        setWaiting(null);
-        setError('Autocal is not running.');
-        stopStream();
+        const reconciled = await reconcileHistory();
+        if (!reconciled) {
+          setRunning(false);
+          setWaiting(null);
+          clearActiveColours();
+          setError('Autocal is not running.');
+          stopStream();
+        }
       }
     } catch { /* best-effort */ }
   }

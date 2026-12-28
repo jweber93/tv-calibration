@@ -356,14 +356,42 @@ describe('AutocalCard', () => {
   });
 
   it('clears running and shows a message when Stop reports not_running', async () => {
-    api.autocalStop.mockResolvedValue({ status: 'not_running' });
     render(<AutocalCard sid={sid} colours={['Red']} />);
     await screen.findByText('Not started');
     await userEvent.click(screen.getByText('Start Autocal'));
-    await userEvent.click(await screen.findByText('Stop'));
+    await screen.findByText('Stop');
+
+    api.autocalStop.mockResolvedValue({ status: 'not_running' });
+    api.autocalHistory.mockResolvedValue({ available: false, running: false });
+    await userEvent.click(screen.getByText('Stop'));
 
     expect(await screen.findByText('Autocal is not running.')).toBeInTheDocument();
     expect(screen.getByText('Start Autocal')).toBeInTheDocument();
+  });
+
+  it('reconciles a recorded run and resets badges when Stop reports not_running', async () => {
+    render(<AutocalCard sid={sid} colours={['Red']} />);
+    await screen.findByText('Not started');
+    await userEvent.click(screen.getByText('Start Autocal'));
+    await screen.findByText('Stop');
+
+    const es = MockEventSource.instances[0];
+    act(() => {
+      es.emit('autocal_waiting', { colour: 'Red', iteration: 0, message: 'Show Red', wait_id: 'w-stop' });
+    });
+    expect(await screen.findByText('Waiting on you')).toBeInTheDocument();
+
+    api.autocalStop.mockResolvedValue({ status: 'not_running' });
+    api.autocalHistory.mockResolvedValue({
+      available: true, running: false, cancelled: false, colours: {},
+    });
+    await userEvent.click(screen.getByText('Stop'));
+
+    expect(await screen.findByText('Autocal run finished.')).toBeInTheDocument();
+    expect(screen.getByText('Start Autocal')).toBeInTheDocument();
+    expect(screen.getByText('Not started')).toBeInTheDocument();
+    expect(screen.queryByText('Waiting on you')).not.toBeInTheDocument();
+    expect(screen.queryByText('Autocal is not running.')).not.toBeInTheDocument();
   });
 
   it('shows a recorded error when history reconciliation finds a failed run', async () => {
@@ -495,6 +523,10 @@ describe('AutocalCard', () => {
       await act(async () => {});
       fireEvent.click(screen.getByText('Start Autocal'));
       await act(async () => {});
+      const runningEs = MockEventSource.instances.at(-1);
+      act(() => {
+        runningEs.emit('autocal_waiting', { colour: 'Red', iteration: 0, message: 'Show Red', wait_id: 'w-reconnect' });
+      });
       await disconnectStream();
 
       api.autocalHistory.mockResolvedValue({
@@ -507,6 +539,8 @@ describe('AutocalCard', () => {
 
       expect(screen.getByText('Start Autocal')).toBeInTheDocument();
       expect(screen.getByText('Autocal run finished.')).toBeInTheDocument();
+      expect(screen.getByText('Not started')).toBeInTheDocument();
+      expect(screen.queryByText('Waiting on you')).not.toBeInTheDocument();
       expect(screen.queryByText('Stop')).not.toBeInTheDocument();
     } finally {
       vi.useRealTimers();
