@@ -3886,9 +3886,11 @@ def autocal_history(sid: str):
     store.get(sid)  # raises 404 if session doesn't exist
     with _autocal_history_lock:
         recorded = _autocal_last_run.get(sid)
+    with _autocal_loops_lock:
+        running = sid in _autocal_loops
     if recorded is None:
-        return {"available": False}
-    return {"available": True, **recorded}
+        return {"available": False, "running": running}
+    return {"available": True, "running": running, **recorded}
 
 
 @app.get("/api/session/{sid}/autocal/stream")

@@ -69,7 +69,9 @@ export function AutocalCard({ sid, colours }) {
   async function reconcileHistory(generation = esGenRef.current) {
     try {
       const history = await api.autocalHistory(sid);
-      if (esGenRef.current !== generation || !history?.available) return;
+      if (esGenRef.current !== generation || !history) return;
+      // No recorded result yet: keep running only if the loop is still active.
+      if (!history.available && history.running) return;
       if (history.error) {
         setError(String(history.error));
         setRunning(false);
@@ -78,7 +80,7 @@ export function AutocalCard({ sid, colours }) {
         return;
       }
       setRunning(false);
-      setDone(true);
+      setDone(!!history.available);
       setCancelled(!!history.cancelled);
       setWaiting(null);
       stopStream();

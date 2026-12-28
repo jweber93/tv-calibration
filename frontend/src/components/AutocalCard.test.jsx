@@ -44,7 +44,7 @@ describe('AutocalCard', () => {
     api.autocalRun.mockResolvedValue({ status: 'running' });
     api.autocalStop.mockResolvedValue({ status: 'stopping' });
     api.autocalConfirm.mockResolvedValue({ status: 'confirmed' });
-    api.autocalHistory.mockResolvedValue({ available: false });
+    api.autocalHistory.mockResolvedValue({ available: false, running: true });
     api.savePrefs.mockResolvedValue({ ok: true });
   });
 
@@ -398,7 +398,7 @@ describe('AutocalCard', () => {
       expect(screen.queryByText('previous run failed')).not.toBeInTheDocument();
       expect(api.autocalHistory).not.toHaveBeenCalled();
     } finally {
-      api.autocalHistory.mockResolvedValue({ available: false });
+      api.autocalHistory.mockResolvedValue({ available: false, running: true });
       resolveRun?.({ status: 'running' });
       await act(async () => {});
     }
@@ -424,7 +424,7 @@ describe('AutocalCard', () => {
       expect(screen.getByText('Stop')).toBeInTheDocument();
       expect(screen.queryByText('Autocal is not running.')).not.toBeInTheDocument();
     } finally {
-      api.autocalHistory.mockResolvedValue({ available: false });
+      api.autocalHistory.mockResolvedValue({ available: false, running: true });
       resolveRun?.({ status: 'running' });
       await act(async () => {});
     }
@@ -472,6 +472,64 @@ describe('AutocalCard', () => {
       fireEvent.click(screen.getByText('Reconnect stream'));
       await act(async () => {});
       expect(MockEventSource.instances).toHaveLength(6);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  async function disconnectStream() {
+    for (let i = 0; i < 5; i++) {
+      const es = MockEventSource.instances.at(-1);
+      act(() => { es.fail(); });
+      if (i < 4) {
+        await act(async () => { await vi.runOnlyPendingTimersAsync(); });
+      }
+    }
+    expect(screen.getByText(/disconnected/)).toBeInTheDocument();
+  }
+
+  it('clears running when reconnecting after the run finished while disconnected', async () => {
+    vi.useFakeTimers();
+    try {
+      render(<AutocalCard sid={sid} colours={['Red']} />);
+      await act(async () => {});
+      fireEvent.click(screen.getByText('Start Autocal'));
+      await act(async () => {});
+      await disconnectStream();
+
+      api.autocalHistory.mockResolvedValue({
+        available: true, running: false, cancelled: false, colours: {},
+      });
+      fireEvent.click(screen.getByText('Reconnect stream'));
+      await act(async () => {});
+      const es = MockEventSource.instances.at(-1);
+      await act(async () => { es.open(); await Promise.resolve(); });
+
+      expect(screen.getByText('Start Autocal')).toBeInTheDocument();
+      expect(screen.getByText('Autocal run finished.')).toBeInTheDocument();
+      expect(screen.queryByText('Stop')).not.toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('clears running when reconnecting and no run is active or recorded', async () => {
+    vi.useFakeTimers();
+    try {
+      render(<AutocalCard sid={sid} colours={['Red']} />);
+      await act(async () => {});
+      fireEvent.click(screen.getByText('Start Autocal'));
+      await act(async () => {});
+      await disconnectStream();
+
+      api.autocalHistory.mockResolvedValue({ available: false, running: false });
+      fireEvent.click(screen.getByText('Reconnect stream'));
+      await act(async () => {});
+      const es = MockEventSource.instances.at(-1);
+      await act(async () => { es.open(); await Promise.resolve(); });
+
+      expect(screen.getByText('Start Autocal')).toBeInTheDocument();
+      expect(screen.queryByText('Stop')).not.toBeInTheDocument();
     } finally {
       vi.useRealTimers();
     }
