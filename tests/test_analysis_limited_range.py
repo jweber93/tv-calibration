@@ -64,6 +64,13 @@ class NormalizeCodeTests(unittest.TestCase):
         # (721 - 64) * 1023 / 876 = 767.25 → 767
         self.assertEqual(_normalize_code(721, "limited", 1023), 767)
 
+    def test_twelve_bit_limited_range_bounds(self):
+        # 12-bit legal range is 256..3760.
+        self.assertEqual(_normalize_code(255, "limited", 4095), 0)
+        self.assertEqual(_normalize_code(256, "limited", 4095), 0)
+        self.assertEqual(_normalize_code(3760, "limited", 4095), 4095)
+        self.assertEqual(_normalize_code(4095, "limited", 4095), 4095)
+
 
 class TenBitLimitedRangeTests(unittest.TestCase):
     """Verify 10-bit full and limited code-to-stimulus math end to end."""

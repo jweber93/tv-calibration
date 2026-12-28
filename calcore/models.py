@@ -12,9 +12,7 @@ from .spaces import BT709_PRIMARIES, BT2020_PRIMARIES, detect_primaries
 
 def _limited_code_bounds(code_max: int) -> Tuple[int, int]:
     """Return the legal limited-range code bounds for a code scale."""
-    if code_max == 1023:
-        return 64, 940
-    scale = code_max / 255.0
+    scale = (code_max + 1) / 256.0
     return round(16 * scale), round(235 * scale)
 
 
