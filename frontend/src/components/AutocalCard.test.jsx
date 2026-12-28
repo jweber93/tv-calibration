@@ -64,6 +64,46 @@ describe('AutocalCard', () => {
     expect(await screen.findByText('Stop')).toBeInTheDocument();
   });
 
+  it.each(['resolve', 'reject'])('ignores a late %s from the previous run (#860)', async (outcome) => {
+    let settle;
+    api.autocalRun.mockImplementationOnce(() => new Promise((resolve, reject) => {
+      settle = outcome === 'resolve' ? resolve : () => reject(new Error('stale failure'));
+    }));
+    render(<AutocalCard sid={sid} colours={['Red']} />);
+    await screen.findByText('Not started');
+    await userEvent.click(screen.getByText('Start Autocal'));
+    act(() => { MockEventSource.instances[0].emit('autocal_done', {}); });
+    await userEvent.click(screen.getByText('Start Autocal'));
+    await screen.findByText('Stop');
+    api.autocalHistory.mockClear();
+
+    await act(async () => { settle({ status: 'running' }); });
+
+    expect(screen.getByText('Stop')).toBeInTheDocument();
+    expect(screen.queryByText('stale failure')).not.toBeInTheDocument();
+    expect(api.autocalHistory).not.toHaveBeenCalled();
+  });
+
+  it.each(['autocalStop', 'autocalHistory'])('ignores a late %s reply to Stop from the previous run (#860)', async (slow) => {
+    let settle;
+    const reply = new Promise((resolve) => { settle = resolve; });
+    api.autocalStop.mockResolvedValue({ status: 'not_running' });
+    render(<AutocalCard sid={sid} colours={['Red']} />);
+    await screen.findByText('Not started');
+    await userEvent.click(screen.getByText('Start Autocal'));
+    await screen.findByText('Stop');
+    api[slow].mockImplementationOnce(() => reply);
+    await userEvent.click(screen.getByText('Stop'));
+    act(() => { MockEventSource.instances[0].emit('autocal_done', {}); });
+    await userEvent.click(screen.getByText('Start Autocal'));
+    await screen.findByText('Stop');
+
+    await act(async () => { settle({ status: 'not_running', available: false, running: true }); });
+
+    expect(screen.getByText('Stop')).toBeInTheDocument();
+    expect(screen.queryByText('Autocal is not running.')).not.toBeInTheDocument();
+  });
+
   it('updates a colour to "Measuring…" and shows ΔE on autocal_iteration', async () => {
     render(<AutocalCard sid={sid} colours={['Red']} />);
     await screen.findByText('Not started');

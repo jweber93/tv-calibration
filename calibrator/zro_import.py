@@ -102,7 +102,6 @@ class ZROImportResult:
     gamma_measurements: List[dict] = field(default_factory=list)
     grayscale_passes: List[List[dict]] = field(default_factory=list)
     grayscale_pass_warnings: List[List[str]] = field(default_factory=list)
-    raw_rows: List[dict] = field(default_factory=list)
 
     # Diagnostic metadata
     total_rows: int = 0
@@ -527,19 +526,6 @@ def parse_zro_csv(source: str | bytes | io.IOBase) -> ZROImportResult:
 
         row = _Row(dt=dt, r=r, g=g, b=b, Y=Y, x=x, y=y_chroma)
         rows.append(row)
-        result.raw_rows.append(
-            {
-                "timestamp": dt.isoformat(),
-                "r": r,
-                "g": g,
-                "b": b,
-                "Y": Y,
-                "x": x,
-                "y": y_chroma,
-                "classification": _classify(r, g, b),
-                "stimulus_pct": _rgb_to_stimulus_pct(r) if r == g == b else None,
-            }
-        )
 
     result.total_rows = len(rows)
 

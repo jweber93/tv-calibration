@@ -52,6 +52,7 @@ from .zro_import import (
     parse_zro_csv,
 )
 from .utils import (
+    decode_range_for,
     delta_e_ciede2000_xyY,
     atomic_write_text,
     delta_xy,
@@ -197,40 +198,22 @@ def grayscale_levels_for_ramp(ramp_steps: int) -> List[int]:
     return list(range(0, 101, interval))
 
 
-def lim(pct: float) -> int:
-    if pct <= 0:
-        return 16
-    if pct >= 100:
-        return 235
-    return round(16 + (pct / 100.0) * (235 - 16))
-
-
-def full(pct: float) -> int:
-    if pct <= 0:
-        return 0
-    if pct >= 100:
-        return 255
-    return round(pct / 100.0 * 255)
-
-
-def full10(pct: float) -> int:
-    if pct <= 0:
-        return 0
-    if pct >= 100:
-        return 1023
-    return round(pct / 100.0 * 1023)
-
-
 def cv(pct: float, signal_range: str, code_scale: str = "8bit") -> int:
-    if signal_range == "full" and code_scale == "10bit":
-        return full10(pct)
-    return full(pct) if signal_range == "full" else lim(pct)
+    """Code value for a stimulus percentage; any range but "full" is limited."""
+    ten_bit = code_scale == "10bit" and signal_range in ("full", "limited")
+    if signal_range == "full":
+        low, high = 0, 1023 if ten_bit else 255
+    else:
+        low, high = (64, 940) if ten_bit else (16, 235)
+    return round(low + min(100.0, max(0.0, pct)) / 100.0 * (high - low))
 
 
 def cms_patches(
     signal_range: str, code_scale: str = "8bit"
 ) -> Dict[str, Tuple[int, int, int]]:
     if signal_range != "full":
+        if signal_range == "limited" and code_scale == "10bit":
+            return _cms_patch_set(940, 64)
         return CMS_PATCHES
     return _cms_patch_set(1023 if code_scale == "10bit" else 255, 0)
 
@@ -814,7 +797,11 @@ def deserialize_session(data: Dict[str, Any]) -> Dict[str, Any]:
         "last_accessed_at": data.get(
             "last_accessed_at", data.get("created_at", current_time)
         ),
-        "zro_imports": data.get("zro_imports", []),
+        # Sessions saved before #704 still carry the unused raw_rows list.
+        "zro_imports": [
+            {k: v for k, v in item.items() if k != "raw_rows"}
+            for item in data.get("zro_imports", [])
+        ],
         "llm_config": {
             "endpoint": data.get("llm_config", {}).get("endpoint", ""),
             "model": data.get("llm_config", {}).get("model", ""),
@@ -881,9 +868,9 @@ def recontextualize_import_result(
     signal_range: str,
     code_scale: str,
 ) -> ZROImportResult:
-    if not (signal_range == "full" and code_scale == "10bit"):
+    decode_range = decode_range_for(signal_range, code_scale)
+    if decode_range not in ("full10", "limited10"):
         return result
-    decode_range = "full10"
 
     def retag_list(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         return [retag_measurement_dict(item, decode_range) for item in items]
@@ -922,12 +909,6 @@ def recontextualize_import_result(
             nearest = min(gamma_targets, key=lambda pct: abs(stim_pct - pct))
             result.gamma_measurements.append(
                 serialize_measurement(dc_replace(m, label=f"Gamma {nearest:.0f}%"))
-            )
-
-    for row in result.raw_rows:
-        if row.get("r") == row.get("g") == row.get("b"):
-            row["stimulus_pct"] = stimulus_pct_from_code_value(
-                int(row["r"]), decode_range
             )
 
     return result
@@ -970,9 +951,7 @@ def measured_black_nits(session: Dict[str, Any]) -> float:
     """
     signal_range = session.get("signal_range", "auto")
     code_scale = session.get("code_scale", "8bit")
-    decode_range = (
-        "full10" if signal_range == "full" and code_scale == "10bit" else signal_range
-    )
+    decode_range = decode_range_for(signal_range, code_scale)
     ys = [
         m.Y
         for key in ("pre_measurements", "post_measurements")
@@ -1046,11 +1025,7 @@ def m_to_dict(
     """
     stim_pct = 100.0
     if m.stimulus_rgb:
-        decode_range = (
-            "full10"
-            if signal_range == "full" and code_scale == "10bit"
-            else signal_range
-        )
+        decode_range = decode_range_for(signal_range, code_scale)
         stim_pct = stimulus_pct_from_code_value(m.stimulus_rgb[0], decode_range)
 
     floor = (
@@ -1233,9 +1208,7 @@ def reference_peak_nits(
     configured = target.peak_luminance_nits
     signal_range = session.get("signal_range", "auto")
     code_scale = session.get("code_scale", "8bit")
-    decode_range = (
-        "full10" if signal_range == "full" and code_scale == "10bit" else signal_range
-    )
+    decode_range = decode_range_for(signal_range, code_scale)
     candidates: List[float] = []
     grays = [
         m
@@ -1423,9 +1396,7 @@ def merge_grayscale_measurements(
             )
             or list(existing)
         )
-    decode_range = (
-        "full10" if signal_range == "full" and code_scale == "10bit" else signal_range
-    )
+    decode_range = decode_range_for(signal_range, code_scale)
     incoming_keys = {_grayscale_slot_key(m, decode_range, levels) for m in incoming}
     preserved = [
         m for m in base if _grayscale_slot_key(m, decode_range, levels) not in incoming_keys
@@ -1562,9 +1533,7 @@ def latest_grayscale_pass(
         # (appropriate for freshly imported CSV data)
         latest = list(measurements)
 
-    decode_range = (
-        "full10" if signal_range == "full" and code_scale == "10bit" else signal_range
-    )
+    decode_range = decode_range_for(signal_range, code_scale)
     return sorted(
         latest,
         key=lambda m: (
@@ -1595,9 +1564,7 @@ def grayscale_levels_covered(
     if not measurements:
         return 0, list(levels)
     run = _latest_contiguous(measurements) if detect_sessions else list(measurements)
-    decode_range = (
-        "full10" if signal_range == "full" and code_scale == "10bit" else signal_range
-    )
+    decode_range = decode_range_for(signal_range, code_scale)
     covered = set()
     for m in run:
         rgb = _m_rgb(m)
@@ -2779,7 +2746,6 @@ class SessionStore:
         grayscale_sessions: int,
         session_breaks: int,
         unknown_rows: int,
-        raw_rows: List,
         date_order_settled: bool = False,
     ) -> Tuple[Dict[str, Any], Dict[str, Any]]:
         """Merge *bucket_map* into the session atomically under the store RLock.
@@ -2874,7 +2840,6 @@ class SessionStore:
                 "unknown_rows": unknown_rows,
                 "duplicates_skipped": duplicates_skipped,
                 "buckets_populated": counts,
-                "raw_rows": raw_rows,
                 **measurement_time_bounds(bucket_map),
             }
             session.setdefault("zro_imports", []).append(import_meta)
@@ -2953,7 +2918,6 @@ class SessionStore:
                 grayscale_sessions=0,
                 session_breaks=0,
                 unknown_rows=0,
-                raw_rows=[],
             )
             return session["cms_measurements"][-1]
 
@@ -2999,7 +2963,6 @@ class SessionStore:
             grayscale_sessions=result.grayscale_sessions,
             session_breaks=result.session_breaks,
             unknown_rows=result.unknown_rows,
-            raw_rows=result.raw_rows,
             date_order_settled=result.date_order_settled,
         )
 
@@ -3057,5 +3020,4 @@ class SessionStore:
             grayscale_sessions=sum(1 for p in patches if p.is_grayscale),
             session_breaks=0,
             unknown_rows=getattr(patches, "unknown_rows", 0),
-            raw_rows=[],
         )

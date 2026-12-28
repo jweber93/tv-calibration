@@ -48,6 +48,7 @@ export function useSession() {
   const sseRef = useRef(null);
   const sseRetryRef = useRef(null);
   const sseGenRef = useRef(0);
+  const deletingRef = useRef(false);
   const llmEsRef = useRef(null);
   const llmEsRetryRef = useRef(null);
   const llmEsGenRef = useRef(0);
@@ -291,7 +292,9 @@ export function useSession() {
   }
 
   async function deleteSession() {
-    if (!session?.id) return;
+    // A second DELETE would 404 and reopen streams for the deleted session (#859).
+    if (!session?.id || deletingRef.current) return;
+    deletingRef.current = true;
     stopLlmSSE();
     stopSSE();
     try {
@@ -300,6 +303,8 @@ export function useSession() {
       reconnectSSE();
       reconnectLlmSSE();
       throw err;
+    } finally {
+      deletingRef.current = false;
     }
     setSession(null);
     setLlmInsight(null);

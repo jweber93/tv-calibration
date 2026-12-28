@@ -7,6 +7,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from calibrator import Measurement
+from calibrator.session import recontextualize_import_result
 from calibrator.zro_import import (
     _classify,
     _rgb_to_stimulus_pct,
@@ -535,11 +536,15 @@ MIXED_MAJORITY_US_CSV = _dates_csv(
 )
 
 
+def _timestamps(result):
+    return [m["timestamp"] for group in result.grayscale_passes for m in group]
+
+
 class TestZroDateConvention:
     def test_us_ambiguous_dates_split_into_two_sessions(self):
         result = parse_zro_csv(US_AMBIGUOUS_CSV)
         assert result.sessions_detected == 2
-        assert [row["timestamp"] for row in result.raw_rows] == [
+        assert _timestamps(result) == [
             "2026-11-12T10:00:00",
             "2026-11-13T10:01:00",
         ]
@@ -547,7 +552,7 @@ class TestZroDateConvention:
     def test_backward_dates_split_into_two_sessions(self):
         result = parse_zro_csv(BACKWARD_US_CSV)
         assert result.sessions_detected == 2
-        assert [row["timestamp"] for row in result.raw_rows] == [
+        assert _timestamps(result) == [
             "2026-12-01T10:00:00",
             "2026-01-02T10:01:00",
         ]
@@ -555,7 +560,7 @@ class TestZroDateConvention:
     def test_mixed_file_uses_majority_date_order(self):
         result = parse_zro_csv(MIXED_MAJORITY_US_CSV)
         assert result.unknown_rows == 1
-        assert [row["timestamp"] for row in result.raw_rows] == [
+        assert _timestamps(result) == [
             "2026-11-12T10:00:00",
             "2026-11-13T10:00:00",
             "2026-11-14T10:00:00",
@@ -569,14 +574,14 @@ class TestZroDateConvention:
     def test_mixed_file_tie_defaults_day_first(self):
         result = parse_zro_csv(MIXED_CONVENTION_CSV)
         assert result.unknown_rows == 1
-        assert [row["timestamp"] for row in result.raw_rows] == [
+        assert _timestamps(result) == [
             "2026-11-13T10:00:00",
         ]
 
     def test_us_unambiguous_dates_use_month_first(self):
         result = parse_zro_csv(US_UNAMBIGUOUS_CSV)
         assert result.sessions_detected == 2
-        assert [row["timestamp"] for row in result.raw_rows] == [
+        assert _timestamps(result) == [
             "2026-11-13T10:00:00",
             "2026-11-14T10:01:00",
         ]
@@ -584,7 +589,7 @@ class TestZroDateConvention:
     def test_day_first_dates_use_day_first(self):
         result = parse_zro_csv(DAY_FIRST_CSV)
         assert result.sessions_detected == 2
-        assert [row["timestamp"] for row in result.raw_rows] == [
+        assert _timestamps(result) == [
             "2026-11-12T10:00:00",
             "2026-11-13T10:01:00",
         ]
@@ -592,7 +597,7 @@ class TestZroDateConvention:
     def test_all_ambiguous_dates_warn_and_default_day_first(self):
         result = parse_zro_csv(AMBIGUOUS_CSV)
         assert result.sessions_detected == 2
-        assert [row["timestamp"] for row in result.raw_rows] == [
+        assert _timestamps(result) == [
             "2026-12-11T10:00:00",
             "2026-12-12T10:01:00",
         ]
@@ -1014,7 +1019,7 @@ def test_nonfinite_zro_row_is_reported_and_skipped(bad):
     result = parse_zro_csv(FULL_CSV.replace(b"36.726107", bad, 1))
     assert result.unknown_rows == 1
     assert "non-finite" in result.row_errors[0]
-    assert len(result.raw_rows) == len(parse_zro_csv(FULL_CSV).raw_rows) - 1
+    assert result.total_rows == parse_zro_csv(FULL_CSV).total_rows - 1
 
 
 def test_overflowing_zro_xyy_row_is_reported_and_skipped():
@@ -1028,7 +1033,7 @@ def test_overflowing_zro_xyy_row_is_reported_and_skipped():
     result = parse_zro_csv(bad_csv)
     assert result.unknown_rows == 1
     assert "non-finite" in result.row_errors[0]
-    assert len(result.raw_rows) == len(baseline.raw_rows) - 1
+    assert result.total_rows == baseline.total_rows - 1
 
 
 @pytest.mark.parametrize("replacement", [
@@ -1041,3 +1046,18 @@ def test_nonfinite_zro_upload_keeps_session_readable(client, session_id, replace
     resp = _upload(client, session_id, bad_csv)
     assert resp.status_code == 200
     assert client.get(f"/api/session/{session_id}").status_code == 200
+
+
+def test_limited_10bit_import_rebuckets_by_10bit_codes():
+    rows = b"".join(
+        f"03/20/2026 15:31:{i:02d}\t{c}\t{c}\t{c}\t{y}\t0.3127\t0.329\t50\n".encode()
+        for i, (c, y) in enumerate([(64, 0.05), (239, 4), (502, 30), (940, 500)])
+    )
+    parsed = parse_zro_csv(b"Date and time\tR\tG\tB\tY\tx\ty\tmsec\n" + rows)
+
+    result = recontextualize_import_result(parsed, "limited", "10bit")
+
+    assert [m["stimulus_rgb"][0] for m in result.lum_measurements] == [940]
+    assert [m["label"] for m in result.pre_measurements] == [
+        "Black (0%)", "20% Gray", "50% Gray", "White (100%)",
+    ]

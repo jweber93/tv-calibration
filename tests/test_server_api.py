@@ -12,7 +12,7 @@ from fastapi.testclient import TestClient
 from calcore.models import CalibrationTarget, CalMode
 from calibrator import Measurement
 import server as server_module
-from calibrator.session import latest_grayscale_pass
+from calibrator.session import deserialize_session, latest_grayscale_pass
 from server import app, _sessions
 
 # ── Fixtures ──────────────────────────────────────────────────────────────────
@@ -809,7 +809,8 @@ class TestZROImport:
         assert summary["timestamp"]
         assert summary["measurement_start"]
         assert summary["measurement_end"]
-        assert summary["raw_rows"]
+        assert "raw_rows" not in summary
+        assert "raw_rows" not in resp.json()["session"]["zro_imports"][0]
 
     def test_import_full_ramp_keeps_user_on_pre_grayscale_until_continue(self, client, session_id):
         self._to_pre_grayscale(client, session_id)
@@ -1488,7 +1489,7 @@ class TestZROInstructions:
         assert meas[0]["invalid"] is False
         assert meas[0]["warning_summary"] == ""
 
-    def test_non_black_zero_nits_is_flagged_and_raw_rows_preserve_order(self, client, session_id):
+    def test_non_black_zero_nits_is_flagged(self, client, session_id):
         client.post(f"/api/session/{session_id}/mode", json={"mode": "HDR10"})
         client.post(f"/api/session/{session_id}/pattern-generator", json={"pattern_generator": "dogegen"})
         client.post(f"/api/session/{session_id}/signal-range", json={"signal_range": "full"})
@@ -1501,13 +1502,21 @@ class TestZROInstructions:
 """
         resp = _upload_csv(client, session_id, csv)
         assert resp.status_code == 200
-        raw_rows = resp.json()["import_summary"]["raw_rows"]
-        assert [row["r"] for row in raw_rows] == [0, 205, 409, 614]
         s = resp.json()["session"]
         meas = s["grayscale_data"]["measurements"]
         row_20 = next(m for m in meas if m["label"] == "20% Gray")
         assert row_20["invalid"] is True
         assert "Non-black patch measured at 0 nits." in row_20["warnings"]
+
+
+def test_loading_an_old_session_drops_raw_rows(client, session_id):
+    data = client.get(f"/api/session/{session_id}").json()
+    data.update(
+        tv_key="u8g",
+        tv_name="U8G",
+        zro_imports=[{"filename": "a.csv", "raw_rows": [{"r": 0}]}],
+    )
+    assert deserialize_session(data)["zro_imports"] == [{"filename": "a.csv"}]
 
 
 class TestGrayscalePassHelpers:
