@@ -12,7 +12,7 @@ from fastapi.testclient import TestClient
 from calcore.models import CalibrationTarget, CalMode
 from calibrator import Measurement
 import server as server_module
-from calibrator.session import latest_grayscale_pass
+from calibrator.session import deserialize_session, latest_grayscale_pass
 from server import app, _sessions
 
 # ── Fixtures ──────────────────────────────────────────────────────────────────
@@ -809,7 +809,8 @@ class TestZROImport:
         assert summary["timestamp"]
         assert summary["measurement_start"]
         assert summary["measurement_end"]
-        assert summary["raw_rows"]
+        assert "raw_rows" not in summary
+        assert "raw_rows" not in resp.json()["session"]["zro_imports"][0]
 
     def test_import_full_ramp_keeps_user_on_pre_grayscale_until_continue(self, client, session_id):
         self._to_pre_grayscale(client, session_id)
@@ -1488,7 +1489,7 @@ class TestZROInstructions:
         assert meas[0]["invalid"] is False
         assert meas[0]["warning_summary"] == ""
 
-    def test_non_black_zero_nits_is_flagged_and_raw_rows_preserve_order(self, client, session_id):
+    def test_non_black_zero_nits_is_flagged(self, client, session_id):
         client.post(f"/api/session/{session_id}/mode", json={"mode": "HDR10"})
         client.post(f"/api/session/{session_id}/pattern-generator", json={"pattern_generator": "dogegen"})
         client.post(f"/api/session/{session_id}/signal-range", json={"signal_range": "full"})
@@ -1501,13 +1502,21 @@ class TestZROInstructions:
 """
         resp = _upload_csv(client, session_id, csv)
         assert resp.status_code == 200
-        raw_rows = resp.json()["import_summary"]["raw_rows"]
-        assert [row["r"] for row in raw_rows] == [0, 205, 409, 614]
         s = resp.json()["session"]
         meas = s["grayscale_data"]["measurements"]
         row_20 = next(m for m in meas if m["label"] == "20% Gray")
         assert row_20["invalid"] is True
         assert "Non-black patch measured at 0 nits." in row_20["warnings"]
+
+
+def test_loading_an_old_session_drops_raw_rows(client, session_id):
+    data = client.get(f"/api/session/{session_id}").json()
+    data.update(
+        tv_key="u8g",
+        tv_name="U8G",
+        zro_imports=[{"filename": "a.csv", "raw_rows": [{"r": 0}]}],
+    )
+    assert deserialize_session(data)["zro_imports"] == [{"filename": "a.csv"}]
 
 
 class TestGrayscalePassHelpers:
@@ -1632,39 +1641,44 @@ class TestGrayscalePassHelpers:
             assert fifty_rows[0].Y == 55.5
             assert fifty_rows[0].timestamp == "2026-03-15T16:00:15"
 
-    def test_latest_grayscale_pass_deduplicates_nearby_code_130_without_dropping_zero(self):
-        """Issue #857: a 50% re-measure at nearby limited-range code 130 (51%)
+    @pytest.mark.parametrize(
+        "signal_range,low,high,nearby",
+        [("limited", 16, 235, 128), ("full", 0, 255, 130)],
+    )
+    def test_latest_grayscale_pass_deduplicates_nearby_code_without_dropping_zero(
+        self, signal_range, low, high, nearby
+    ):
+        """Issue #857: a 50% re-measure at a nearby code (51% in either range)
         must share the 50% ramp slot so 0% is not dropped."""
         levels = list(range(0, 101, 10))
+        codes = [round(low + pct / 100 * (high - low)) for pct in levels]
         measurements = [
             Measurement(
                 x=0.3127, y=0.3290, Y=float(pct), X=float(pct), Z=float(pct),
                 timestamp=f"2026-03-15T16:00:{i:02d}",
                 label=f"{pct}% Gray",
-                stimulus_rgb=(round(16 + pct * 2.19),) * 3,
+                stimulus_rgb=(code,) * 3,
             )
-            for i, pct in enumerate(levels)
+            for i, (pct, code) in enumerate(zip(levels, codes))
         ]
-        remeasured_nearby = Measurement(
+        measurements.append(Measurement(
             x=0.3127, y=0.3290, Y=56.2, X=56.2, Z=56.2,
             timestamp="2026-03-15T16:00:15",
             label="51% Gray",
-            stimulus_rgb=(130, 130, 130),
-        )
-        measurements.append(remeasured_nearby)
+            stimulus_rgb=(nearby,) * 3,
+        ))
 
         for detect_sessions in (True, False):
             latest = latest_grayscale_pass(
                 measurements,
                 max_count=len(levels),
-                signal_range="limited",
+                signal_range=signal_range,
                 detect_sessions=detect_sessions,
                 levels=levels,
             )
-            assert len(latest) == len(levels)
-            assert latest[0].label == "0% Gray"
-            assert any(m.stimulus_rgb == (130, 130, 130) and m.Y == 56.2 for m in latest)
-            assert not any(m.stimulus_rgb == (126, 126, 126) for m in latest)
+            assert [m.stimulus_rgb[0] for m in latest] == [
+                *codes[:5], nearby, *codes[6:]
+            ]
 
 
 # ── Report ────────────────────────────────────────────────────────────────────

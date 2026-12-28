@@ -412,6 +412,28 @@ _DOGEGEN_AGENT_TIMEOUT = 5.0
 _DOGEGEN_READY_DELAY_SECONDS = 2.0
 _DOGEGEN_DEFAULT_WINDOW_PCT = 10
 _DOGEGEN_DEFAULT_MAXCLL = 1000
+# Env defaults for the AI assistant (#837). Saved prefs win per field; these
+# are never written back into _prefs, so an unrelated save cannot pin them.
+_llm_config: Dict[str, str] = {
+    "endpoint": os.getenv("LITELLM_ENDPOINT", "").strip(),
+    "model": os.getenv("LITELLM_MODEL", "").strip(),
+}
+
+
+def _effective_llm() -> Dict[str, str]:
+    saved = _prefs.get("llm")
+    if not isinstance(saved, dict):
+        saved = {}
+
+    def _pick(field: str) -> str:
+        value = saved.get(field)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+        return _llm_config.get(field, "")
+
+    return {"endpoint": _pick("endpoint"), "model": _pick("model")}
+
+
 _dogegen_config: Dict[str, Any] = {
     "path": os.getenv("DOGEGEN_PATH", "").strip(),
     "resolve_host": os.getenv("DOGEGEN_RESOLVE_HOST", "").strip(),
@@ -519,9 +541,16 @@ def _load_prefs() -> None:
     except Exception:
         logger.warning("Failed to parse .prefs.json; using defaults", exc_info=True)
         return
-    for key in ("dogegen", "bridge_url", "dogegen_agent_url", "watch_folder", "llm", "session_defaults", "argyll"):
+    for key in ("dogegen", "bridge_url", "dogegen_agent_url", "watch_folder", "session_defaults", "argyll"):
         if key in saved:
             _prefs[key] = saved[key]
+    if isinstance(saved.get("llm"), dict):
+        _prefs["llm"] = {
+            field: saved["llm"][field] if isinstance(saved["llm"].get(field), str) else ""
+            for field in ("endpoint", "model")
+        }
+    else:
+        _prefs["llm"] = {"endpoint": "", "model": ""}
     if "autocal" in saved:
         # Merge onto defaults so a prefs file saved before a new autocal field
         # was added doesn't silently drop the field for the rest of the run.
@@ -1417,7 +1446,7 @@ def create_session(req: CreateSessionReq):
             session = store.set_code_scale(sid, sd["code_scale"])
         except Exception as exc:
             _default_failed("code_scale", sd["code_scale"], exc)
-    llm = _prefs.get("llm", {})
+    llm = _effective_llm()
     if llm.get("endpoint") or llm.get("model"):
         llm_cfg = session.setdefault("llm_config", {})
         if llm.get("endpoint") and not llm_cfg.get("endpoint"):
@@ -1594,11 +1623,24 @@ def configure_llm(sid: str, req: LlmConfigureReq):
     configured = bool(llm_cfg.get("endpoint") and llm_cfg.get("model"))
 
     _save_session(sid)
-    if llm_cfg.get("endpoint"):
-        _prefs["llm"]["endpoint"] = llm_cfg["endpoint"]
-    if llm_cfg.get("model"):
-        _prefs["llm"]["model"] = llm_cfg["model"]
-    _save_prefs()
+    # Persist only fields the request explicitly supplied, and never pin an
+    # env default that merely rode in via the session seed (#837).
+    saved_llm = _prefs.get("llm") if isinstance(_prefs.get("llm"), dict) else {}
+    _prefs["llm"] = saved_llm
+    changed = False
+    for field in ("endpoint", "model"):
+        req_value = getattr(req, field)
+        if req_value is None:
+            continue
+        stripped = req_value.strip()
+        # Reverting to (or clearing) the env default clears any saved override
+        # instead of pinning the env value; a custom value is persisted.
+        target = "" if not stripped or stripped == _llm_config.get(field, "") else stripped
+        if saved_llm.get(field, "") != target:
+            saved_llm[field] = target
+            changed = True
+    if changed:
+        _save_prefs()
 
     return {
         "configured": configured,
@@ -1633,6 +1675,7 @@ def llm_status(sid: str):
     return {
         "configured": configured,
         "reachable": reachable,
+        "endpoint": llm_cfg.get("endpoint", ""),
         "model": llm_cfg.get("model", ""),
         "error": error,
     }
@@ -2812,135 +2855,122 @@ def post_next_settings(sid: str):
     return {"next_settings": prediction.to_dict()}
 
 
-@app.get("/api/adb/status")
-def adb_status(device: Optional[str] = None):
+def _adb_call(
+    fn: Callable[..., Dict[str, Any]],
+    *args: Any,
+    map_value_error: bool = False,
+    check_ok: bool = True,
+    failure_prefix: str = "ADB command failed",
+    ok_false_exempt: Optional[Callable[[Dict[str, Any]], bool]] = None,
+    **kwargs: Any,
+) -> Dict[str, Any]:
+    """Call an ``_adb`` function and map its failure modes to HTTP errors.
+
+    ``ValueError`` maps to 400 only when ``map_value_error`` is set; the
+    other endpoints historically surfaced it as a 500, so that is kept.
+    A falsy ``result["ok"]`` maps to 502 unless ``check_ok`` is off or
+    ``ok_false_exempt`` accepts the result (the push endpoint passes
+    structured ``adb failed to execute:`` results through as 200).
+    """
     try:
-        return _adb.get_adb_status(device=device)
+        result = fn(*args, **kwargs)
+    except ValueError as exc:
+        if map_value_error:
+            raise HTTPException(400, str(exc)) from exc
+        raise HTTPException(500, f"ADB error: {exc}") from exc
     except Exception as exc:
         raise HTTPException(500, f"ADB error: {exc}") from exc
+    if check_ok and not result["ok"] and not (
+        ok_false_exempt is not None and ok_false_exempt(result)
+    ):
+        raise HTTPException(
+            502, f"{failure_prefix}: {result['stderr'] or result['stdout']}"
+        )
+    return result
+
+
+@app.get("/api/adb/status")
+def adb_status(device: Optional[str] = None):
+    return _adb_call(_adb.get_adb_status, device=device, check_ok=False)
 
 
 @app.post("/api/adb/cms/push")
 def adb_cms_push(device: Optional[str] = None):
-    try:
-        result = _adb.push_cms_tool(device=device)
-    except Exception as exc:
-        raise HTTPException(500, f"ADB error: {exc}") from exc
     # Execution errors are structured results; other push failures retain 502.
-    if not result["ok"] and not (result["stderr"] or "").startswith(
-        "adb failed to execute:"
-    ):
-        raise HTTPException(502, f"Push failed: {result['stderr'] or result['stdout']}")
-    return result
+    return _adb_call(
+        _adb.push_cms_tool,
+        device=device,
+        failure_prefix="Push failed",
+        ok_false_exempt=lambda result: (result["stderr"] or "").startswith(
+            "adb failed to execute:"
+        ),
+    )
 
 
 @app.post("/api/adb/cms/set")
 def adb_cms_set(req: AdbCmsSetReq):
-    try:
-        result = _adb.set_cms_value(
-            channel=req.channel, control=req.control, value=req.value, device=req.device
-        )
-    except ValueError as exc:
-        raise HTTPException(400, str(exc)) from exc
-    except Exception as exc:
-        raise HTTPException(500, f"ADB error: {exc}") from exc
-    if not result["ok"]:
-        raise HTTPException(
-            502, f"ADB command failed: {result['stderr'] or result['stdout']}"
-        )
-    return result
+    return _adb_call(
+        _adb.set_cms_value,
+        channel=req.channel,
+        control=req.control,
+        value=req.value,
+        device=req.device,
+        map_value_error=True,
+    )
 
 
 @app.post("/api/adb/cms/adjust")
 def adb_cms_adjust(req: AdbCmsAdjustReq):
-    try:
-        result = _adb.adjust_cms_value(
-            channel=req.channel, control=req.control, delta=req.delta, device=req.device
-        )
-    except ValueError as exc:
-        raise HTTPException(400, str(exc)) from exc
-    except Exception as exc:
-        raise HTTPException(500, f"ADB error: {exc}") from exc
-    if not result["ok"]:
-        raise HTTPException(
-            502, f"ADB command failed: {result['stderr'] or result['stdout']}"
-        )
-    return result
+    return _adb_call(
+        _adb.adjust_cms_value,
+        channel=req.channel,
+        control=req.control,
+        delta=req.delta,
+        device=req.device,
+        map_value_error=True,
+    )
 
 
 @app.post("/api/adb/cms/get")
 def adb_cms_get(req: AdbCmsGetReq):
-    try:
-        result = _adb.get_cms_value(
-            channel=req.channel, control=req.control, device=req.device
-        )
-    except ValueError as exc:
-        raise HTTPException(400, str(exc)) from exc
-    except Exception as exc:
-        raise HTTPException(500, f"ADB error: {exc}") from exc
-    if not result["ok"]:
-        raise HTTPException(
-            502, f"ADB command failed: {result['stderr'] or result['stdout']}"
-        )
-    return result
+    return _adb_call(
+        _adb.get_cms_value,
+        channel=req.channel,
+        control=req.control,
+        device=req.device,
+        map_value_error=True,
+    )
 
 
 @app.get("/api/adb/cms/all")
 def adb_cms_get_all(device: Optional[str] = None):
-    try:
-        result = _adb.get_all_cms_values(device=device)
-    except Exception as exc:
-        raise HTTPException(500, f"ADB error: {exc}") from exc
-    if not result["ok"]:
-        raise HTTPException(
-            502, f"ADB command failed: {result['stderr'] or result['stdout']}"
-        )
-    return result
+    return _adb_call(_adb.get_all_cms_values, device=device)
 
 
 @app.post("/api/adb/cms/reset")
 def adb_cms_reset(device: Optional[str] = None):
-    try:
-        result = _adb.reset_cms(device=device)
-    except Exception as exc:
-        raise HTTPException(500, f"ADB error: {exc}") from exc
-    if not result["ok"]:
-        raise HTTPException(
-            502, f"ADB command failed: {result['stderr'] or result['stdout']}"
-        )
-    return result
+    return _adb_call(_adb.reset_cms, device=device)
 
 
 @app.post("/api/adb/picture/set")
 def adb_picture_set(req: AdbPictureSetReq):
-    try:
-        result = _adb.set_picture_control(
-            control=req.control, value=req.value, device=req.device
-        )
-    except ValueError as exc:
-        raise HTTPException(400, str(exc)) from exc
-    except Exception as exc:
-        raise HTTPException(500, f"ADB error: {exc}") from exc
-    if not result["ok"]:
-        raise HTTPException(
-            502, f"ADB command failed: {result['stderr'] or result['stdout']}"
-        )
-    return result
+    return _adb_call(
+        _adb.set_picture_control,
+        control=req.control,
+        value=req.value,
+        device=req.device,
+        map_value_error=True,
+    )
 
 
 @app.post("/api/adb/picture/get")
 def adb_picture_get(req: AdbPictureGetReq):
-    try:
-        result = _adb.get_picture_control(control=req.control, device=req.device)
-    except ValueError as exc:
-        raise HTTPException(400, str(exc)) from exc
-    except Exception as exc:
-        raise HTTPException(500, f"ADB error: {exc}") from exc
-    if not result["ok"]:
-        raise HTTPException(
-            502, f"ADB command failed: {result['stderr'] or result['stdout']}"
-        )
-    return result
+    return _adb_call(
+        _adb.get_picture_control,
+        control=req.control,
+        device=req.device,
+        map_value_error=True,
+    )
 
 
 _ZRO_BRIDGE_TIMEOUT = 5.0
@@ -3069,6 +3099,7 @@ def get_prefs():
         "bridge_url": _zro_bridge.get(),
         "dogegen": dict(_dogegen_config),
         "dogegen_agent_url": _dogegen_agent.get(),
+        "llm": _effective_llm(),
     }
 
 
@@ -3085,6 +3116,8 @@ def save_prefs_endpoint(req: PrefsReq):
         sd["code_scale"] = req.code_scale
     if req.pattern_generator is not None:
         sd["pattern_generator"] = req.pattern_generator
+    if not isinstance(_prefs.get("llm"), dict):
+        _prefs["llm"] = {"endpoint": "", "model": ""}
     if req.llm_endpoint is not None:
         _prefs["llm"]["endpoint"] = req.llm_endpoint.strip()
     if req.llm_model is not None:
@@ -3853,9 +3886,11 @@ def autocal_history(sid: str):
     store.get(sid)  # raises 404 if session doesn't exist
     with _autocal_history_lock:
         recorded = _autocal_last_run.get(sid)
+    with _autocal_loops_lock:
+        running = sid in _autocal_loops
     if recorded is None:
-        return {"available": False}
-    return {"available": True, **recorded}
+        return {"available": False, "running": running}
+    return {"available": True, "running": running, **recorded}
 
 
 @app.get("/api/session/{sid}/autocal/stream")

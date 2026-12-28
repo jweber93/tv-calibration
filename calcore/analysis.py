@@ -53,7 +53,7 @@ def analyze(
 
     gray_n_y = [
         (
-            _normalize_code(p.r_target, cfg.signal_range) / cfg.code_max,
+            _normalize_code(p.r_target, cfg.signal_range, cfg.code_max) / cfg.code_max,
             p.meas_yxy[0] if p.meas_yxy is not None else p.meas_xyz[1],
         )
         for p in grayscale
@@ -109,7 +109,7 @@ def analyze(
         de = ciede2000(targ_lab, meas_lab)
         gray_des.append(de)
 
-        n = _normalize_code(p.r_target, cfg.signal_range) / cfg.code_max
+        n = _normalize_code(p.r_target, cfg.signal_range, cfg.code_max) / cfg.code_max
         meas_y = p.meas_yxy[0] if p.meas_yxy is not None else p.meas_xyz[1]
         gamma_val = None
         pq_err_pct = None

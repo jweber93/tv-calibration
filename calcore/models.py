@@ -10,22 +10,32 @@ from .colour import D65_XY
 from .spaces import BT709_PRIMARIES, BT2020_PRIMARIES, detect_primaries
 
 
-def _normalize_code(code: int, signal_range: str) -> int:
-    """Convert a limited-range code (16-235) to full-range equivalent (0-255).
+def _limited_code_bounds(code_max: int) -> Tuple[int, int]:
+    """Return the legal limited-range code bounds for a code scale."""
+    if code_max < 255 or ((code_max + 1) & code_max) != 0:
+        raise ValueError(f"code_max must be 2**n - 1 with n >= 8, got {code_max}")
+    scale = (code_max + 1) / 256.0
+    return round(16 * scale), round(235 * scale)
 
-    Canonical source of truth: ``calibrator.utils.stimulus_pct_from_code_value``
-    (which uses ``(value - 16) / (235 - 16)``). calcore cannot import from
-    calibrator (calibrator depends on calcore), so the magic numbers are kept
-    here with a cross-reference to prevent silent drift if one side is ever
-    retuned without the other.
+
+def _normalize_code(code: int, signal_range: str, code_max: int = 255) -> int:
+    """Convert a limited-range code to its full-range equivalent in 0..code_max.
+
+    8-bit uses 16-235, 10-bit uses 64-940. Canonical source of truth for the
+    8-bit range is ``calibrator.utils.stimulus_pct_from_code_value`` (which
+    uses ``(value - 16) / (235 - 16)``). calcore cannot import from calibrator
+    (calibrator depends on calcore), so the magic numbers are kept here with a
+    cross-reference to prevent silent drift if one side is ever retuned without
+    the other.
     """
     if signal_range != "limited":
         return code
-    if code <= 16:
+    low, high = _limited_code_bounds(code_max)
+    if code <= low:
         return 0
-    if code >= 235:
-        return 255
-    return round((code - 16) * 255 / (235 - 16))
+    if code >= high:
+        return code_max
+    return round((code - low) * code_max / (high - low))
 
 
 @dataclass
@@ -46,9 +56,9 @@ class Patch:
         if self.is_grayscale:
             return "gray"
         mx = max(
-            _normalize_code(self.r_target, signal_range),
-            _normalize_code(self.g_target, signal_range),
-            _normalize_code(self.b_target, signal_range),
+            _normalize_code(self.r_target, signal_range, code_max),
+            _normalize_code(self.g_target, signal_range, code_max),
+            _normalize_code(self.b_target, signal_range, code_max),
         )
         ratio = mx / code_max if code_max > 0 else 0
         if ratio >= 0.92:

@@ -129,6 +129,7 @@ def reset_server_globals() -> None:
     }
     server._dogegen_agent.set("")
     server._zro_bridge.set("")
+    server._llm_config = {"endpoint": "", "model": ""}
     server._prefs = {
         "dogegen": {},
         "bridge_url": "",

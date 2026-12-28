@@ -39,6 +39,7 @@ export function AutocalCard({ sid, colours }) {
   const esGenRef = useRef(0);
   const esRetryRef = useRef(null);
   const runRequestedRef = useRef(false);
+  const runGenRef = useRef(0);
 
   useEffect(() => {
     api.getPrefs().then(prefs => {
@@ -66,23 +67,40 @@ export function AutocalCard({ sid, colours }) {
 
   useEffect(() => stopStream, []);
 
+  function clearActiveColours() {
+    // A stopped colour may never send autocal_colour_done.
+    setColourState(prev => Object.fromEntries(Object.entries(prev).map(([name, cs]) => (
+      [name, cs.status === 'waiting' || cs.status === 'running'
+        ? { ...cs, status: 'pending', waiting: false }
+        : cs]
+    ))));
+  }
+
   async function reconcileHistory(generation = esGenRef.current) {
     try {
       const history = await api.autocalHistory(sid);
-      if (esGenRef.current !== generation || !history?.available) return;
+      if (esGenRef.current !== generation || !history) return false;
+      // No recorded result yet: keep running only if the loop is still active.
+      if (!history.available && history.running) return false;
       if (history.error) {
         setError(String(history.error));
         setRunning(false);
         setWaiting(null);
+        clearActiveColours();
         stopStream();
-        return;
+        return true;
       }
       setRunning(false);
-      setDone(true);
+      setDone(!!history.available);
       setCancelled(!!history.cancelled);
       setWaiting(null);
+      clearActiveColours();
       stopStream();
-    } catch { /* history reconciliation is best-effort */ }
+      return !!history.available;
+    } catch {
+      /* history reconciliation is best-effort */
+      return false;
+    }
   }
 
   function startStream() {
@@ -167,12 +185,7 @@ export function AutocalCard({ sid, colours }) {
         setRunning(false);
         setDone(true);
         setCancelled(!!d.cancelled);
-        // A stopped colour may never send autocal_colour_done.
-        setColourState(prev => Object.fromEntries(Object.entries(prev).map(([name, cs]) => (
-          [name, cs.status === 'waiting' || cs.status === 'running'
-            ? { ...cs, status: 'pending', waiting: false }
-            : cs]
-        ))));
+        clearActiveColours();
         setWaiting(null);
         stopStream();
       });
@@ -212,12 +225,16 @@ export function AutocalCard({ sid, colours }) {
     setColourState(initialColourState(colours));
     setRunning(true);
     runRequestedRef.current = false;
+    const runGen = ++runGenRef.current;
     try {
       startStream();
       await api.autocalRun(sid, { colours, apply_mode: applyMode, max_iterations: maxIterations });
+      // A late reply from an earlier run must not touch the current one (#860).
+      if (runGen !== runGenRef.current) return;
       runRequestedRef.current = true;
       await reconcileHistory();
     } catch (err) {
+      if (runGen !== runGenRef.current) return;
       runRequestedRef.current = false;
       stopStream();
       setRunning(false);
@@ -227,14 +244,21 @@ export function AutocalCard({ sid, colours }) {
 
   async function handleStop() {
     if (!sid) return;
+    const runGen = runGenRef.current;
     try {
       const result = await api.autocalStop(sid);
+      // Late replies for an earlier run must not touch the current one (#860).
+      if (runGen !== runGenRef.current) return;
       if (result?.status === 'not_running' && runRequestedRef.current) {
         runRequestedRef.current = false;
-        setRunning(false);
-        setWaiting(null);
-        setError('Autocal is not running.');
-        stopStream();
+        const reconciled = await reconcileHistory();
+        if (!reconciled && runGen === runGenRef.current) {
+          setRunning(false);
+          setWaiting(null);
+          clearActiveColours();
+          setError('Autocal is not running.');
+          stopStream();
+        }
       }
     } catch { /* best-effort */ }
   }

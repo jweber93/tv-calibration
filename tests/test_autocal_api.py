@@ -322,11 +322,18 @@ class TestAutocalHistory:
     def test_no_history_before_any_run(self, client, session_id):
         resp = client.get(f"/api/session/{session_id}/autocal/history")
         assert resp.status_code == 200
-        assert resp.json() == {"available": False}
+        assert resp.json() == {"available": False, "running": False}
 
     def test_unknown_session_404s(self, client):
         resp = client.get("/api/session/does-not-exist/autocal/history")
         assert resp.status_code == 404
+
+    def test_reports_running_while_loop_active(self, client, session_id):
+        with server_module._autocal_loops_lock:
+            server_module._autocal_loops[session_id] = object()
+        resp = client.get(f"/api/session/{session_id}/autocal/history")
+        assert resp.status_code == 200
+        assert resp.json() == {"available": False, "running": True}
 
     def test_history_recorded_after_converged_run(self, client, session_id):
         session = server_module.store.get(session_id)
