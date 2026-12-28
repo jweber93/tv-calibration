@@ -39,6 +39,7 @@ export function AutocalCard({ sid, colours }) {
   const esGenRef = useRef(0);
   const esRetryRef = useRef(null);
   const runRequestedRef = useRef(false);
+  const runGenRef = useRef(0);
 
   useEffect(() => {
     api.getPrefs().then(prefs => {
@@ -224,12 +225,16 @@ export function AutocalCard({ sid, colours }) {
     setColourState(initialColourState(colours));
     setRunning(true);
     runRequestedRef.current = false;
+    const runGen = ++runGenRef.current;
     try {
       startStream();
       await api.autocalRun(sid, { colours, apply_mode: applyMode, max_iterations: maxIterations });
+      // A late reply from an earlier run must not touch the current one (#860).
+      if (runGen !== runGenRef.current) return;
       runRequestedRef.current = true;
       await reconcileHistory();
     } catch (err) {
+      if (runGen !== runGenRef.current) return;
       runRequestedRef.current = false;
       stopStream();
       setRunning(false);
