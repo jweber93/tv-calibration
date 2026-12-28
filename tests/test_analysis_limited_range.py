@@ -71,6 +71,11 @@ class NormalizeCodeTests(unittest.TestCase):
         self.assertEqual(_normalize_code(3760, "limited", 4095), 4095)
         self.assertEqual(_normalize_code(4095, "limited", 4095), 4095)
 
+    def test_limited_range_rejects_nonstandard_code_max(self):
+        for code_max in (0, -1, 100, 1022):
+            with self.assertRaises(ValueError):
+                _normalize_code(512, "limited", code_max)
+
 
 class TenBitLimitedRangeTests(unittest.TestCase):
     """Verify 10-bit full and limited code-to-stimulus math end to end."""
@@ -133,6 +138,33 @@ class TenBitLimitedRangeTests(unittest.TestCase):
         self.assertLess(summary.grayscale_avg_de, 0.5)
         self.assertLess(summary.grayscale_max_de, 1.0)
         self.assertAlmostEqual(summary.gamma_midtones, 2.2, delta=0.1)
+
+    def test_perfect_ten_bit_limited_hdr_pq_panel_has_no_phantom_error(self):
+        from calcore.eotf import pq_target_nits
+
+        peak = 1000.0
+        codes = [64] + [self._limited_code(p) for p in range(5, 100, 10)] + [940]
+        patches = []
+        for code in codes:
+            n = min(1.0, max(0.0, (code - 64) / (940 - 64)))
+            y = pq_target_nits(n, peak)
+            patches.append(Patch(
+                label=str(code),
+                r_target=code, g_target=code, b_target=code,
+                meas_xyz=_xy_to_xyz(y),
+                meas_yxy=(y, 0.3127, 0.3290),
+                kind="grayscale",
+            ))
+        cfg = AnalysisConfig(
+            mode="hdr", eotf="pq", target_space="bt709",
+            code_max=1023, signal_range="limited",
+        )
+        summary = analyze(patches, cfg)
+
+        self.assertLess(summary.grayscale_avg_de, 0.5)
+        self.assertLess(summary.grayscale_max_de, 1.0)
+        self.assertIsNotNone(summary.pq_err_midtones)
+        self.assertAlmostEqual(summary.pq_err_midtones, 0.0, delta=0.1)
 
     def test_perfect_ten_bit_full_sdr_panel_has_no_phantom_error(self):
         codes = [0] + [round(p / 100.0 * 1023) for p in range(10, 100, 10)] + [1023]
