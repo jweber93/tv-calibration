@@ -9,6 +9,8 @@ Storage layout::
         {tv_key}/
             sessions.jsonl      # one JSON line per completed session (newest at bottom)
             baseline.json       # copy of the very first session (reference)
+        _snapshots/
+            {session_id}/{mode}.json  # full report payload per (session_id, mode)
 
 The directory is configurable via the TVCAL_HISTORY_DIR environment variable.
 """
@@ -64,6 +66,44 @@ def _sessions_path(tv_key: str) -> Path:
 
 def _baseline_path(tv_key: str) -> Path:
     return _history_root() / _safe_key(tv_key) / "baseline.json"
+
+
+def _snapshot_path(session_id: str, mode: str) -> Path:
+    return _history_root() / "_snapshots" / _safe_key(session_id) / (
+        (_safe_key(mode or "") or "_default") + ".json"
+    )
+
+
+def load_report_snapshot(session_id: str, mode: str) -> Optional[Dict[str, Any]]:
+    """Return the stored report snapshot for (session_id, mode), or None."""
+    path = _snapshot_path(session_id, mode)
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError):
+        return None
+
+
+def _save_report_snapshot(
+    tv_key: str, session_id: str, mode: str, report: Dict[str, Any]
+) -> None:
+    path = _snapshot_path(session_id, mode)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        payload = {
+            "session_id": session_id,
+            "mode": mode,
+            "tv_key": tv_key,
+            "date": report.get("date", ""),
+            "report": report,
+        }
+        _atomic_write_text(path, json.dumps(payload))
+    except OSError:
+        logger.warning(
+            "Failed to save report snapshot for session %s mode %s",
+            session_id,
+            mode,
+            exc_info=True,
+        )
 
 
 def record_session(
@@ -155,6 +195,7 @@ def record_session(
         # Atomic write via tmp + os.replace so a mid-write crash never
         # truncates the history file (#640).
         _atomic_write_lines(path, [json.dumps(e) for e in entries])
+        _save_report_snapshot(tv_key, session_id, mode, report)
 
         # Write baseline on the very first session only; also refresh it when
         # re-recording the session the baseline points at, so a corrected

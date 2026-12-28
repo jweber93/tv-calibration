@@ -67,6 +67,7 @@ from calibrator.history import (
     history_summary as _history_summary,
     load_baseline as _load_baseline,
     load_history as _load_history,
+    load_report_snapshot as _load_report_snapshot,
     record_session as _record_session,
     update_baseline as _update_baseline,
     update_history_entry as _update_history_entry,
@@ -81,7 +82,7 @@ from calibrator.file_watcher import (
 )
 from calibrator.quality import QG_LUMINANCE_PCT
 from calibrator.reports import (
-    comparison_payload as _comparison_payload,
+    comparison_payload_from_reports as _comparison_payload_from_reports,
     render_comparison_html as _render_comparison_html,
     render_comparison_pdf as _render_comparison_pdf,
     render_report_html as _render_report_html,
@@ -2077,18 +2078,63 @@ def _load_session_by_id(sid: str) -> Dict[str, Any]:
         raise HTTPException(500, f"Could not load session {sid}: {exc}") from exc
 
 
+def _load_compare_side(sid: str, mode: Optional[str] = None) -> Dict[str, Any]:
+    """Return report + metadata for one side of a comparison.
+
+    When *mode* is given, prefer the stored (session_id, mode) report snapshot
+    so a session that later switched picture mode still compares its earlier
+    mode's report. Fall back to the live session only if its mode matches.
+    """
+    if mode:
+        snapshot = _load_report_snapshot(sid, mode)
+        if snapshot and isinstance(snapshot.get("report"), dict):
+            report = snapshot["report"]
+            return {
+                "id": snapshot.get("session_id", sid),
+                "date": snapshot.get("date") or report.get("date", ""),
+                "mode": snapshot.get("mode", mode),
+                "tv_key": snapshot.get("tv_key"),
+                "report": report,
+            }
+    session = _load_session_by_id(sid)
+    if mode and session.get("mode") != mode:
+        raise HTTPException(404, f"No report snapshot for session {sid} in mode {mode}")
+    report = _report_payload(session)
+    return {
+        "id": session.get("id", sid),
+        "date": session.get("created_at", report.get("date", "")),
+        "mode": session.get("mode", ""),
+        "tv_key": session.get("tv_key"),
+        "report": report,
+    }
+
+
+def _build_comparison(
+    a: str, b: str, a_mode: Optional[str] = None, b_mode: Optional[str] = None
+) -> Dict[str, Any]:
+    return _comparison_payload_from_reports(
+        _load_compare_side(a, a_mode), _load_compare_side(b, b_mode)
+    )
+
+
 @app.get("/api/report/compare")
-def get_report_compare(a: str, b: str, format: str = "json"):
+def get_report_compare(
+    a: str,
+    b: str,
+    format: str = "json",
+    a_mode: Optional[str] = None,
+    b_mode: Optional[str] = None,
+):
     """Compare two sessions side-by-side.
 
     Query params:
       a: session ID of the baseline/earlier session
       b: session ID of the more recent session
+      a_mode / b_mode: optional picture mode selecting the stored
+        (session_id, mode) report snapshot for that side
       format: "json" (default) | "html" | "pdf"
     """
-    session_a = _load_session_by_id(a)
-    session_b = _load_session_by_id(b)
-    comparison = _comparison_payload(session_a, session_b)
+    comparison = _build_comparison(a, b, a_mode, b_mode)
 
     if format == "html":
         return HTMLResponse(_render_comparison_html(comparison))
@@ -2115,6 +2161,16 @@ _HISTORY_COMPUTED_METRIC_KEYS = {
 }
 
 
+def _metrics_from_report(report: Dict[str, Any]) -> Dict[str, Optional[float]]:
+    return {
+        "post_grayscale_avg_de": (report.get("post_cal") or {}).get("avg_de"),
+        "gamma_avg": (report.get("gamma") or {}).get("avg_gamma"),
+        "wb_avg_de": (report.get("white_balance") or {}).get("avg_de"),
+        "cms_avg_de": (report.get("color_tuner") or {}).get("avg_de"),
+        "peak_luminance": report.get("peak_luminance"),
+    }
+
+
 def _compute_metrics_from_session(
     session_id: str, mode: Optional[str] = None
 ) -> Dict[str, Optional[float]]:
@@ -2129,14 +2185,7 @@ def _compute_metrics_from_session(
         session = _load_session_by_id(session_id)
         if mode and session.get("mode") and session["mode"] != mode:
             return {}
-        report = _report_payload(session)
-        return {
-            "post_grayscale_avg_de": (report.get("post_cal") or {}).get("avg_de"),
-            "gamma_avg": (report.get("gamma") or {}).get("avg_gamma"),
-            "wb_avg_de": (report.get("white_balance") or {}).get("avg_de"),
-            "cms_avg_de": (report.get("color_tuner") or {}).get("avg_de"),
-            "peak_luminance": report.get("peak_luminance"),
-        }
+        return _metrics_from_report(_report_payload(session))
     except Exception:
         logger.warning(
             "Failed to compute metrics for session %s", session_id, exc_info=True
@@ -2180,7 +2229,14 @@ def _history_entry_metrics(
         if not session_id:
             return metrics
 
-        computed = _compute_metrics_from_session(session_id, mode=entry.get("mode"))
+        mode = entry.get("mode") or ""
+        snapshot = _load_report_snapshot(session_id, mode) if mode else None
+        if snapshot and isinstance(snapshot.get("report"), dict):
+            # Prefer the stored report snapshot: the live session file may
+            # now hold a later run in the same mode.
+            computed = _metrics_from_report(snapshot["report"])
+        else:
+            computed = _compute_metrics_from_session(session_id, mode=entry.get("mode"))
         newly_filled: Dict[str, Optional[float]] = {}
         for key, value in computed.items():
             if metrics.get(key) is None and value is not None:
@@ -2256,17 +2312,28 @@ def get_report_history(tv_key: str, limit: int = 20):
 
 
 @app.post("/api/report/compare/delta_summary")
-def post_delta_summary(a: str, b: str):
+def post_delta_summary(
+    a: str,
+    b: str,
+    a_mode: Optional[str] = None,
+    b_mode: Optional[str] = None,
+):
     """Generate an LLM-authored plain-language delta summary for two sessions.
 
     Returns {"summary": "<prose paragraph>"} or {"summary": null} if no LLM is configured.
     Uses the LLM configuration from session B.
     """
-    session_a = _load_session_by_id(a)
-    session_b = _load_session_by_id(b)
-    comparison = _comparison_payload(session_a, session_b)
+    comparison = _build_comparison(a, b, a_mode, b_mode)
+    sessions = []
+    for sid in (b, a):
+        try:
+            sessions.append(_load_session_by_id(sid))
+        except HTTPException:
+            pass
 
-    llm_cfg_dict = session_b.get("llm_config") or session_a.get("llm_config") or {}
+    llm_cfg_dict = next(
+        (s.get("llm_config") for s in sessions if s.get("llm_config")), {}
+    )
     if not (llm_cfg_dict.get("endpoint") and llm_cfg_dict.get("model")):
         return {"summary": None, "reason": "LLM not configured"}
 

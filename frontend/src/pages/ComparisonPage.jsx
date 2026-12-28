@@ -21,6 +21,8 @@ export function ComparisonPage({ profiles }) {
   const [error, setError] = useState(null);
 
   const hasSession = sessionIdA && sessionIdB;
+  const entryKey = (s) => `${s.is_baseline ? 'baseline' : 'session'}:${s.session_id}:${s.mode ?? ''}`;
+  const findEntry = (key) => history?.find(s => entryKey(s) === key);
 
   const loadHistory = useCallback(async (key) => {
     if (!key) {
@@ -50,11 +52,13 @@ export function ComparisonPage({ profiles }) {
   };
 
   const handleCompare = async () => {
-    if (!sessionIdA || !sessionIdB) return;
+    const entryA = findEntry(sessionIdA);
+    const entryB = findEntry(sessionIdB);
+    if (!entryA || !entryB) return;
     setComparisonLoading(true);
     setError(null);
     try {
-      const data = await api.getCompare(sessionIdA, sessionIdB);
+      const data = await api.getCompare(entryA.session_id, entryB.session_id, undefined, entryA.mode, entryB.mode);
       setComparison(data);
     } catch (err) {
       setError(err.message);
@@ -64,11 +68,13 @@ export function ComparisonPage({ profiles }) {
   };
 
   const handleDeltaSummary = async () => {
-    if (!sessionIdA || !sessionIdB) return;
+    const entryA = findEntry(sessionIdA);
+    const entryB = findEntry(sessionIdB);
+    if (!entryA || !entryB) return;
     setDeltaSummaryLoading(true);
     setError(null);
     try {
-      const data = await api.getCompareDeltaSummary(sessionIdA, sessionIdB);
+      const data = await api.getCompareDeltaSummary(entryA.session_id, entryB.session_id, entryA.mode, entryB.mode);
       setDeltaSummary(data);
     } catch (err) {
       setError(err.message);
@@ -78,8 +84,10 @@ export function ComparisonPage({ profiles }) {
   };
 
   function downloadComparePdf() {
-    if (!sessionIdA || !sessionIdB) return;
-    api.downloadComparePdf(sessionIdA, sessionIdB).catch(e => alert(`PDF export failed: ${e.message}`));
+    const entryA = findEntry(sessionIdA);
+    const entryB = findEntry(sessionIdB);
+    if (!entryA || !entryB) return;
+    api.downloadComparePdf(entryA.session_id, entryB.session_id, entryA.mode, entryB.mode).catch(e => alert(`PDF export failed: ${e.message}`));
   }
 
   const sessA = comparison?.session_a;
@@ -130,7 +138,7 @@ export function ComparisonPage({ profiles }) {
             >
               <option value="">Select session A…</option>
               {history?.map(s => (
-                <option key={s.session_id} value={s.session_id}>
+                <option key={entryKey(s)} value={entryKey(s)}>
                   {s.is_baseline ? '★ ' : ''}{s.mode} — {s.date ? new Date(s.date).toLocaleDateString() : 'unknown'}
                 </option>
               ))}
@@ -148,7 +156,7 @@ export function ComparisonPage({ profiles }) {
             >
               <option value="">Select session B…</option>
               {history?.map(s => (
-                <option key={s.session_id} value={s.session_id}>
+                <option key={entryKey(s)} value={entryKey(s)}>
                   {s.is_baseline ? '★ ' : ''}{s.mode} — {s.date ? new Date(s.date).toLocaleDateString() : 'unknown'}
                 </option>
               ))}
