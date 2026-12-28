@@ -97,7 +97,7 @@ def _save_report_snapshot(
             "report": report,
         }
         _atomic_write_text(path, json.dumps(payload))
-    except OSError:
+    except (OSError, TypeError, ValueError):
         logger.warning(
             "Failed to save report snapshot for session %s mode %s",
             session_id,
@@ -195,7 +195,6 @@ def record_session(
         # Atomic write via tmp + os.replace so a mid-write crash never
         # truncates the history file (#640).
         _atomic_write_lines(path, [json.dumps(e) for e in entries])
-        _save_report_snapshot(tv_key, session_id, mode, report)
 
         # Write baseline on the very first session only; also refresh it when
         # re-recording the session the baseline points at, so a corrected
@@ -217,6 +216,7 @@ def record_session(
             )
         if refresh_baseline:
             _atomic_write_text(baseline, json.dumps(entry, indent=2))
+        _save_report_snapshot(tv_key, session_id, mode, report)
 
 
 def load_history(tv_key: str, limit: int = 10) -> List[Dict[str, Any]]:
