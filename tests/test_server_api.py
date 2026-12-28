@@ -1607,6 +1607,79 @@ class TestGrayscalePassHelpers:
             "Black (0%)", "25% Gray", "50% Gray", "White (100%)"
         ]
 
+    def test_latest_grayscale_pass_deduplicates_repeated_patch_without_dropping_zero(self):
+        """Issue #857: an 11-point ramp plus a re-measured 50% patch must keep
+        all 11 levels (including 0%) with only the latest 50% reading."""
+        levels = list(range(0, 101, 10))
+        measurements = [
+            Measurement(
+                x=0.3127, y=0.3290, Y=float(pct), X=float(pct), Z=float(pct),
+                timestamp=f"2026-03-15T16:00:{i:02d}",
+                label=f"{pct}% Gray",
+                stimulus_rgb=(round(16 + pct * 2.19),) * 3,
+            )
+            for i, pct in enumerate(levels)
+        ]
+        remeasured_50 = Measurement(
+            x=0.3127, y=0.3290, Y=55.5, X=55.5, Z=55.5,
+            timestamp="2026-03-15T16:00:15",
+            label="50% Gray",
+            stimulus_rgb=(round(16 + 50 * 2.19),) * 3,
+        )
+        measurements.append(remeasured_50)
+
+        for detect_sessions in (True, False):
+            latest = latest_grayscale_pass(
+                measurements,
+                max_count=len(levels),
+                detect_sessions=detect_sessions,
+                levels=levels,
+            )
+            assert [m.label for m in latest] == [f"{pct}% Gray" for pct in levels]
+            fifty_rows = [m for m in latest if m.label == "50% Gray"]
+            assert len(fifty_rows) == 1
+            assert fifty_rows[0].Y == 55.5
+            assert fifty_rows[0].timestamp == "2026-03-15T16:00:15"
+
+    @pytest.mark.parametrize(
+        "signal_range,low,high,nearby",
+        [("limited", 16, 235, 128), ("full", 0, 255, 130)],
+    )
+    def test_latest_grayscale_pass_deduplicates_nearby_code_without_dropping_zero(
+        self, signal_range, low, high, nearby
+    ):
+        """Issue #857: a 50% re-measure at a nearby code (51% in either range)
+        must share the 50% ramp slot so 0% is not dropped."""
+        levels = list(range(0, 101, 10))
+        codes = [round(low + pct / 100 * (high - low)) for pct in levels]
+        measurements = [
+            Measurement(
+                x=0.3127, y=0.3290, Y=float(pct), X=float(pct), Z=float(pct),
+                timestamp=f"2026-03-15T16:00:{i:02d}",
+                label=f"{pct}% Gray",
+                stimulus_rgb=(code,) * 3,
+            )
+            for i, (pct, code) in enumerate(zip(levels, codes))
+        ]
+        measurements.append(Measurement(
+            x=0.3127, y=0.3290, Y=56.2, X=56.2, Z=56.2,
+            timestamp="2026-03-15T16:00:15",
+            label="51% Gray",
+            stimulus_rgb=(nearby,) * 3,
+        ))
+
+        for detect_sessions in (True, False):
+            latest = latest_grayscale_pass(
+                measurements,
+                max_count=len(levels),
+                signal_range=signal_range,
+                detect_sessions=detect_sessions,
+                levels=levels,
+            )
+            assert [m.stimulus_rgb[0] for m in latest] == [
+                *codes[:5], nearby, *codes[6:]
+            ]
+
 
 # ── Report ────────────────────────────────────────────────────────────────────
 
@@ -2815,7 +2888,7 @@ class TestReportPayloadInvalidMeasurements:
                         stimulus_rgb=(128, 128, 128), label="50% Gray",
                         timestamp="2024-01-01T10:00:00"),
             Measurement(x=-1.0, y=-1.0, Y=-1.0, X=48.0, Z=56.0,
-                        stimulus_rgb=(129, 129, 129), label="Bad Gray",
+                        stimulus_rgb=(150, 150, 150), label="Bad Gray",
                         timestamp="2024-01-01T10:00:01"),
         ]
         _sessions[session_id]["post_measurements"] = [
@@ -2859,7 +2932,7 @@ class TestReportPayloadInvalidMeasurements:
                         stimulus_rgb=(128, 128, 128), label="Bad Gray 1",
                         timestamp="2024-01-01T10:00:00"),
             Measurement(x=0.0, y=0.0, Y=0.0, X=48.0, Z=56.0,
-                        stimulus_rgb=(129, 129, 129), label="Bad Gray 2",
+                        stimulus_rgb=(150, 150, 150), label="Bad Gray 2",
                         timestamp="2024-01-01T10:00:01"),
         ]
         _sessions[session_id]["post_measurements"] = []

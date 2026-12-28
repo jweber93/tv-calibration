@@ -70,21 +70,25 @@ def report_payload(session: Dict[str, Any]) -> Dict[str, Any]:
         session["pre_measurements"], max_count=len(grayscale_levels),
         signal_range=signal_range, code_scale=code_scale,
         detect_sessions="pre_measurements" not in merged_buckets,
+        levels=grayscale_levels,
     )
     if not latest_pre and session["pre_measurements"]:
         latest_pre = latest_grayscale_pass(
             session["pre_measurements"], max_count=len(grayscale_levels),
             signal_range=signal_range, code_scale=code_scale, detect_sessions=False,
+            levels=grayscale_levels,
         )
     latest_post = latest_grayscale_pass(
         session["post_measurements"], max_count=len(grayscale_levels),
         signal_range=signal_range, code_scale=code_scale,
         detect_sessions="post_measurements" not in merged_buckets,
+        levels=grayscale_levels,
     )
     if not latest_post and session["post_measurements"]:
         latest_post = latest_grayscale_pass(
             session["post_measurements"], max_count=len(grayscale_levels),
             signal_range=signal_range, code_scale=code_scale, detect_sessions=False,
+            levels=grayscale_levels,
         )
     latest_wb = latest_wb_measurements(session["wb_measurements"])
     latest_cms = latest_cms_measurements(session["cms_measurements"])

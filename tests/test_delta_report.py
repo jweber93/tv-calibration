@@ -296,6 +296,43 @@ class TestReportUsesLatestPassOnly:
         assert report["pre_cal"]["max_de"] == good_only_report["pre_cal"]["max_de"]
         assert len(report["pre_cal"]["measurements"]) == len(good_pass)
 
+    def test_report_keeps_zero_row_when_ramp_has_repeated_patch(self, client):
+        """Issue #857: an 11-point ramp plus a re-measured 50% row keeps all 11
+        levels (including 0%) with only the latest 50% reading in report output."""
+        from calibrator.reports import report_payload
+
+        sid = _make_session_with_measurements(client)
+        sess = _sessions[sid]
+        levels = list(range(0, 101, 10))
+        ramp = [
+            Measurement(
+                x=0.3127, y=0.3290,
+                Y=float(pct), X=float(pct) * 0.95, Z=float(pct) * 1.09,
+                label=f"{pct}% Gray",
+                stimulus_rgb=(round(16 + pct * 2.19),) * 3,
+                timestamp=f"2026-03-15T16:00:{i:02d}",
+            )
+            for i, pct in enumerate(levels)
+        ]
+        ramp.append(
+            Measurement(
+                x=0.3127, y=0.3290,
+                Y=55.5, X=55.5 * 0.95, Z=55.5 * 1.09,
+                label="50% Gray",
+                stimulus_rgb=(round(16 + 50 * 2.19),) * 3,
+                timestamp="2026-03-15T16:00:15",
+            )
+        )
+        sess["pre_measurements"] = ramp
+        sess["grayscale_ramp_steps"] = 11
+
+        report = report_payload(sess)
+        rows = report["pre_cal"]["measurements"]
+        assert [r["label"] for r in rows] == [f"{pct}% Gray" for pct in levels]
+        fifty_rows = [r for r in rows if r["label"] == "50% Gray"]
+        assert len(fifty_rows) == 1
+        assert fifty_rows[0]["Y"] == 55.5
+
     def test_report_uses_latest_cms_reading_per_colour(self, client):
         from calibrator.reports import report_payload
 
