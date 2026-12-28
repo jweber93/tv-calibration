@@ -1630,13 +1630,14 @@ def configure_llm(sid: str, req: LlmConfigureReq):
     changed = False
     for field in ("endpoint", "model"):
         req_value = getattr(req, field)
-        if (
-            req_value is not None
-            and req_value.strip()
-            and req_value.strip() != _llm_config.get(field, "")
-            and saved_llm.get(field) != req_value.strip()
-        ):
-            saved_llm[field] = req_value.strip()
+        if req_value is None:
+            continue
+        stripped = req_value.strip()
+        # Reverting to (or clearing) the env default clears any saved override
+        # instead of pinning the env value; a custom value is persisted.
+        target = "" if not stripped or stripped == _llm_config.get(field, "") else stripped
+        if saved_llm.get(field, "") != target:
+            saved_llm[field] = target
             changed = True
     if changed:
         _save_prefs()

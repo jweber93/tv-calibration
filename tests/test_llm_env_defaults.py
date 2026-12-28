@@ -63,6 +63,25 @@ def test_configure_api_key_only_does_not_pin_env(prefs_file, monkeypatch):
     }
 
 
+def test_configure_override_then_revert_clears_saved(prefs_file):
+    client = TestClient(srv.app)
+    sid = client.post("/api/session", json={"tv_key": "u8g"}).json()["id"]
+    r = client.post(
+        f"/api/session/{sid}/llm/configure",
+        json={"endpoint": "http://ollama:11434", "model": "qwen2.5", "api_key": "x"},
+    )
+    assert r.status_code == 200
+    assert json.loads(prefs_file.read_text())["llm"] == {"endpoint": "http://ollama:11434", "model": "qwen2.5"}
+    # Saving the env-default payload (as the UI sends on Save) must clear the
+    # override, not pin the env values.
+    r = client.post(
+        f"/api/session/{sid}/llm/configure",
+        json={"endpoint": _ENV["endpoint"], "model": _ENV["model"], "api_key": "x"},
+    )
+    assert r.status_code == 200
+    assert json.loads(prefs_file.read_text())["llm"] == {"endpoint": "", "model": ""}
+
+
 def test_llm_status_reports_env_endpoint(prefs_file, monkeypatch):
     monkeypatch.setattr(srv, "_probe_llm", lambda cfg: (False, ""))
     client = TestClient(srv.app)
