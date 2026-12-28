@@ -3,6 +3,7 @@ import subprocess
 from unittest.mock import MagicMock, patch
 
 import pytest
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
 import calibrator.adb_control as adb_mod
@@ -360,6 +361,69 @@ class TestAdbStatusEndpoint:
             r = client.get("/api/adb/status?device=tv%3A5555")
         assert r.status_code == 200
         mock_status.assert_called_once_with(device="tv:5555")
+
+
+class TestAdbCallHelper:
+    """server._adb_call preserves each endpoint's historical error mapping."""
+
+    def test_ok_result_passes_through(self):
+        result = {"ok": True, "stdout": "OK", "stderr": ""}
+        assert server_module._adb_call(lambda: result) == result
+
+    def test_value_error_is_400_when_mapped(self):
+        def fn():
+            raise ValueError("bad channel")
+
+        with pytest.raises(HTTPException) as excinfo:
+            server_module._adb_call(fn, map_value_error=True)
+        assert excinfo.value.status_code == 400
+        assert excinfo.value.detail == "bad channel"
+
+    def test_value_error_is_500_when_unmapped(self):
+        def fn():
+            raise ValueError("bad channel")
+
+        with pytest.raises(HTTPException) as excinfo:
+            server_module._adb_call(fn)
+        assert excinfo.value.status_code == 500
+        assert excinfo.value.detail == "ADB error: bad channel"
+
+    def test_other_exception_is_500(self):
+        def fn():
+            raise RuntimeError("boom")
+
+        with pytest.raises(HTTPException) as excinfo:
+            server_module._adb_call(fn, map_value_error=True)
+        assert excinfo.value.status_code == 500
+        assert excinfo.value.detail == "ADB error: boom"
+
+    def test_not_ok_is_502_with_default_prefix(self):
+        result = {"ok": False, "stdout": "", "stderr": "no devices"}
+        with pytest.raises(HTTPException) as excinfo:
+            server_module._adb_call(lambda: result)
+        assert excinfo.value.status_code == 502
+        assert excinfo.value.detail == "ADB command failed: no devices"
+
+    def test_not_ok_falls_back_to_stdout(self):
+        result = {"ok": False, "stdout": "push failed", "stderr": ""}
+        with pytest.raises(HTTPException) as excinfo:
+            server_module._adb_call(lambda: result, failure_prefix="Push failed")
+        assert excinfo.value.detail == "Push failed: push failed"
+
+    def test_check_ok_false_returns_not_ok_result(self):
+        result = {"ok": False, "stdout": "", "stderr": ""}
+        assert server_module._adb_call(lambda: result, check_ok=False) == result
+
+    def test_exempt_ok_false_passes_through(self):
+        result = {"ok": False, "stdout": "", "stderr": "adb failed to execute: adb"}
+        def exempt(r):
+            return (r["stderr"] or "").startswith("adb failed to execute:")
+        assert server_module._adb_call(lambda: result, ok_false_exempt=exempt) == result
+
+    def test_kwargs_forwarded(self):
+        seen = {}
+        server_module._adb_call(lambda **kw: seen.update(kw) or {"ok": True, "stdout": "", "stderr": ""}, device="tv:5555")
+        assert seen == {"device": "tv:5555"}
 
 
 class TestAdbCmsPushEndpoint:

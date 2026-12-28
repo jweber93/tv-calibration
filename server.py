@@ -2855,135 +2855,122 @@ def post_next_settings(sid: str):
     return {"next_settings": prediction.to_dict()}
 
 
-@app.get("/api/adb/status")
-def adb_status(device: Optional[str] = None):
+def _adb_call(
+    fn: Callable[..., Dict[str, Any]],
+    *args: Any,
+    map_value_error: bool = False,
+    check_ok: bool = True,
+    failure_prefix: str = "ADB command failed",
+    ok_false_exempt: Optional[Callable[[Dict[str, Any]], bool]] = None,
+    **kwargs: Any,
+) -> Dict[str, Any]:
+    """Call an ``_adb`` function and map its failure modes to HTTP errors.
+
+    ``ValueError`` maps to 400 only when ``map_value_error`` is set; the
+    other endpoints historically surfaced it as a 500, so that is kept.
+    A falsy ``result["ok"]`` maps to 502 unless ``check_ok`` is off or
+    ``ok_false_exempt`` accepts the result (the push endpoint passes
+    structured ``adb failed to execute:`` results through as 200).
+    """
     try:
-        return _adb.get_adb_status(device=device)
+        result = fn(*args, **kwargs)
+    except ValueError as exc:
+        if map_value_error:
+            raise HTTPException(400, str(exc)) from exc
+        raise HTTPException(500, f"ADB error: {exc}") from exc
     except Exception as exc:
         raise HTTPException(500, f"ADB error: {exc}") from exc
+    if check_ok and not result["ok"] and not (
+        ok_false_exempt is not None and ok_false_exempt(result)
+    ):
+        raise HTTPException(
+            502, f"{failure_prefix}: {result['stderr'] or result['stdout']}"
+        )
+    return result
+
+
+@app.get("/api/adb/status")
+def adb_status(device: Optional[str] = None):
+    return _adb_call(_adb.get_adb_status, device=device, check_ok=False)
 
 
 @app.post("/api/adb/cms/push")
 def adb_cms_push(device: Optional[str] = None):
-    try:
-        result = _adb.push_cms_tool(device=device)
-    except Exception as exc:
-        raise HTTPException(500, f"ADB error: {exc}") from exc
     # Execution errors are structured results; other push failures retain 502.
-    if not result["ok"] and not (result["stderr"] or "").startswith(
-        "adb failed to execute:"
-    ):
-        raise HTTPException(502, f"Push failed: {result['stderr'] or result['stdout']}")
-    return result
+    return _adb_call(
+        _adb.push_cms_tool,
+        device=device,
+        failure_prefix="Push failed",
+        ok_false_exempt=lambda result: (result["stderr"] or "").startswith(
+            "adb failed to execute:"
+        ),
+    )
 
 
 @app.post("/api/adb/cms/set")
 def adb_cms_set(req: AdbCmsSetReq):
-    try:
-        result = _adb.set_cms_value(
-            channel=req.channel, control=req.control, value=req.value, device=req.device
-        )
-    except ValueError as exc:
-        raise HTTPException(400, str(exc)) from exc
-    except Exception as exc:
-        raise HTTPException(500, f"ADB error: {exc}") from exc
-    if not result["ok"]:
-        raise HTTPException(
-            502, f"ADB command failed: {result['stderr'] or result['stdout']}"
-        )
-    return result
+    return _adb_call(
+        _adb.set_cms_value,
+        channel=req.channel,
+        control=req.control,
+        value=req.value,
+        device=req.device,
+        map_value_error=True,
+    )
 
 
 @app.post("/api/adb/cms/adjust")
 def adb_cms_adjust(req: AdbCmsAdjustReq):
-    try:
-        result = _adb.adjust_cms_value(
-            channel=req.channel, control=req.control, delta=req.delta, device=req.device
-        )
-    except ValueError as exc:
-        raise HTTPException(400, str(exc)) from exc
-    except Exception as exc:
-        raise HTTPException(500, f"ADB error: {exc}") from exc
-    if not result["ok"]:
-        raise HTTPException(
-            502, f"ADB command failed: {result['stderr'] or result['stdout']}"
-        )
-    return result
+    return _adb_call(
+        _adb.adjust_cms_value,
+        channel=req.channel,
+        control=req.control,
+        delta=req.delta,
+        device=req.device,
+        map_value_error=True,
+    )
 
 
 @app.post("/api/adb/cms/get")
 def adb_cms_get(req: AdbCmsGetReq):
-    try:
-        result = _adb.get_cms_value(
-            channel=req.channel, control=req.control, device=req.device
-        )
-    except ValueError as exc:
-        raise HTTPException(400, str(exc)) from exc
-    except Exception as exc:
-        raise HTTPException(500, f"ADB error: {exc}") from exc
-    if not result["ok"]:
-        raise HTTPException(
-            502, f"ADB command failed: {result['stderr'] or result['stdout']}"
-        )
-    return result
+    return _adb_call(
+        _adb.get_cms_value,
+        channel=req.channel,
+        control=req.control,
+        device=req.device,
+        map_value_error=True,
+    )
 
 
 @app.get("/api/adb/cms/all")
 def adb_cms_get_all(device: Optional[str] = None):
-    try:
-        result = _adb.get_all_cms_values(device=device)
-    except Exception as exc:
-        raise HTTPException(500, f"ADB error: {exc}") from exc
-    if not result["ok"]:
-        raise HTTPException(
-            502, f"ADB command failed: {result['stderr'] or result['stdout']}"
-        )
-    return result
+    return _adb_call(_adb.get_all_cms_values, device=device)
 
 
 @app.post("/api/adb/cms/reset")
 def adb_cms_reset(device: Optional[str] = None):
-    try:
-        result = _adb.reset_cms(device=device)
-    except Exception as exc:
-        raise HTTPException(500, f"ADB error: {exc}") from exc
-    if not result["ok"]:
-        raise HTTPException(
-            502, f"ADB command failed: {result['stderr'] or result['stdout']}"
-        )
-    return result
+    return _adb_call(_adb.reset_cms, device=device)
 
 
 @app.post("/api/adb/picture/set")
 def adb_picture_set(req: AdbPictureSetReq):
-    try:
-        result = _adb.set_picture_control(
-            control=req.control, value=req.value, device=req.device
-        )
-    except ValueError as exc:
-        raise HTTPException(400, str(exc)) from exc
-    except Exception as exc:
-        raise HTTPException(500, f"ADB error: {exc}") from exc
-    if not result["ok"]:
-        raise HTTPException(
-            502, f"ADB command failed: {result['stderr'] or result['stdout']}"
-        )
-    return result
+    return _adb_call(
+        _adb.set_picture_control,
+        control=req.control,
+        value=req.value,
+        device=req.device,
+        map_value_error=True,
+    )
 
 
 @app.post("/api/adb/picture/get")
 def adb_picture_get(req: AdbPictureGetReq):
-    try:
-        result = _adb.get_picture_control(control=req.control, device=req.device)
-    except ValueError as exc:
-        raise HTTPException(400, str(exc)) from exc
-    except Exception as exc:
-        raise HTTPException(500, f"ADB error: {exc}") from exc
-    if not result["ok"]:
-        raise HTTPException(
-            502, f"ADB command failed: {result['stderr'] or result['stdout']}"
-        )
-    return result
+    return _adb_call(
+        _adb.get_picture_control,
+        control=req.control,
+        device=req.device,
+        map_value_error=True,
+    )
 
 
 _ZRO_BRIDGE_TIMEOUT = 5.0
