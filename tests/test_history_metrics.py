@@ -504,3 +504,36 @@ class TestHistoryRecomputeIsModeScoped:
         # computable CMS value, so the assertions above bite without the fix.
         computed = server_module._compute_metrics_from_session(session_id)
         assert computed["cms_avg_de"] is not None
+
+    def test_second_unfinished_same_mode_run_does_not_backfill_first_line(
+        self, client, session_id
+    ):
+        """#853: history recompute must use the stored report snapshot, not a
+        later unfinished run that reused the same session and mode."""
+        _sessions[session_id]["mode"] = "SDR"
+        _sessions[session_id]["step"] = "report"
+        _sessions[session_id]["target"] = _make_target()
+        _sessions[session_id]["pre_measurements"] = [_make_measurement()]
+        _sessions[session_id]["post_measurements"] = [_make_measurement()]
+        _sessions[session_id]["wb_measurements"] = [_make_measurement()]
+        _sessions[session_id]["gamma_measurements"] = []
+        _sessions[session_id]["cms_measurements"] = []
+        _sessions[session_id]["lum_measurements"] = []
+        _sessions[session_id]["peak_luminance"] = 200.0
+        record_session(
+            tv_key="u8g", session_id=session_id, mode="SDR", report=self._report(),
+        )
+
+        # A second SDR run in the same session leaves a CMS reading behind.
+        _sessions[session_id]["cms_measurements"] = [_make_measurement()]
+
+        resp = client.get("/api/report/history/u8g")
+        assert resp.status_code == 200
+        rows = resp.json()["sessions"]
+        sdr = next(r for r in rows if r["mode"] == "SDR" and not r["is_baseline"])
+        assert sdr["cms_avg_de"] is None
+        assert sdr["avg_de"] == 1.2
+        # Guard against a vacuous pass: the live session really can compute
+        # a CMS value, so this fails without the snapshot branch.
+        computed = server_module._compute_metrics_from_session(session_id)
+        assert computed["cms_avg_de"] is not None

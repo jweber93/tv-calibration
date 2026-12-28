@@ -561,6 +561,41 @@ class TestCompareEndpoint:
         assert data["deltas"]["post_cal_avg_de"] is None
         assert data["session_a"]["report"]["pre_cal"]["avg_de"] is None
 
+    def test_sdr_and_hdr10_in_one_session_compare_distinct_snapshots(self, client):
+        """#853: compare must address per-(session_id, mode) report snapshots."""
+        from calcore.models import HDR10_TARGET
+
+        sid = _make_session_with_measurements(client, mode="SDR")
+        _sessions[sid]["step"] = "report"
+        sdr_report = client.get(f"/api/session/{sid}/report").json()
+
+        # Switch the same session to HDR10 with a clearly different ramp.
+        _sessions[sid]["mode"] = "HDR10"
+        _sessions[sid]["target"] = HDR10_TARGET
+        for m in _sessions[sid]["post_measurements"]:
+            m.Y *= 2.0
+            m.x = 0.32
+        _sessions[sid]["peak_luminance"] = 800.0
+        hdr_report = client.get(f"/api/session/{sid}/report").json()
+        assert hdr_report["post_cal"]["avg_de"] != sdr_report["post_cal"]["avg_de"]
+
+        # Comparing SDR -> HDR10 must return each mode's own snapshot.
+        resp = client.get(
+            f"/api/report/compare?a={sid}&b={sid}&a_mode=SDR&b_mode=HDR10"
+        )
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["session_a"]["mode"] == "SDR"
+        assert data["session_b"]["mode"] == "HDR10"
+        assert data["session_a"]["report"]["post_cal"]["avg_de"] == sdr_report["post_cal"]["avg_de"]
+        assert data["session_b"]["report"]["post_cal"]["avg_de"] == hdr_report["post_cal"]["avg_de"]
+        assert data["mode_mismatch"] is True
+
+        # Asking for a mode with no snapshot falls back to the session only
+        # when it still matches; otherwise it is a clean 404.
+        resp = client.get(f"/api/report/compare?a={sid}&b={sid}&a_mode=Dolby Vision")
+        assert resp.status_code == 404
+
 
 # ── GET /api/session/{sid}/suggested-patches ──────────────────────────────────
 

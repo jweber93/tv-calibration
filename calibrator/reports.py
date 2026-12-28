@@ -151,8 +151,36 @@ def comparison_payload(
     Reports scalars for all metric fields; flags TV and mode mismatches so callers
     can surface a warning rather than crashing.
     """
-    report_a = report_payload(session_a)
-    report_b = report_payload(session_b)
+    return comparison_payload_from_reports(
+        {
+            "id": session_a.get("id", ""),
+            "date": session_a.get("created_at", ""),
+            "mode": session_a.get("mode", ""),
+            "tv_key": session_a.get("tv_key"),
+            "report": report_payload(session_a),
+        },
+        {
+            "id": session_b.get("id", ""),
+            "date": session_b.get("created_at", ""),
+            "mode": session_b.get("mode", ""),
+            "tv_key": session_b.get("tv_key"),
+            "report": report_payload(session_b),
+        },
+    )
+
+
+def comparison_payload_from_reports(
+    side_a: Dict[str, Any],
+    side_b: Dict[str, Any],
+) -> Dict[str, Any]:
+    """Compare two pre-built report payloads with their session metadata.
+
+    Each side carries ``id``, ``date``, ``mode``, ``tv_key`` and ``report`` so
+    comparisons can use a stored (session_id, mode) report snapshot instead of
+    the live session file.
+    """
+    report_a = side_a["report"]
+    report_b = side_b["report"]
 
     def _delta(val_b: Optional[float], val_a: Optional[float]) -> Optional[float]:
         if val_b is None or val_a is None:
@@ -190,25 +218,25 @@ def comparison_payload(
     }
 
     return {
-        "session_id_a": session_a.get("id", ""),
-        "session_id_b": session_b.get("id", ""),
+        "session_id_a": side_a.get("id", ""),
+        "session_id_b": side_b.get("id", ""),
         "session_a": {
-            "id": session_a.get("id", ""),
-            "date": session_a.get("created_at", ""),
-            "mode": session_a.get("mode", ""),
+            "id": side_a.get("id", ""),
+            "date": side_a.get("date", ""),
+            "mode": side_a.get("mode", ""),
             "tv": report_a["tv"],
             "report": report_a,
         },
         "session_b": {
-            "id": session_b.get("id", ""),
-            "date": session_b.get("created_at", ""),
-            "mode": session_b.get("mode", ""),
+            "id": side_b.get("id", ""),
+            "date": side_b.get("date", ""),
+            "mode": side_b.get("mode", ""),
             "tv": report_b["tv"],
             "report": report_b,
         },
         "deltas": deltas,
-        "tv_mismatch": session_a.get("tv_key") != session_b.get("tv_key"),
-        "mode_mismatch": session_a.get("mode") != session_b.get("mode"),
+        "tv_mismatch": side_a.get("tv_key") != side_b.get("tv_key"),
+        "mode_mismatch": side_a.get("mode") != side_b.get("mode"),
     }
 
 

@@ -10,7 +10,12 @@ import pytest
 from fastapi.testclient import TestClient
 
 import calibrator.file_watcher as fw
-from calibrator.history import load_baseline, load_history, record_session
+from calibrator.history import (
+    load_baseline,
+    load_history,
+    load_report_snapshot,
+    record_session,
+)
 from server import app, _sessions
 
 
@@ -191,6 +196,16 @@ class TestBaselineStaysWithItsMode:
         # Both modes keep their own history rows.
         modes = [e["mode"] for e in load_history("u8g", limit=10)]
         assert modes == ["HDR10", "SDR"]
+
+
+class TestSnapshotFailureDoesNotBlockBaseline:
+    def test_unserializable_snapshot_still_writes_baseline(self):
+        report = {"post_cal": {"avg_de": 1.0}, "extra": object()}
+        record_session("u8g", "sid-snap", "SDR", report)
+        baseline = load_baseline("u8g")
+        assert baseline is not None
+        assert baseline["session_id"] == "sid-snap"
+        assert load_report_snapshot("sid-snap", "SDR") is None
 
 
 class TestUnchangedReRecordKeepsOldDate:
