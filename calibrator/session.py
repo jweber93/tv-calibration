@@ -2779,7 +2779,6 @@ class SessionStore:
         grayscale_sessions: int,
         session_breaks: int,
         unknown_rows: int,
-        raw_rows: List,
         date_order_settled: bool = False,
     ) -> Tuple[Dict[str, Any], Dict[str, Any]]:
         """Merge *bucket_map* into the session atomically under the store RLock.
@@ -2874,7 +2873,6 @@ class SessionStore:
                 "unknown_rows": unknown_rows,
                 "duplicates_skipped": duplicates_skipped,
                 "buckets_populated": counts,
-                "raw_rows": raw_rows,
                 **measurement_time_bounds(bucket_map),
             }
             session.setdefault("zro_imports", []).append(import_meta)
@@ -2953,7 +2951,6 @@ class SessionStore:
                 grayscale_sessions=0,
                 session_breaks=0,
                 unknown_rows=0,
-                raw_rows=[],
             )
             return session["cms_measurements"][-1]
 
@@ -2999,7 +2996,6 @@ class SessionStore:
             grayscale_sessions=result.grayscale_sessions,
             session_breaks=result.session_breaks,
             unknown_rows=result.unknown_rows,
-            raw_rows=result.raw_rows,
             date_order_settled=result.date_order_settled,
         )
 
@@ -3057,5 +3053,4 @@ class SessionStore:
             grayscale_sessions=sum(1 for p in patches if p.is_grayscale),
             session_breaks=0,
             unknown_rows=getattr(patches, "unknown_rows", 0),
-            raw_rows=[],
         )
