@@ -198,49 +198,23 @@ def grayscale_levels_for_ramp(ramp_steps: int) -> List[int]:
     return list(range(0, 101, interval))
 
 
-def lim(pct: float) -> int:
-    if pct <= 0:
-        return 16
-    if pct >= 100:
-        return 235
-    return round(16 + (pct / 100.0) * (235 - 16))
-
-
-def lim10(pct: float) -> int:
-    if pct <= 0:
-        return 64
-    if pct >= 100:
-        return 940
-    return round(64 + (pct / 100.0) * (940 - 64))
-
-
-def full(pct: float) -> int:
-    if pct <= 0:
-        return 0
-    if pct >= 100:
-        return 255
-    return round(pct / 100.0 * 255)
-
-
-def full10(pct: float) -> int:
-    if pct <= 0:
-        return 0
-    if pct >= 100:
-        return 1023
-    return round(pct / 100.0 * 1023)
-
-
 def cv(pct: float, signal_range: str, code_scale: str = "8bit") -> int:
-    if code_scale == "10bit":
-        return full10(pct) if signal_range == "full" else lim10(pct)
-    return full(pct) if signal_range == "full" else lim(pct)
+    """Code value for a stimulus percentage; any range but "full" is limited."""
+    ten_bit = code_scale == "10bit" and signal_range in ("full", "limited")
+    if signal_range == "full":
+        low, high = 0, 1023 if ten_bit else 255
+    else:
+        low, high = (64, 940) if ten_bit else (16, 235)
+    return round(low + min(100.0, max(0.0, pct)) / 100.0 * (high - low))
 
 
 def cms_patches(
     signal_range: str, code_scale: str = "8bit"
 ) -> Dict[str, Tuple[int, int, int]]:
     if signal_range != "full":
-        return _cms_patch_set(940, 64) if code_scale == "10bit" else CMS_PATCHES
+        if signal_range == "limited" and code_scale == "10bit":
+            return _cms_patch_set(940, 64)
+        return CMS_PATCHES
     return _cms_patch_set(1023 if code_scale == "10bit" else 255, 0)
 
 
@@ -823,7 +797,11 @@ def deserialize_session(data: Dict[str, Any]) -> Dict[str, Any]:
         "last_accessed_at": data.get(
             "last_accessed_at", data.get("created_at", current_time)
         ),
-        "zro_imports": data.get("zro_imports", []),
+        # Sessions saved before #704 still carry the unused raw_rows list.
+        "zro_imports": [
+            {k: v for k, v in item.items() if k != "raw_rows"}
+            for item in data.get("zro_imports", [])
+        ],
         "llm_config": {
             "endpoint": data.get("llm_config", {}).get("endpoint", ""),
             "model": data.get("llm_config", {}).get("model", ""),
@@ -931,12 +909,6 @@ def recontextualize_import_result(
             nearest = min(gamma_targets, key=lambda pct: abs(stim_pct - pct))
             result.gamma_measurements.append(
                 serialize_measurement(dc_replace(m, label=f"Gamma {nearest:.0f}%"))
-            )
-
-    for row in result.raw_rows:
-        if row.get("r") == row.get("g") == row.get("b"):
-            row["stimulus_pct"] = stimulus_pct_from_code_value(
-                int(row["r"]), decode_range
             )
 
     return result

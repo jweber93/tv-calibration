@@ -244,12 +244,15 @@ export function AutocalCard({ sid, colours }) {
 
   async function handleStop() {
     if (!sid) return;
+    const runGen = runGenRef.current;
     try {
       const result = await api.autocalStop(sid);
+      // Late replies for an earlier run must not touch the current one (#860).
+      if (runGen !== runGenRef.current) return;
       if (result?.status === 'not_running' && runRequestedRef.current) {
         runRequestedRef.current = false;
         const reconciled = await reconcileHistory();
-        if (!reconciled) {
+        if (!reconciled && runGen === runGenRef.current) {
           setRunning(false);
           setWaiting(null);
           clearActiveColours();

@@ -12,7 +12,7 @@ from fastapi.testclient import TestClient
 from calcore.models import CalibrationTarget, CalMode
 from calibrator import Measurement
 import server as server_module
-from calibrator.session import latest_grayscale_pass
+from calibrator.session import deserialize_session, latest_grayscale_pass
 from server import app, _sessions
 
 # ── Fixtures ──────────────────────────────────────────────────────────────────
@@ -1507,6 +1507,16 @@ class TestZROInstructions:
         row_20 = next(m for m in meas if m["label"] == "20% Gray")
         assert row_20["invalid"] is True
         assert "Non-black patch measured at 0 nits." in row_20["warnings"]
+
+
+def test_loading_an_old_session_drops_raw_rows(client, session_id):
+    data = client.get(f"/api/session/{session_id}").json()
+    data.update(
+        tv_key="u8g",
+        tv_name="U8G",
+        zro_imports=[{"filename": "a.csv", "raw_rows": [{"r": 0}]}],
+    )
+    assert deserialize_session(data)["zro_imports"] == [{"filename": "a.csv"}]
 
 
 class TestGrayscalePassHelpers:
