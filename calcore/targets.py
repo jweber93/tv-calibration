@@ -80,9 +80,9 @@ def target_xyz_for_patch(
         raise ValueError(f"Invalid code_max: {code_max}, must be a positive integer")
 
     target_rgb = (
-        _normalize_code(patch.r_target, cfg.signal_range) / code_max,
-        _normalize_code(patch.g_target, cfg.signal_range) / code_max,
-        _normalize_code(patch.b_target, cfg.signal_range) / code_max,
+        _normalize_code(patch.r_target, cfg.signal_range, code_max) / code_max,
+        _normalize_code(patch.g_target, cfg.signal_range, code_max) / code_max,
+        _normalize_code(patch.b_target, cfg.signal_range, code_max) / code_max,
     )
     peak = measured_peak_y if measured_peak_y and measured_peak_y > 0 else 100.0
 
