@@ -134,6 +134,8 @@ class _ZROHandler(FileSystemEventHandler):
         self._timers: Dict[str, threading.Timer] = {}
         # path → mtime already imported
         self._imported: Dict[str, float] = {}
+        # path → mtime present before watching started (stale OS events)
+        self._baseline: Dict[str, float] = {}
         # paths currently being imported (prevents concurrent timers)
         self._importing: Set[str] = set()
         # paths that received a write event while an import was in-flight
@@ -150,6 +152,10 @@ class _ZROHandler(FileSystemEventHandler):
     def on_modified(self, event: FileSystemEvent) -> None:
         if not event.is_directory:
             self._schedule(event.src_path)
+
+    def set_baseline(self, baseline: Dict[str, float]) -> None:
+        """Remember pre-start files so stale OS events do not import them."""
+        self._baseline = dict(baseline)
 
     def catch_up(self, current: Dict[str, float], baseline: Dict[str, float]) -> None:
         """Schedule CSVs in *current* that are neither in *baseline* nor imported.
@@ -171,6 +177,14 @@ class _ZROHandler(FileSystemEventHandler):
             return
         if self._watched_file and os.path.abspath(src_path) != self._watched_file:
             return
+
+        baseline_mtime = self._baseline.get(os.path.abspath(src_path))
+        if baseline_mtime is not None:
+            try:
+                if os.path.getmtime(src_path) == baseline_mtime:
+                    return
+            except OSError:
+                pass
 
         with _lock:
             global _last_watch_event
@@ -576,6 +590,7 @@ class _SupervisedObserver:
     def start(self) -> None:
         """Start watching. Raises ``OSError`` if the directory cannot be watched."""
         self._baseline = _scan_csvs(self._path)
+        self._handler.set_baseline(self._baseline)
         self._attach()
         self._thread.start()
 
