@@ -69,7 +69,7 @@ Dogegen generates patterns on a Windows PC over HDMI. Select it on the Prepare p
 | Same Windows PC as Dogegen | `DOGEGEN_PATH`, or the executable path in the Dogegen card |
 | Anywhere else | `DOGEGEN_AGENT_URL`, or **Agent URL** in the card, pointing to the [Dogegen agent](../tools/dogegen-agent/README.md) |
 
-The app starts Dogegen when you choose **Start** in the card, or when you choose **Measure** and it is not running. For HDR10 it launches with a 10% window and MaxCLL 1000 by default. Change those in the card or with `DOGEGEN_WINDOW_PCT` and `DOGEGEN_MAXCLL`; for a remote agent, edit its `agent.json`. ColourSpace then connects under **Hardware → Pattern Generator → Resolve**.
+The app starts Dogegen when you choose **Start** in the card, or when you choose **Measure** and it is not running. For HDR10 it launches with a 10% window and MaxCLL 1000 by default. Change those in the card or with `DOGEGEN_WINDOW_PCT` and `DOGEGEN_MAXCLL`; for a remote agent, edit its `agent.json`. To drive Dogegen from ColourSpace, first open **Hardware Options → Network Server** in ColourSpace and choose **Connect**. Dogegen connects to it once, at launch, and does not retry.
 
 Recommended HDR10 path: ST2084 Rec.2020, 10 bpc, RGB 4:4:4 Full, a 10% window on black, Full range and the 21-step ramp.
 

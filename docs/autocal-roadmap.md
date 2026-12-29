@@ -98,8 +98,9 @@ Not being pursued. Dogegen (#630) covers direct patch control and ArgyllCMS
 (#520) covers measurement, so the loop needs neither ColourSpace nor this
 protocol. `remote_control_backend.py` remains an unimplemented stub.
 
-The one remaining piece, setting each patch's RGB before measuring in
-`/measure/sequence`, is tracked in #540 and uses the Dogegen client.
+The one remaining piece is tracked in #540: the app must set each patch through
+the Dogegen agent's `POST /patch` (#630) before measuring, both in
+`/measure/sequence` and in the Autocal loop.
 
 ---
 
@@ -110,4 +111,4 @@ The one remaining piece, setting each patch's RGB before measuring in
 2. **2a–2g** (Argyll) — unlocks the no-paid-products goal; plugs into 1a's
    `MeasurementSource`.
 3. **1f** (ADB auto-apply) — cheap add-on once the loop exists.
-4. **#540** (set each patch before measuring) — uses the Dogegen client from #630.
+4. **#540** (set each patch before measuring) — calls the Dogegen agent's `POST /patch` from #630.

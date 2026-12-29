@@ -46,8 +46,9 @@ changes.
 
 - **LightSpace Connect setup steps now match the vendor's instructions (#899).** The
   app connects to ColourSpace, not the other way round, and HDR patches come from a
-  generated video clip. The pre-calibration grayscale step also names the selected
-  pattern generator instead of always naming LightSpace Connect.
+  generated video clip; the measurement steps now say so too. The pre-calibration
+  grayscale step names the selected pattern generator. Dogegen setup now opens
+  ColourSpace's Network Server first, because Dogegen connects only once, at launch.
 
 - **The file watcher stopped for good when its folder went away (#775).** If the
   watched folder was deleted, renamed or remounted, imports ended while status

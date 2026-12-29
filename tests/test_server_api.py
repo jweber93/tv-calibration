@@ -438,9 +438,16 @@ class TestPrepareStep:
     @pytest.mark.parametrize(
         ("mode", "expected"),
         [
-            ("SDR", "enter ColourSpace's IP address"),
-            ("HDR10", "Video Generator"),
-            ("Dolby Vision", "does not document a Dolby Vision workflow"),
+            (
+                "SDR",
+                [
+                    "Hardware Options → Network Server",
+                    "enter ColourSpace's IP address",
+                    "Calibration Patches to Automatic",
+                ],
+            ),
+            ("HDR10", ["disconnected from ColourSpace", "Video Generator", "DIP Mode"]),
+            ("Dolby Vision", ["does not document a Dolby Vision workflow"]),
         ],
     )
     def test_lightspace_connect_setup_matches_vendor_docs(
@@ -448,37 +455,64 @@ class TestPrepareStep:
     ):
         """The app connects to ColourSpace, and HDR patches come from a video clip."""
         client.post(f"/api/session/{session_id}/mode", json={"mode": mode})
-        client.post(
+        resp = client.post(
             f"/api/session/{session_id}/pattern-generator",
             json={"pattern_generator": "lightspace_connect"},
         )
-        prepare = client.get(f"/api/session/{session_id}").json()["prepare_data"]
-        details = " ".join(step["detail"] for step in prepare["zro_setup_steps"])
-        assert expected in details
-        assert "Apple TV IP" not in details
-        assert "Enable HDR mode in LightSpace Connect" not in details
+        details = " ".join(step["detail"] for step in resp.json()["prepare_data"]["zro_setup_steps"])
+        for text in expected:
+            assert text in details
+        assert "Enter Apple TV IP" not in details
+        assert "Enter the IP address shown in the LightSpace Connect app" not in details
+        assert "HDR mode" not in details
+
+    @pytest.mark.parametrize("mode", ["SDR", "HDR10"])
+    def test_dogegen_setup_opens_network_server_before_launch(self, client, session_id, mode):
+        """Dogegen connects to ColourSpace once at launch and never retries."""
+        client.post(f"/api/session/{session_id}/mode", json={"mode": mode})
+        resp = client.post(
+            f"/api/session/{session_id}/pattern-generator",
+            json={"pattern_generator": "dogegen"},
+        )
+        steps = [step["step"] for step in resp.json()["prepare_data"]["zro_setup_steps"]]
+        assert steps.index("Open the ColourSpace Network Server") < steps.index("Start Dogegen")
 
     @pytest.mark.parametrize(
-        ("generator", "expected", "unexpected"),
+        "step",
+        ["pre_grayscale", "luminance", "white_balance", "gamma", "color_tuner", "post_grayscale"],
+    )
+    @pytest.mark.parametrize(
+        ("mode", "generator", "note"),
         [
-            ("dogegen", "Verify Dogegen", "LightSpace Connect"),
-            ("lightspace_connect", "Verify LightSpace Connect", "Dogegen"),
+            ("SDR", "lightspace_connect", None),
+            ("HDR10", "lightspace_connect", "Use the generated HDR video"),
+            ("Dolby Vision", "lightspace_connect", "Check the Dolby Vision badge"),
+            ("HDR10", "dogegen", None),
         ],
     )
-    def test_grayscale_step_names_selected_generator(
-        self, client, session_id, generator, expected, unexpected
+    def test_measurement_steps_match_generator_and_mode(
+        self, client, session_id, step, mode, generator, note
     ):
-        self._to_prepare(client, session_id)
+        client.post(f"/api/session/{session_id}/mode", json={"mode": mode})
         client.post(
             f"/api/session/{session_id}/pattern-generator",
             json={"pattern_generator": generator},
         )
-        resp = client.post(f"/api/session/{session_id}/prepared")
-        assert resp.status_code == 200
-        steps = resp.json()["zro_instructions"]["steps"]
-        text = " ".join(f'{step["step"]} {step["detail"]}' for step in steps)
-        assert expected in text
-        assert unexpected not in text
+        _sessions[session_id]["step"] = step
+        view = client.get(f"/api/session/{session_id}").json()
+        steps = view["zro_instructions"]["steps"]
+        notes = {"Use the generated HDR video", "Check the Dolby Vision badge"}
+        assert [x["step"] for x in steps if x["step"] in notes] == ([note] if note else [])
+        if note:
+            assert steps[0]["step"] == note
+        if step == "pre_grayscale":
+            text = " ".join(f'{x["step"]} {x["detail"]}' for x in steps)
+            if generator == "dogegen":
+                assert "Verify Dogegen" in text
+                assert "LightSpace Connect" not in text
+            else:
+                assert "listed under Connected Clients" in text
+                assert "Dogegen" not in text
 
     def test_prepare_view_hdr10_has_different_zro_setup(self, client, session_id):
         client.post(f"/api/session/{session_id}/mode", json={"mode": "HDR10"})
