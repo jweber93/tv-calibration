@@ -47,18 +47,18 @@ Passing tests are not enough for a change to what the server or UI does. Run the
 
 ## Rules from Past Bugs
 
-- Reject `nan`, `inf` and out-of-range input. Don't clamp it into range.
-- Analyse only the current phase's measurements: `get_phase_measurements` in `calibrator/utils.py`.
+- Reject non-finite measurements, and out-of-range request parameters or absolute control values. Keep the deliberate clamps (relative CMS adjustments, LLM-suggested patch codes, code-to-stimulus conversion).
+- When scoring the current step, use `get_phase_measurements` and pass `get_phase_references` to `analyze()` (both in `calibrator/utils.py`). Reports and comparisons select their own passes.
 - Write persisted state with `atomic_write_text` in `calibrator/utils.py`.
 - Validate the whole request before changing any state. Some endpoints still don't (#883).
 - A fix to one import path needs checking in the others; `tests/test_import_path_parity.py` covers part of this.
-- Don't report success when the save failed. `save_session` only logs the error today (#878).
+- A failed save must reach the user as a warning; don't raise, since the in-memory data is still usable. `save_session` only logs it today (#878).
 
 ## Read Before You Start
 
 | Before you | Read |
 | --- | --- |
-| Add an LLM query, FastAPI endpoint, frontend card or TV profile | [docs/agent-recipes.md](docs/agent-recipes.md) — copy the named reference; don't invent a new shape |
+| Add, change or review an LLM query, FastAPI endpoint, frontend card or TV profile | [docs/agent-recipes.md](docs/agent-recipes.md) — copy the named reference; don't invent a new shape |
 | Work on calibration behaviour, the session flow or hardware | [docs/calibration-domain.md](docs/calibration-domain.md) |
 | Hunt for bugs across the repo | [QE_AUDIT.md](QE_AUDIT.md) |
 
@@ -75,7 +75,7 @@ Passing tests are not enough for a change to what the server or UI does. Run the
 When I say **"give PR feedback"**, **"review this PR"**, or **"PR feedback for [number/URL]"**, execute the PR Feedback Protocol:
 - Read the full PR description and diff before commenting — no partial reviews
 - If the PR changes server or UI behaviour, follow **Verify the Running App** on both `main` and the PR head, and report both results. Read the diff before running code from an outside contributor
-- **Actionable** means the finding identifies a defect worth delaying merge over. Prioritize: 1) incorrect behavior, 2) security, 3) data loss, 4) races/concurrency, 5) missing/incorrect tests, 6) CI failures, 7) violations of documented conventions in this file
+- **Actionable** means the finding identifies a defect worth delaying merge over. Prioritize: 1) incorrect behavior, 2) security, 3) data loss, 4) races/concurrency, 5) missing/incorrect tests, 6) CI failures, 7) violations of documented conventions in this file or the docs it links to
 - **No speculation.** Only report issues you can explain from the diff or repo context. If unsure, ask a question instead of reporting a bug
 - Ignore pure style; treat style that impacts correctness/maintainability (swallowed exceptions, ignored return values, inconsistent locking, unsafe optional handling) as actionable
 - Before posting, check existing threads and skip duplicates unless adding materially new information
