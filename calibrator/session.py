@@ -2267,6 +2267,8 @@ class SessionStore:
             self.evict_expired_sessions()
             if tv_key not in TV_PROFILES:
                 raise HTTPException(400, f"Unknown TV profile: {tv_key}")
+            if sdr_peak_nits is not None and not (50 <= sdr_peak_nits <= 400):
+                raise HTTPException(400, "sdr_peak_nits must be between 50 and 400")
             sid = str(uuid.uuid4())[:8]
             tv = TV_PROFILES[tv_key]
             created_at = now().isoformat()
@@ -2329,18 +2331,21 @@ class SessionStore:
             old_mode = session.get("mode")
             # Validate before committing the new mode: a rejected request must
             # not leave the session graded against a mode it never accepted.
+            effective_peak = sdr_peak_nits
+            if effective_peak is None and mode == "SDR":
+                effective_peak = session.get("sdr_peak_nits")
             if (
                 mode == "SDR"
-                and sdr_peak_nits is not None
-                and not (50 <= sdr_peak_nits <= 400)
+                and effective_peak is not None
+                and not (50 <= effective_peak <= 400)
             ):
                 raise HTTPException(400, "sdr_peak_nits must be between 50 and 400")
             session["mode"] = mode
-            if mode == "SDR" and sdr_peak_nits is not None:
+            if mode == "SDR" and effective_peak is not None:
                 session["target"] = dc_replace(
-                    SDR_TARGET, peak_luminance_nits=sdr_peak_nits
+                    SDR_TARGET, peak_luminance_nits=effective_peak
                 )
-                session["sdr_peak_nits"] = sdr_peak_nits
+                session["sdr_peak_nits"] = effective_peak
             else:
                 session["target"] = TARGETS[mode]
                 session.setdefault("sdr_peak_nits", None)
