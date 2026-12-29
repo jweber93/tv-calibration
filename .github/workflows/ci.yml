@@ -1,6 +1,6 @@
 name: CI
 
-# Stages: Lint → Test → Scan → (Build on main/tags)
+# Stages: Parallel checks → Merge Gate → (Publish on main/tags)
 
 on:
   push:
@@ -26,17 +26,20 @@ env:
 
 # PR body checks live in pr-template.yml, which also runs when the body is edited.
 jobs:
-# ── Stage 1: Lint ─────────────────────────────────────────────────────────────
-  lint-python:
-    name: Lint / ruff
+# ── Static Analysis & Security ────────────────────────────────────────────────
+  lint-and-security:
+    name: Lint & Security
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - name: Install ruff
+      - name: Install static analysis tools
+        id: tools
         run: pip install -r .github/requirements-lint.txt
 
       - name: Run ruff check
@@ -45,33 +48,73 @@ jobs:
       # ruff format --check deferred: pre-existing codebase needs a dedicated
       # formatting pass before enforcement can be enabled here.
 
-  lint-shell:
-    name: Lint / shell + workflows
+      - name: shellcheck (all tracked shell scripts)
+        if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
+        run: git ls-files -z '*.sh' | xargs -0 shellcheck --severity=warning
+
+      - name: actionlint (workflow files)
+        if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
+        run: actionlint
+
+      - name: zizmor (workflow security)
+        if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
+        run: zizmor --offline --min-severity medium .github
+
+      - name: Run bandit (HIGH severity, fail on findings)
+        if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
+        run: |
+          if ! bandit -r calcore calibrator server.py cli.py \
+            -c pyproject.toml \
+            --severity-level high \
+            --format json \
+            --output bandit-report.json; then
+            bandit -r calcore calibrator server.py cli.py \
+              -c pyproject.toml \
+              --severity-level high
+            exit 1
+          fi
+
+      - name: Upload bandit report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bandit-report
+          path: bandit-report.json
+          retention-days: 14
+
+  # security-trivy is intentionally disabled: aquasecurity/trivy-action has had
+  # broken internal sub-action pins on recent releases (0.28, v0.30). Re-enable
+  # once a stable version is confirmed. Bandit covers security scanning for now.
+  # security-trivy: ...
+
+  secret-scan:
+    name: Security / secrets + PII
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # Full history so gitleaks scans every commit on the PR, not just the
+          # tip — a secret added and "removed" in a later commit still leaks.
+          fetch-depth: 0
 
-      - name: Install linters
-        run: pip install -r .github/requirements-lint.txt
+      - name: Scan for committed secrets (gitleaks)
+        uses: gitleaks/gitleaks-action@e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e # v3.0.0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITLEAKS_CONFIG: .gitleaks.toml
 
-      - name: shellcheck (all tracked shell scripts)
-        run: git ls-files -z '*.sh' | xargs -0 shellcheck --severity=warning
+      - name: Repo hygiene (gitignored-but-tracked files + developer paths)
+        run: bash scripts/check-repo-hygiene.sh
 
-      - name: actionlint (workflow files)
-        run: actionlint
-
-      - name: zizmor (workflow security)
-        run: zizmor --offline --min-severity medium .github
-
-# ── Stage 2: Test ─────────────────────────────────────────────────────────────
+# ── Backend Tests (includes tests/golden/) ────────────────────────────────────
   backend-tests:
     name: Backend / Python ${{ matrix.python-version }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    needs: [lint-python]
     strategy:
       fail-fast: false
       matrix:
@@ -98,17 +141,24 @@ jobs:
         run: python -m compileall calcore calibrator server.py cli.py
 
       - name: Run test suite (hardware marker excluded)
-        run: pytest -m "not hardware" -n auto --dist worksteal
+        env:
+          PYTHON_VERSION: ${{ matrix.python-version }}
+        run: |
+          if [[ "$PYTHON_VERSION" == "$PYTHON_DEFAULT" ]]; then
+            pytest -m "not hardware" -n auto --dist worksteal
+          else
+            pytest -m "not hardware" -n auto --dist worksteal --no-cov
+          fi
 
       - name: Add coverage to the job summary
-        if: always()
+        if: always() && matrix.python-version == env.PYTHON_DEFAULT
         run: |
           if [[ -f .coverage ]]; then
             coverage report --format=markdown >> "$GITHUB_STEP_SUMMARY"
           fi
 
       - name: Upload test artifacts
-        if: always()
+        if: always() && (matrix.python-version == env.PYTHON_DEFAULT || failure())
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: pytest-results-py${{ matrix.python-version }}
@@ -118,77 +168,11 @@ jobs:
             coverage.lcov
           retention-days: 14
 
-  golden-regression:
-    name: Golden Dataset Regression
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    needs: [lint-python]
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - uses: ./.github/actions/setup-python-env
-        with:
-          python-version: ${{ env.PYTHON_DEFAULT }}
-
-      - name: Run golden regression tests
-        run: pytest tests/golden/ -v --tb=short -m "not hardware" --no-cov
-
-      - name: Upload golden diff artifacts
-        if: failure()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: golden-regression-failures
-          path: tests/golden/diffs/
-          retention-days: 7
-
-  report-layout-regression:
-    name: Report Layout Regression
-    # Pinned when Playwright had no chromium build for ubuntu-latest (26.04).
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    needs: [lint-python]
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - uses: ./.github/actions/setup-python-env
-        with:
-          python-version: ${{ env.PYTHON_DEFAULT }}
-
-      - uses: ./.github/actions/setup-node-env
-        with:
-          node-version: ${{ env.NODE_DEFAULT }}
-
-      - name: Generate sample calibration report artifacts
-        run: python3 scripts/generate_sample_report_artifacts.py
-
-      - name: Install Playwright browsers
-        working-directory: frontend
-        run: npx playwright install chromium --with-deps
-
-      - name: Diff report layout against committed baseline
-        working-directory: frontend
-        run: npm run test:report-visual
-
-      - name: Upload report regression artifacts
-        if: failure() || cancelled()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: report-layout-regression
-          path: |
-            test-artifacts/report-layout/
-            frontend/playwright-report/
-            frontend/test-results/
-          retention-days: 14
-
+# ── Frontend & Playwright ─────────────────────────────────────────────────────
   frontend-checks:
     name: Frontend / Node ${{ matrix.node-version }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    needs: [lint-python]
     defaults:
       run:
         working-directory: frontend
@@ -206,6 +190,7 @@ jobs:
           node-version: ${{ matrix.node-version }}
 
       - name: Lint
+        if: matrix.node-version == env.NODE_DEFAULT
         run: npm run lint
 
       - name: Unit tests
@@ -227,112 +212,64 @@ jobs:
             exit 1
           fi
 
-  playwright-e2e:
-    name: Playwright E2E
+  playwright:
+    name: Playwright E2E & Report Layout
     # Pinned when Playwright had no chromium build for ubuntu-latest (26.04).
     runs-on: ubuntu-24.04
     timeout-minutes: 30
-    needs: [frontend-checks]
-    defaults:
-      run:
-        working-directory: frontend
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - uses: ./.github/actions/setup-node-env
-        with:
-          node-version: ${{ env.NODE_DEFAULT }}
-
-      - name: Install Playwright browsers
-        run: npx playwright install chromium --with-deps
-
-      - name: Build frontend
-        run: npm run build
-
-      - name: Run E2E tests
-        run: npm run test:e2e
-
-      - name: Upload Playwright report on failure
-        if: failure() || cancelled()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: playwright-report
-          path: |
-            frontend/playwright-report/
-            frontend/test-results/
-          retention-days: 14
-
-# ── Stage 3: Security Scan ────────────────────────────────────────────────────
-  security-bandit:
-    name: Security / bandit
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    needs: [lint-python]
-    permissions:
-      contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
       - uses: ./.github/actions/setup-python-env
+        with:
+          python-version: ${{ env.PYTHON_DEFAULT }}
 
-      - name: Run bandit (HIGH severity, fail on findings)
-        run: |
-          bandit -r calcore calibrator server.py cli.py \
-            -c pyproject.toml \
-            --severity-level high \
-            --format json \
-            --output bandit-report.json || true
-          bandit -r calcore calibrator server.py cli.py \
-            -c pyproject.toml \
-            --severity-level high
+      - uses: ./.github/actions/setup-node-env
+        with:
+          node-version: ${{ env.NODE_DEFAULT }}
 
-      - name: Upload bandit report
-        if: always()
+      - name: Install Playwright browsers
+        id: playwright-install
+        working-directory: frontend
+        run: npx playwright install chromium --with-deps
+
+      - name: Build frontend
+        working-directory: frontend
+        run: npm run build
+
+      - name: Run E2E tests
+        working-directory: frontend
+        run: npm run test:e2e
+
+      - name: Generate sample calibration report artifacts
+        if: ${{ !cancelled() && steps.playwright-install.outcome == 'success' }}
+        run: python3 scripts/generate_sample_report_artifacts.py
+
+      - name: Diff report layout against committed baseline
+        if: ${{ !cancelled() && steps.playwright-install.outcome == 'success' }}
+        working-directory: frontend
+        run: npm run test:report-visual
+
+      - name: Upload Playwright artifacts on failure
+        if: failure() || cancelled()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: bandit-report
-          path: bandit-report.json
+          name: playwright-report
+          path: |
+            test-artifacts/report-layout/
+            frontend/playwright-report/
+            frontend/playwright-report-layout/
+            frontend/test-results/
+            frontend/test-results-report/
           retention-days: 14
 
-  # security-trivy is intentionally disabled: aquasecurity/trivy-action has had
-  # broken internal sub-action pins on recent releases (0.28, v0.30). Re-enable
-  # once a stable version is confirmed. Bandit covers security scanning for now.
-  # security-trivy: ...
-
-  secret-scan:
-    name: Security / secrets + PII
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    needs: [lint-python]
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          # Full history so gitleaks scans every commit on the PR, not just the
-          # tip — a secret added and "removed" in a later commit still leaks.
-          fetch-depth: 0
-
-      - name: Scan for committed secrets (gitleaks)
-        uses: gitleaks/gitleaks-action@e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e # v3.0.0
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GITLEAKS_CONFIG: .gitleaks.toml
-
-      - name: Repo hygiene (gitignored-but-tracked files + developer paths)
-        run: bash scripts/check-repo-hygiene.sh
-
-# ── Stage 4: Docker Build Smoke Test ──────────────────────────────────────────
+# ── Docker Build Smoke Test ───────────────────────────────────────────────────
   docker-build:
     name: Docker / build
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    needs: [lint-python]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -349,7 +286,9 @@ jobs:
           load: true
           tags: tv-calibration/calcore-server:ci-${{ github.run_id }}
           cache-from: type=gha
-          cache-to: type=gha,mode=max
+          # Only update the shared GHA layer cache on main so PRs don't churn
+          # the 10GB per-repo cache quota or pay cache-export overhead.
+          cache-to: ${{ github.ref == 'refs/heads/main' && 'type=gha,mode=max' || '' }}
 
       - name: Start container
         run: |
@@ -405,7 +344,7 @@ jobs:
         if: failure()
         run: docker logs calcore-test
 
-# ── Stage 5: Publish ──────────────────────────────────────────────────────────
+# ── Publish ───────────────────────────────────────────────────────────────────
   publish:
     name: Publish image
     needs: [merge-gate]
@@ -421,14 +360,10 @@ jobs:
   merge-gate:
     name: All checks passed
     needs:
-      - lint-python
-      - lint-shell
+      - lint-and-security
       - backend-tests
-      - golden-regression
-      - report-layout-regression
       - frontend-checks
-      - playwright-e2e
-      - security-bandit
+      - playwright
       - secret-scan
       - docker-build
     runs-on: ubuntu-latest

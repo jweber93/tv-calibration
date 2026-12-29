@@ -5,9 +5,10 @@ export default defineConfig({
   fullyParallel: true,
   forbidOnly: !!process.env.CI,
   retries: process.env.CI ? 1 : 0,
+  outputDir: './test-results-report',
   reporter: process.env.CI
-    ? [['html', { open: 'never' }], ['github']]
-    : 'html',
+    ? [['html', { open: 'never', outputFolder: 'playwright-report-layout' }], ['github']]
+    : [['html', { outputFolder: 'playwright-report-layout' }]],
   use: {
     trace: 'on-first-retry',
     screenshot: 'only-on-failure',
