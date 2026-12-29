@@ -2,7 +2,7 @@
 
 ## Repo Context
 - Stack: Python / FastAPI backend, React + Vite frontend (built into `static/`), ArgyllCMS (`spotread`), LightSpace ZRO (ColourSpace), Dogegen hardware pattern generator, Docker.
-- Supported TVs are profiles in `calibrator/profiles.py` (currently Hisense U8G, TCL 7105X, LG OLED55B7A). The U8G is the reference panel; **do not assume it is the only target** — resolve model-specific behaviour through the profile, not hardcoded constants.
+- Supported TVs are profiles in `calibrator/profiles.py` (`TV_PROFILES`: Hisense U8G, TCL 7105X, LG OLED55B7A, Vizio V4K55M). The U8G is the reference panel; **do not assume it is the only target** — resolve model-specific behaviour through the profile, not hardcoded constants.
 - Reference hardware: Calibrite ColorChecker Display Plus colorimeter; Dogegen on a Windows PC (RGB Full output).
 - Two package roots: `calcore/` = pure color-science/analysis (no hardware, no FastAPI); `calibrator/` = session state, hardware I/O, reports. Keep that boundary — `calcore` must not import hardware or web modules.
 - Purpose: automated TV display calibration.
@@ -12,10 +12,10 @@
 Run these before claiming work is done; CI (`.github/workflows/ci.yml`) enforces all of them.
 
 - Backend: `pytest -m "not hardware" -n auto --dist worksteal` (CI matrix: Python 3.11 / 3.12 / 3.13). Coverage floor is **80%** across `calcore`, `calibrator` and `server.py` (`--cov-fail-under=80`); new backend code needs tests or CI fails.
-- `--strict-markers` is on. Only use markers declared in `pyproject.toml`: `hardware`, `slow`, `integration`, `flaky`. Real-device tests carry `@pytest.mark.hardware` and are excluded in CI — never make a non-hardware test depend on a live device, ZRO bridge, or colorimeter. Mock via the `tests/conftest.py` fixtures (`adb_device_found`/`adb_no_device`/`adb_silent`, `zro_bridge_up`/`zro_bridge_down`). CI sets `DOGEGEN_PATH`, `ZRO_BRIDGE_URL`, `LLM_ENDPOINT` empty so hardware/LLM paths are stubbed.
+- `--strict-markers` is on. Only use markers declared in `pyproject.toml`: `hardware`, `slow`, `integration`, `flaky`. Real-device tests carry `@pytest.mark.hardware` and are excluded in CI — never make a non-hardware test depend on a live device, ZRO bridge, or colorimeter. Mock via the `tests/conftest.py` fixtures (`adb_device_found`/`adb_no_device`/`adb_silent`, `zro_bridge_up`/`zro_bridge_down`). CI sets `DOGEGEN_PATH`, `ZRO_BRIDGE_URL`, `LITELLM_ENDPOINT`, `LITELLM_MODEL` empty so hardware/LLM paths are stubbed.
 - Tests run in parallel and in no fixed order. `tests/conftest.py` resets the `server.py` globals and the file-watcher singleton around every test; when you add module-level state to either, reset it there.
-- Prefer deterministic tests: shorten the interval under test and wait on a condition, never on a fixed sleep. Reach for `@pytest.mark.flaky` (auto-reruns 2×) only when timing genuinely can't be removed.
-- Lint: `ruff check .` (line-length 100). Only `E,F,W,B,C4,SIM` are enforced; `F401/F811/F841`, `UP`, and `I` are deliberately ignored as pre-existing debt — **do not do drive-by cleanup of ignored-rule violations.**
+- Prefer deterministic tests: shorten the interval under test and wait on a condition, never on a fixed sleep. Reach for `@pytest.mark.flaky(reruns=2, reruns_delay=1)` only when timing genuinely can't be removed.
+- Lint: `ruff check .` (line-length 100). Only `E,F,W,B,C4,SIM` are enforced; the `ignore` list in `pyproject.toml` is skipped, and `UP` and `I` are not selected, as pre-existing debt — **do not do drive-by cleanup of ignored-rule violations.**
 - `python -m compileall calcore calibrator server.py cli.py` must pass (CI compiles before testing).
 - Frontend (from `frontend/`): `npm run lint`, `npm run test:unit` (Vitest), `npm run build`, `npm run test:e2e` (Playwright). Commit rebuilt `static/` when frontend source or dependencies change; CI rebuilds it and fails on any difference.
 - Security gates: `bandit -r calcore calibrator server.py cli.py -c pyproject.toml` (HIGH severity fails the build) and `bash scripts/check-repo-hygiene.sh` (rejects tracked-but-gitignored files and developer home paths like `/Users/<name>/` or `C:\Users\<name>\`). Never commit machine-local absolute paths or `.claude/settings.local.json`.
@@ -25,8 +25,8 @@ Run these before claiming work is done; CI (`.github/workflows/ci.yml`) enforces
 Passing tests are not enough for a change to what the server or UI does. Run the app and try to break the change. Skip this for docs-only or tests-only changes.
 
 1. Work in a scratch `git worktree`, not the maintainer's checkout. `.sessions/` and `.prefs/` are written next to `server.py`, so a test run would mix with real calibration data.
-2. Start it with hardware and LLM stubbed: `DOGEGEN_PATH= ZRO_BRIDGE_URL= LLM_ENDPOINT= TVCAL_HISTORY_DIR=<scratch dir> uvicorn server:app --host 127.0.0.1 --port <free port>`
-3. Drive the normal flow over HTTP: `POST /api/session` → `/mode` (`SDR` or `HDR10`) → `/prepared` → `/import/zro` → `GET /report`. `FULL_CSV` in `tests/test_zro_import.py` is a usable export. For a UI change, also click through it in a browser.
+2. Start it with hardware and LLM stubbed: `DOGEGEN_PATH= DOGEGEN_AGENT_URL= ZRO_BRIDGE_URL= LITELLM_ENDPOINT= LITELLM_MODEL= TVCAL_HISTORY_DIR=<scratch dir> uvicorn server:app --host 127.0.0.1 --port <free port>`
+3. Drive the normal flow over HTTP: `POST /api/session` → `/mode` (`SDR`, `HDR10` or `Dolby Vision`) → `/prepared` → `/import/zro` → `GET /report`. `FULL_CSV` in `tests/test_zro_import.py` is a usable export. For a UI change, also click through it in a browser.
 4. Try to break what you changed: empty, junk and truncated files, `nan`/`inf` values, the same request twice, steps out of order, an unknown session id.
 5. After every bad input, `GET /api/session/{sid}` must still return 200. Then restart the server and check it again; bad data saved to disk survives a restart.
 6. For a bug fix, run the same steps on `main` first and confirm they fail. A check that passes on both sides proves nothing.
@@ -42,8 +42,8 @@ Passing tests are not enough for a change to what the server or UI does. Run the
 - **Limited vs full range.** Code values pass through `calcore/models.py:_normalize_code` and `AnalysisConfig.code_max` (8-bit → 255, 10-bit → 1023; limited range 16–235 / 64–940). Saturation-bucket thresholds are derived from `code_max`, not hardcoded (PRs #547/#564/#572). Preserve this whenever touching code→stimulus mapping.
 - **Firmware tone-mapping knee.** The U8G firmware tone-maps in the ~40–70% PQ range; gamma plans must guard against it (PR #570) and menu sliders can't correct it. Don't "fix" measured deviation there by changing math.
 - **ADB command safety.** `calibrator/adb_control.py:_cms_tool` rejects shell metacharacters at the adb-shell layer even though callers validate upstream (`tests/test_adb_control_injection.py`, Issue #151). Never build adb shell strings from unvalidated input.
-- **White-point mode** (hardware sessions): Warm1 for HDR, Warm2 for SDR (per `profiles.py` and the PR template checklist).
-- **Local Dimming / FALD is mode-dependent — never a single all-sessions value.** SDR: set **Off** during measurement so the backlight is stable and grayscale/gamma reads are repeatable (`profiles.py:333,867`). HDR: **leave it at the real viewing setting (usually High on the U8G)** — the panel needs FALD to reach HDR peak, and measuring with it off wouldn't represent actual viewing (`session.py:323,420`).
+- **White-point mode** (hardware sessions): the colour-temperature preset differs by TV (`Warm` or `Warm2`). Read it from the profile in `calibrator/profiles.py`.
+- **Local Dimming / FALD is mode-dependent — never a single all-sessions value.** SDR: set **Off** during measurement so the backlight is stable and grayscale/gamma reads are repeatable (the TCL and Vizio profiles list this in `DISABLE_BEFORE_CAL`; the U8G profile's `CONFIGURE_FOR_CAL` covers HDR only). HDR: **leave it at the real viewing setting (usually High on the U8G)** — the panel needs FALD to reach HDR peak, and measuring with it off wouldn't represent actual viewing (see the HDR prepare steps in `calibrator/session.py`).
 
 ## Standard Commands
 
@@ -134,7 +134,8 @@ When I say **"cleanup"**, **"branch was merged"**, or **"PR [number] merged"**, 
 ### Recipe: add an LLM query function (`calcore/llm.py`)
 
 Reference implementation: **`query_patch_optimization`** (`calcore/llm.py`). Every
-`query_*` / predict function follows the same shape.
+`query_*` / predict function that returns structured data follows the same shape
+(`query_gamut_advice` and `query_delta_summary` return prose instead).
 
 1. Define a `@dataclass` for the structured result with a `to_dict()` method (see
    `PatchOptimization`, `PassDecision`, `PredictedSettings`).
@@ -212,14 +213,14 @@ Authoritative grounding for calibration work:
 **Calibration signal chain:**
 `Dogegen (Windows PC, RGB Full)` → `HDMI` → `TV display` → `screen` → `Calibrite colorimeter` → `USB` → `ArgyllCMS (spotread)` → `LightSpace ZRO` → **TV menu slider corrections**.
 
-The output of a pass is a set of menu slider values (white-balance offsets, gains, CMS adjustments) applied manually or via `hisense-cms-controller`. The U8G has no LUT-injection API and predates Hisense AutoCal (2023+); ICC profile generation is not part of this workflow. Dogegen is a hard requirement for HDR work — software pattern generators cap at ~130–350 nits and cannot drive HDR calibration on this panel.
+The output of a pass is a set of menu slider values (white-balance offsets, gains, CMS adjustments) applied by hand, or by the built-in Autocal on the Color Tuner step (manual prompts for any profile; ADB apply on the U8G only, which needs `cms_tool.dex` from `hisense-cms-controller`). See `docs/autocal.md`. The U8G has no LUT-injection API and predates Hisense AutoCal (2023+); ICC profile generation is not part of this workflow. Dogegen is a hard requirement for HDR work — software pattern generators cap at ~130–350 nits and cannot drive HDR calibration on this panel.
 
-**Nine-step session flow** (`calibrator/session.py`, order is fixed):
-Select Mode → Prepare → Pre-Grayscale → Luminance → White Balance → Gamma → Color Tuner → Post-Grayscale → Report.
+**Ten-step session flow** (`STEPS_ORDER` in `calibrator/session.py`, order is fixed):
+Select Mode → Prepare → Pre-Grayscale → Luminance → White Balance → Gamma → Color Tuner → Post-Grayscale → Patch Optimizer (`suggested_patches`) → Report.
 
 **Key targets:**
 - ΔE2000 < 2.0 (perceptual threshold)
-- SDR: gamma 2.2 / BT.1886; HDR10: PQ (ST.2084) tracking
+- SDR: gamma 2.2 / BT.1886; HDR10 and Dolby Vision: PQ (ST.2084) tracking
 - White point: D65 (0.3127, 0.3290)
 
 **Operational constraints:**
@@ -235,5 +236,5 @@ Select Mode → Prepare → Pre-Grayscale → Luminance → White Balance → Ga
 All runtime state is file-based, auto-created, and **gitignored — never commit these** (the `check-repo-hygiene.sh` gate rejects them):
 
 - `.sessions/` — one JSON file per calibration session (`server.py:SESSION_STORE_DIR`).
-- `.calibration-history/{tv_key}/` — `sessions.jsonl` (one line per completed session, **newest at bottom**) plus `baseline.json` (first-ever session, kept as the improvement reference). `{tv_key}` derives from the TV profile; root is overridable via `TVCAL_HISTORY_DIR` (`calibrator/history.py`).
-- `.prefs/.prefs.json` — user prefs (watch path, LLM endpoint, Dogegen config, ZRO bridge URL, autocal apply mode/damping/iteration cap). Loaded at startup; env vars set initial values, the file overrides them. Written **atomically** (`.tmp` + replace, `server.py:~460`) on every UI change — preserve that pattern when adding a persisted pref. Lives inside its own `.prefs/` directory rather than being bind-mounted directly (`server.py:_PREFS_DIR`), since mounting a single host file that doesn't exist yet makes Docker create a directory in its place instead.
+- `.calibration-history/{tv_key}/` — `sessions.jsonl` (one line per completed session and mode, **newest at bottom**) plus `baseline.json` (first-ever session, kept as the improvement reference). Full report payloads are kept per session and mode under `.calibration-history/_snapshots/`. `{tv_key}` derives from the TV profile; root is overridable via `TVCAL_HISTORY_DIR` (`calibrator/history.py`).
+- `.prefs/.prefs.json` — user prefs (watch path, LLM endpoint, Dogegen config, ZRO bridge URL, autocal apply mode/damping/iteration cap). Loaded at startup; env vars set initial values, the file overrides them. Written **atomically** (`.tmp` + replace, `_save_prefs` in `server.py`) on every UI change — preserve that pattern when adding a persisted pref. Lives inside its own `.prefs/` directory rather than being bind-mounted directly (`server.py:_PREFS_DIR`), since mounting a single host file that doesn't exist yet makes Docker create a directory in its place instead.

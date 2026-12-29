@@ -82,7 +82,8 @@ jobs:
       DOGEGEN_PATH: ""
       ZRO_BRIDGE_URL: ""
       # Disable LLM calls during CI; tests that need LLM use monkeypatching.
-      LLM_ENDPOINT: ""
+      LITELLM_ENDPOINT: ""
+      LITELLM_MODEL: ""
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
