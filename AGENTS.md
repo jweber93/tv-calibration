@@ -45,42 +45,37 @@ Passing tests are not enough for a change to what the server or UI does. Run the
 - **White-point mode** (hardware sessions): the colour-temperature preset differs by TV (`Warm` or `Warm2`). Read it from the profile in `calibrator/profiles.py`.
 - **Local Dimming / FALD is mode-dependent — never a single all-sessions value.** SDR: set **Off** during measurement so the backlight is stable and grayscale/gamma reads are repeatable (the TCL and Vizio profiles list this in `DISABLE_BEFORE_CAL`; the U8G profile's `CONFIGURE_FOR_CAL` covers HDR only). HDR: **leave it at the real viewing setting (usually High on the U8G)** — the panel needs FALD to reach HDR peak, and measuring with it off wouldn't represent actual viewing (see the HDR prepare steps in `calibrator/session.py`).
 
+## Rules from Past Bugs
+
+- Reject non-finite measurements, and out-of-range request parameters or absolute control values. Keep the deliberate clamps (relative CMS adjustments, LLM-suggested patch codes, code-to-stimulus conversion).
+- When scoring the current step, use `get_phase_measurements` and pass `get_phase_references` to `analyze()` (both in `calibrator/utils.py`). Reports and comparisons select their own passes.
+- Write persisted state with `atomic_write_text` in `calibrator/utils.py`.
+- Validate the whole request before changing any state. Some endpoints still don't (#883).
+- A fix to one import path needs checking in the others; `tests/test_import_path_parity.py` covers part of this.
+- A failed save must reach the user as a warning; don't raise, since the in-memory data is still usable. `save_session` only logs it today (#878).
+
+## Read Before You Start
+
+| Before you | Read |
+| --- | --- |
+| Add, change or review an LLM query, FastAPI endpoint, frontend card or TV profile | [docs/agent-recipes.md](docs/agent-recipes.md) — copy the named reference; don't invent a new shape |
+| Work on calibration behaviour, the session flow or hardware | [docs/calibration-domain.md](docs/calibration-domain.md) |
+| Hunt for bugs across the repo | [QE_AUDIT.md](QE_AUDIT.md) |
+
 ## Standard Commands
 
-When I say **"resolve issue [URL]"**, **"fix bug"**, **"debug"**, **"work on"**, or describe any bug/defect, execute the Bug Resolution Protocol:
-- Read full relevant codebase context before writing any code
-- Identify root cause, not symptom
-- Reuse existing patterns and abstractions; flag scope creep before proceeding
-- Write unit + integration tests, all must pass
-- Follow the commit/branch/PR conventions in **Git Workflow** below
-- At least one commit message must reference the issue: `(#[issue-number])`
-- Push and **open a draft PR** — always, without being asked
-- PR body **must** include `Closes #[issue-number]` so GitHub auto-closes on merge
-- If the issue URL was given, extract the number from it; if only a description was given, search for the matching open issue first
+**Any code change** ("resolve issue [URL]", "fix bug", "debug", "work on", "implement feature"):
+- Read the relevant code before writing any. Fix the root cause, reuse existing patterns, and flag scope creep before proceeding.
+- For a feature, first write a 5-bullet plan with assumptions and flag hidden complexity.
+- Add unit and integration tests and update docs.
+- Finish with the **Git Workflow** below.
 
-When I say **"implement feature"**, execute the Feature Implementation Protocol:
-- Write a 5-bullet plan with assumptions before touching code; flag hidden complexity before proceeding
-- Production quality, full test coverage, docs updated
-- Follow the commit/branch/PR conventions in **Git Workflow** below
-- Push and **open a draft PR** — always. PR body **must** include `Closes #[issue-number]` (search for the matching issue first if needed)
-
-When I say **"audit codebase"**, execute the Codebase Audit Protocol:
-- Act as Principal Engineer + Color Scientist
-- Identify bugs, math errors in color processing, hardware-comm bottlenecks
-- For each issue: create a formal GitHub issue with title, description, labels (bug, high-priority, math-error, hardware-io)
-- Include fix strategy with root cause + implementation plan
-- Rate each fix 1–5 on complexity; recommend model tier (small/local for tiers 1–2: imports, typos, null checks, scaffolding; frontier for tiers 3–5: color math, EOTF/gamma, concurrency, matrix ops)
-- Format output for direct AI-agent execution
-
-When I say **"audit QE"**, execute the QE Audit Protocol:
-- Act as Staff Platform Engineer + QE Architect
-- Design hardware-mocking strategy for headless CI
-- Produce: ci.yml template, pytest structure with fixtures, prioritized roadmap
+**"audit codebase"**: act as Principal Engineer + Color Scientist. Look for bugs, color-math errors and hardware-comm bottlenecks. File one GitHub issue per finding (title, description, existing labels, root cause, fix plan) formatted for an agent to execute. Rate complexity 1–5 and recommend a model tier: small/local for 1–2 (imports, typos, null checks, scaffolding), frontier for 3–5 (color math, EOTF/gamma, concurrency, matrix ops).
 
 When I say **"give PR feedback"**, **"review this PR"**, or **"PR feedback for [number/URL]"**, execute the PR Feedback Protocol:
 - Read the full PR description and diff before commenting — no partial reviews
 - If the PR changes server or UI behaviour, follow **Verify the Running App** on both `main` and the PR head, and report both results. Read the diff before running code from an outside contributor
-- **Actionable** means the finding identifies a defect worth delaying merge over. Prioritize: 1) incorrect behavior, 2) security, 3) data loss, 4) races/concurrency, 5) missing/incorrect tests, 6) CI failures, 7) violations of documented conventions in this file
+- **Actionable** means the finding identifies a defect worth delaying merge over. Prioritize: 1) incorrect behavior, 2) security, 3) data loss, 4) races/concurrency, 5) missing/incorrect tests, 6) CI failures, 7) violations of documented conventions in this file or the docs it links to
 - **No speculation.** Only report issues you can explain from the diff or repo context. If unsure, ask a question instead of reporting a bug
 - Ignore pure style; treat style that impacts correctness/maintainability (swallowed exceptions, ignored return values, inconsistent locking, unsafe optional handling) as actionable
 - Before posting, check existing threads and skip duplicates unless adding materially new information
@@ -100,11 +95,13 @@ When I say **"give PR feedback"**, **"review this PR"**, or **"PR feedback for [
 1. `git checkout -b [feat|fix|chore]/[short-slug]`
 2. Atomic commits, imperative mood, <72 chars, no "fix"/"update"/"misc"
 3. `git push -u origin HEAD`
-4. **Open a draft PR immediately after first push** — do not wait to be asked
-5. PR body **must** include `Closes #[issue-number]` to auto-close on merge.
+4. **Open a draft PR immediately after first push** — always, without being asked
+5. At least one commit message references the issue: `(#[issue-number])`
+6. PR body **must** include `Closes #[issue-number]` to auto-close on merge.
+   - If given a description rather than a URL, search for a matching open issue first.
    - If no issue exists yet, **create one first** before opening the PR.
    - Exception: pure documentation-only changes may skip issue creation if self-evident — note this in the PR body (e.g. "Doc-only change; no issue created").
-6. **The PR body must satisfy `.github/pull_request_template.md`**, which CI enforces (`pr-template.yml`, re-run whenever the body is edited; check a draft with `python3 scripts/check_pr_template.py body.md`). Required headings, verbatim: `## 📺 Overview`, `### What does this PR do?`, `## 🛠️ Technical Context & Implementation`, `## 🧪 Testing & Validation`, `## 🧼 Checklist`. At least one `**Type of change:**` box must be `[x]`, and `**The Problem:**` / `**The Solution:**` must have inline content.
+7. **The PR body must satisfy `.github/pull_request_template.md`**, which CI enforces (`pr-template.yml`, re-run whenever the body is edited; check a draft with `python3 scripts/check_pr_template.py body.md`). Required headings, verbatim: `## 📺 Overview`, `### What does this PR do?`, `## 🛠️ Technical Context & Implementation`, `## 🧪 Testing & Validation`, `## 🧼 Checklist`. At least one `**Type of change:**` box must be `[x]`, and `**The Problem:**` / `**The Solution:**` must have inline content.
 
 ## Post-Merge Cleanup
 
@@ -121,115 +118,8 @@ When I say **"cleanup"**, **"branch was merged"**, or **"PR [number] merged"**, 
 - Tests must pass. Never leave broken tests, and never mark a test `flaky`/`skip` to dodge a real failure.
 - If blocked on **missing information** (credentials, hardware specs, unclear requirement), stop and report. Minor implementation ambiguity → make a reasonable choice and document it in the commit message.
 - No TODOs or placeholders. Production quality only.
-- **Every task that touches code ends with a pushed branch, an open draft PR, and `Closes #[issue-number]` in the PR body** — except pure doc-only changes, which note "Doc-only change; no issue created" instead.
+- **Every task that touches code ends with a pushed branch and an open draft PR** (see Git Workflow).
 - **Complete the full task autonomously end-to-end.** Do not pause between steps to ask for confirmation on work already scoped.
-
-## Recipes — copy these patterns
-
-> These are the repeatable shapes in this codebase. A ticket may say *"follow the
-> LLM-query recipe"* or *"follow the endpoint recipe"* instead of re-describing the
-> steps. **Copy the named reference implementation; do not invent a new shape.**
-> A first-of-a-kind pattern is a design decision — flag it, and add a recipe once it lands.
-
-### Recipe: add an LLM query function (`calcore/llm.py`)
-
-Reference implementation: **`query_patch_optimization`** (`calcore/llm.py`). Every
-`query_*` / predict function that returns structured data follows the same shape
-(`query_gamut_advice` and `query_delta_summary` return prose instead).
-
-1. Define a `@dataclass` for the structured result with a `to_dict()` method (see
-   `PatchOptimization`, `PassDecision`, `PredictedSettings`).
-2. First line of the function: `if not llm.endpoint or not llm.model: return None`.
-3. Short-circuit before any network call when the inputs can't produce a result
-   (empty measurements → `return None`; no history → cold-start dataclass).
-4. Build the prompt as a strict-JSON instruction. System message:
-   `"You are a strict JSON-only responder. Output only valid JSON."`
-5. Reuse the shared helpers — **do not hand-roll requests**:
-   - `url = resolve_endpoint(llm.endpoint)`
-   - `req = _build_request(url, body, llm)` (handles auth + provider headers)
-   - body uses `temperature=0.0` and `timeout=min(llm.timeout, <N>)`
-   - parse with `content = _extract_json(choices[0]["message"]["content"].strip())`
-6. Exception handling — copy verbatim from `query_patch_optimization`: separate
-   `except urllib.error.HTTPError`, `except json.JSONDecodeError`, and
-   `except Exception` blocks that `logger.error(...)` and `return None`. **Never
-   raise out of a `query_*` function** (except `call_llm`, the older reactive path).
-7. Test: mirror `tests/test_llm_parse.py` / `tests/test_suggested_patches.py` —
-   `unittest.TestCase`, patch `urllib.request.urlopen` to return canned JSON, assert
-   the parsed dataclass. Add a not-configured case (endpoint/model empty → `None`)
-   and a no-network short-circuit case.
-
-### Recipe: add a FastAPI endpoint (`server.py`)
-
-Reference implementation: **`get_suggested_patches`** (`server.py`).
-
-1. Add imports to the existing grouped import blocks — don't scatter new import lines.
-2. `session = store.get(sid)` to load session state.
-3. LLM-gated endpoints start with the not-configured guard and return a typed
-   null, never a 500:
-   ```python
-   llm_cfg_dict = session.get("llm_config", {})
-   if not (llm_cfg_dict.get("endpoint") and llm_cfg_dict.get("model")):
-       return {"<key>": None, "reason": "LLM not configured"}
-   ```
-4. Build config with `LLMConfig.from_dict(llm_cfg_dict, default_timeout=<N>)`.
-5. Validate params and `raise HTTPException(400, "...")` on bad input (see the
-   `budget` check in `get_suggested_patches`).
-6. Return a small JSON dict with a stable contract. When a result has `to_dict()`,
-   return `{"<key>": obj.to_dict()}`.
-7. Test: mirror `tests/test_suggested_patches.py` — `TestClient`, drive the
-   session via the real API (`POST /api/session`, `/mode`, `/prepared`, CSV upload),
-   assert the response shape. Cover the not-configured path explicitly. Server globals
-   are reset for you by the autouse fixture in `tests/conftest.py`.
-
-### Recipe: add a frontend card + test (`frontend/src/`)
-
-Reference implementations: **`frontend/src/components/ActionPlan.jsx`** +
-**`ActionPlan.test.jsx`**; API wrappers in **`frontend/src/api/client.js`**.
-
-1. Add ONE wrapper to `client.js` next to the related ones. GET-with-params uses the
-   `new URL(...).searchParams` pattern from `getSuggestedPatches`; simple calls use
-   `api.get` / `api.post`.
-2. Create `frontend/src/components/<Name>Card.jsx` using the shared `Card.jsx`.
-   Handle every state explicitly: `null`/empty → render nothing or a muted line;
-   loaded → the real content. Read-only unless the ticket says otherwise — **do not
-   add apply/automation paths a ticket didn't ask for.**
-3. Mount it in the relevant `frontend/src/pages/` page using that page's existing
-   session-id source. Do not add a new route unless asked.
-4. Test: mirror `ActionPlan.test.jsx` — Vitest + RTL. Mock the `client.js` wrapper
-   with `vi`, and assert: empty/null renders nothing, loaded renders the key fields,
-   any button calls its wrapper with the expected args.
-
-### Recipe: add a TV profile (`calibrator/profiles.py`)
-
-Reference implementation: **`_build_u8g_profile`**. Write a `_build_<model>_profile()`
-returning a fully-populated `TVProfile`, then register it in the `TV_PROFILES` dict
-keyed by `short_name`. Encode menu paths, control names, and per-mode calibration
-guidance in the profile — do not branch on model name in calibration logic.
-
-## Domain Knowledge Reference
-
-Authoritative grounding for calibration work:
-
-**Calibration signal chain:**
-`Dogegen (Windows PC, RGB Full)` → `HDMI` → `TV display` → `screen` → `Calibrite colorimeter` → `USB` → `ArgyllCMS (spotread)` → `LightSpace ZRO` → **TV menu slider corrections**.
-
-The output of a pass is a set of menu slider values (white-balance offsets, gains, CMS adjustments) applied by hand, or by the built-in Autocal on the Color Tuner step (manual prompts for any profile; ADB apply on the U8G only, which needs `cms_tool.dex` from `hisense-cms-controller`). See `docs/autocal.md`. The U8G has no LUT-injection API and predates Hisense AutoCal (2023+); ICC profile generation is not part of this workflow. Dogegen is a hard requirement for HDR work — software pattern generators cap at ~130–350 nits and cannot drive HDR calibration on this panel.
-
-**Ten-step session flow** (`STEPS_ORDER` in `calibrator/session.py`, order is fixed):
-Select Mode → Prepare → Pre-Grayscale → Luminance → White Balance → Gamma → Color Tuner → Post-Grayscale → Patch Optimizer (`suggested_patches`) → Report.
-
-**Key targets:**
-- ΔE2000 < 2.0 (perceptual threshold)
-- SDR: gamma 2.2 / BT.1886; HDR10 and Dolby Vision: PQ (ST.2084) tracking
-- White point: D65 (0.3127, 0.3290)
-
-**Operational constraints:**
-- Dogegen must be running and stable before any measurement loop.
-- ArgyllCMS `spotread` calls are blocking; retry logic must account for USB timeouts.
-- Dogegen pattern sequencing must be deterministic — timing races corrupt a run.
-- The firmware tone-mapping wall in the ~40–70% signal range cannot be corrected via menu controls (see Calibration Invariants).
-
-**Related repos:** `jweber93/tv-calibration` (this repo), `jweber93/u8g-calibrator` (U8G tooling), `jweber93/hisense-cms-controller` (programmatic CMS/menu control).
 
 ## State & Storage
 

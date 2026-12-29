@@ -152,7 +152,7 @@ Probe these hotspots:
    blocking ArgyllCMS calls, USB timeout retry logic, ADB command
    **injection** safety, file-watcher races. A hang here stalls the whole
    loop.
-6. **LLM query path** (`calcore/llm.py`): per the recipe, `query_*` functions
+6. **LLM query path** (`calcore/llm.py`): per the recipe in `docs/agent-recipes.md`, `query_*` functions
    must **never raise** — malformed/partial JSON, HTTP errors, empty
    measurements, and not-configured (`endpoint`/`model` empty → `None`) must
    all degrade gracefully, never 500.
@@ -175,7 +175,7 @@ Probe these hotspots:
    step — it renders as an overlay from `App.jsx` — but probe it the same
    way.
 3. **Loading / empty / error states**: every card must handle `null`, empty,
-   loading, and error explicitly (per the Card recipe). Look for cards that
+   loading, and error explicitly (per the Card recipe in `docs/agent-recipes.md`). Look for cards that
    crash or render stale data when the API returns `null`/error.
 4. **Charts** (`charts/`): CIE scatter, gamma, dE overlays with missing
    points, single-point datasets, out-of-gamut values, NaN — no silent
@@ -266,8 +266,7 @@ Evidence) finding as its own GitHub issue:
 ---
 
 > **Related protocols.** This document is the canonical **bug-hunting**
-> procedure. `AGENTS.md`'s `audit QE` trigger is complementary — *test
-> infrastructure* (CI, hardware mocking, fixtures) — and this doc defers to
+> procedure. It defers to
 > AGENTS.md § Calibration Invariants as the invariant source. The doc lives in
 > the repo, but the **codebase-memory** and **requesting-code-review** tools
 > it references are personal Hermes skills/MCP, not vendored here — neither
