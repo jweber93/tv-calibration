@@ -37,7 +37,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
 
 _MAX_UPLOAD_BYTES = 10 * 1024 * 1024  # 10 MB limit for CSV uploads
-from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, field_validator
 
@@ -286,6 +286,26 @@ app.add_middleware(
     allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
     allow_headers=["Content-Type", "Authorization"],
 )
+
+
+def _origin_allowed_for_host(origin: str, host: str) -> bool:
+    normalized = origin.rstrip("/")
+    if normalized in _cors_origins:
+        return True
+    parsed = urlparse(normalized)
+    return bool(parsed.netloc) and parsed.netloc.lower() == (host or "").lower()
+
+
+@app.middleware("http")
+async def reject_cross_site_state_changes(request: Request, call_next):
+    """Block cross-site POST/DELETE before a handler can run (#877)."""
+    if request.method in ("POST", "DELETE"):
+        origin = request.headers.get("origin")
+        if origin and not _origin_allowed_for_host(origin, request.headers.get("host", "")):
+            return JSONResponse(
+                status_code=403, content={"detail": "Cross-origin request rejected"}
+            )
+    return await call_next(request)
 
 
 SESSION_STORE_DIR = Path(__file__).parent / ".sessions"
