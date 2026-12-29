@@ -19,7 +19,7 @@ git clone https://github.com/<you>/tv-calibration.git
 cd tv-calibration
 python -m venv .venv
 source .venv/bin/activate        # Windows: .venv\Scripts\activate
-pip install -r requirements.txt
+pip install -r requirements-dev.txt
 uvicorn server:app --reload --port 8000
 ```
 

@@ -1,6 +1,6 @@
 name: Setup Python Environment
 description: >
-  Configure Python with pip cache and install requirements.txt.
+  Configure Python with pip cache and install requirements-dev.txt.
   Requires actions/checkout to have run before this action is called.
 
 inputs:
@@ -16,7 +16,10 @@ runs:
       with:
         python-version: ${{ inputs.python-version }}
         cache: pip
+        cache-dependency-path: |
+          requirements.txt
+          requirements-dev.txt
 
     - name: Install dependencies
       shell: bash
-      run: pip install -r requirements.txt
+      run: pip install -r requirements-dev.txt
