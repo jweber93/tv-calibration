@@ -44,6 +44,11 @@ changes.
 
 ### Fixed
 
+- **LightSpace Connect setup steps now match the vendor's instructions (#899).** The
+  app connects to ColourSpace, not the other way round, and HDR patches come from a
+  generated video clip. The pre-calibration grayscale step also names the selected
+  pattern generator instead of always naming LightSpace Connect.
+
 - **The file watcher stopped for good when its folder went away (#775).** If the
   watched folder was deleted, renamed or remounted, imports ended while status
   still said `watching: true`. The watch now recovers by itself and imports
@@ -138,8 +143,8 @@ changes.
 
 - **Direct-drive Dogegen — no ColourSpace required.** The
   [Dogegen Companion Agent](tools/dogegen-agent/README.md) can now push an
-  arbitrary RGB patch straight to Dogegen over Light Illusion's public
-  "Resolve" pattern protocol (the same one ColourSpace uses), via a new
+  arbitrary RGB patch straight to Dogegen over the Light
+  Illusion Network Protocol (which Dogegen calls "Resolve"), via a new
   `POST /patch` endpoint — previously the agent could only start/stop
   Dogegen and left patch sequencing to ColourSpace. Combined with the
   ArgyllCMS direct-meter backend (#520), the app can own pattern → measure

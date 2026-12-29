@@ -435,6 +435,51 @@ class TestPrepareStep:
         assert "High" in local_dimming["value"]
         assert "Off only" in local_dimming["value"]
 
+    @pytest.mark.parametrize(
+        ("mode", "expected"),
+        [
+            ("SDR", "enter ColourSpace's IP address"),
+            ("HDR10", "Video Generator"),
+            ("Dolby Vision", "does not document a Dolby Vision workflow"),
+        ],
+    )
+    def test_lightspace_connect_setup_matches_vendor_docs(
+        self, client, session_id, mode, expected
+    ):
+        """The app connects to ColourSpace, and HDR patches come from a video clip."""
+        client.post(f"/api/session/{session_id}/mode", json={"mode": mode})
+        client.post(
+            f"/api/session/{session_id}/pattern-generator",
+            json={"pattern_generator": "lightspace_connect"},
+        )
+        prepare = client.get(f"/api/session/{session_id}").json()["prepare_data"]
+        details = " ".join(step["detail"] for step in prepare["zro_setup_steps"])
+        assert expected in details
+        assert "Apple TV IP" not in details
+        assert "Enable HDR mode in LightSpace Connect" not in details
+
+    @pytest.mark.parametrize(
+        ("generator", "expected", "unexpected"),
+        [
+            ("dogegen", "Verify Dogegen", "LightSpace Connect"),
+            ("lightspace_connect", "Verify LightSpace Connect", "Dogegen"),
+        ],
+    )
+    def test_grayscale_step_names_selected_generator(
+        self, client, session_id, generator, expected, unexpected
+    ):
+        self._to_prepare(client, session_id)
+        client.post(
+            f"/api/session/{session_id}/pattern-generator",
+            json={"pattern_generator": generator},
+        )
+        resp = client.post(f"/api/session/{session_id}/prepared")
+        assert resp.status_code == 200
+        steps = resp.json()["zro_instructions"]["steps"]
+        text = " ".join(f'{step["step"]} {step["detail"]}' for step in steps)
+        assert expected in text
+        assert unexpected not in text
+
     def test_prepare_view_hdr10_has_different_zro_setup(self, client, session_id):
         client.post(f"/api/session/{session_id}/mode", json={"mode": "HDR10"})
         resp = client.get(f"/api/session/{session_id}")

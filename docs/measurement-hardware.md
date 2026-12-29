@@ -80,7 +80,7 @@ The agent can also display a single RGB patch without ColourSpace, through its [
 
 ## LightSpace Connect
 
-LightSpace Connect shows patterns on an Apple TV and is driven by ColourSpace over the network. The tier you select in the app decides which ramps are available:
+[LightSpace Connect](https://lightillusion.com/lightspace_connect.html), developed by Caplaz, shows patterns on an Apple TV. For SDR, the app connects to ColourSpace's **Network Server** and ColourSpace sends each patch. For HDR, the app generates a patch video that you play in sync with ColourSpace's DIP Mode; the video generator is a separate in-app purchase. The tier you select in the app decides which ramps are available:
 
 | Tier | Patch limit | Ramps |
 | --- | --- | --- |
