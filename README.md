@@ -239,6 +239,8 @@ Contributions are welcome, and you don't need a TV or a meter for most of them. 
 
 [MIT](LICENSE)
 
+**AI training:** The author asks that this repository not be used to train machine learning models. This is a request, not a modification of the MIT License.
+
 <div align="center">
 
 <a href="#readme-top">↑ Back to top</a>
