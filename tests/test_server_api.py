@@ -2656,6 +2656,42 @@ def test_cors_blocks_credentials_on_unknown_origin(client):
     assert resp.headers.get("access-control-allow-origin") != "http://evil.example.com"
 
 
+# ── Cross-site POST/DELETE rejection (#877) ───────────────────────────────────
+
+
+def test_cross_site_post_with_foreign_origin_is_rejected(client):
+    before = len(_sessions)
+    resp = client.post(
+        "/api/session",
+        json={"tv_key": "u8g"},
+        headers={"Origin": "http://evil.example.com"},
+    )
+    assert resp.status_code == 403
+    assert len(_sessions) == before
+
+
+def test_cross_site_delete_with_foreign_origin_is_rejected(client, session_id):
+    resp = client.delete(
+        f"/api/session/{session_id}",
+        headers={"Origin": "http://evil.example.com"},
+    )
+    assert resp.status_code == 403
+    assert session_id in _sessions
+
+
+def test_post_allows_same_origin_allowlisted_missing_and_lan_host(client):
+    for headers in (
+        {},
+        {"Origin": "http://testserver"},
+        {"Origin": "http://localhost:5173"},
+        {"Host": "192.168.1.50:8000", "Origin": "http://192.168.1.50:8000"},
+    ):
+        resp = client.post(
+            "/api/session", json={"tv_key": "u8g"}, headers=headers
+        )
+        assert resp.status_code == 200, headers
+
+
 # ── Bug fix: #220 improvement_pct with zero post ΔE ────────────────
 
 class TestImprovementPercentZeroDeltaE:

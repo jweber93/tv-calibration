@@ -9,6 +9,8 @@ changes.
 
 ### Changed
 
+- **`python server.py` now listens on loopback only and no longer auto-reloads (#880).**
+  Use `uvicorn server:app --host 0.0.0.0` to opt in to LAN access on a trusted network.
 - **TV-specific guidance comes from the profile (#894).** `TVProfile` has two new
   fields, `gamma_point_control` and `supports_adb_cms`, which replace checks for the
   U8G in the guidance code. U8G gamma advice now starts with the full TV name, and

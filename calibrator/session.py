@@ -1459,6 +1459,95 @@ def set_grayscale_bucket(
             session["merged_grayscale_buckets"] = [k for k in current if k != key]
 
 
+_APPEND_MODE_BUCKETS = (
+    "wb_measurements",
+    "gamma_measurements",
+    "cms_measurements",
+    "lum_measurements",
+)
+
+
+def merge_measurement_buckets(
+    session: Dict[str, Any],
+    bucket_map: Dict[str, List[Dict[str, Any]]],
+    *,
+    deserializer: Optional[Callable[[Dict[str, Any]], Any]] = None,
+    date_order_settled: bool = False,
+    count_unchanged_grayscale: bool = False,
+) -> Tuple[Dict[str, int], int, int]:
+    """Merge one parsed export's buckets into *session* (#887).
+
+    Shared by the manual upload path and the watch-folder path so the same
+    CSV produces the same buckets in both places. Returns
+    ``(counts, duplicates_skipped, date_updates)``.
+    """
+
+    def _decode(item: Dict[str, Any]) -> Any:
+        return deserializer(item) if deserializer is not None else item
+
+    counts: Dict[str, int] = {}
+    duplicates_skipped = 0
+    date_updates = 0
+    gray_levels = grayscale_levels_for_ramp(
+        session.get("grayscale_ramp_steps", 11)
+    )
+    signal_range = session.get("signal_range", "auto")
+    code_scale = session.get("code_scale", "8bit")
+    for key, meas_dicts in bucket_map.items():
+        if key in ("pre_measurements", "post_measurements"):
+            candidate = [_decode(item) for item in meas_dicts]
+            if not candidate:
+                continue
+            existing = session.setdefault(key, [])
+            merged, did_merge = merge_grayscale_measurements(
+                existing,
+                candidate,
+                gray_levels,
+                signal_range=signal_range,
+                code_scale=code_scale,
+                already_merged=key in (session.get("merged_grayscale_buckets") or ()),
+            )
+            existing_signatures = [
+                _measurement_signature(measurement) for measurement in existing
+            ]
+            merged_signatures = [
+                _measurement_signature(measurement) for measurement in merged
+            ]
+            if merged_signatures != existing_signatures or count_unchanged_grayscale:
+                set_grayscale_bucket(session, key, merged, did_merge)
+                counts[key] = len(candidate)
+            continue
+
+        if key in _APPEND_MODE_BUCKETS:
+            measurements = session.setdefault(key, [])
+            existing_signatures = {
+                _measurement_signature(measurement) for measurement in measurements
+            }
+            appended = 0
+            for item in meas_dicts:
+                was_appended, duplicate, date_updated = _merge_measurement(
+                    measurements,
+                    _decode(item),
+                    existing_signatures,
+                    date_order_settled=date_order_settled,
+                )
+                if duplicate:
+                    duplicates_skipped += 1
+                if date_updated:
+                    date_updates += 1
+                if was_appended:
+                    appended += 1
+            if appended:
+                counts[key] = appended
+            continue
+
+        for item in meas_dicts:
+            session[key].append(_decode(item))
+        if meas_dicts:
+            counts[key] = len(meas_dicts)
+
+    return counts, duplicates_skipped, date_updates
+
 def _latest_contiguous(
     measurements: List[Measurement],
     max_count: Optional[int] = None,
@@ -2267,6 +2356,8 @@ class SessionStore:
             self.evict_expired_sessions()
             if tv_key not in TV_PROFILES:
                 raise HTTPException(400, f"Unknown TV profile: {tv_key}")
+            if sdr_peak_nits is not None and not (50 <= sdr_peak_nits <= 400):
+                raise HTTPException(400, "sdr_peak_nits must be between 50 and 400")
             sid = str(uuid.uuid4())[:8]
             tv = TV_PROFILES[tv_key]
             created_at = now().isoformat()
@@ -2329,18 +2420,21 @@ class SessionStore:
             old_mode = session.get("mode")
             # Validate before committing the new mode: a rejected request must
             # not leave the session graded against a mode it never accepted.
+            effective_peak = sdr_peak_nits
+            if effective_peak is None and mode == "SDR":
+                effective_peak = session.get("sdr_peak_nits")
             if (
                 mode == "SDR"
-                and sdr_peak_nits is not None
-                and not (50 <= sdr_peak_nits <= 400)
+                and effective_peak is not None
+                and not (50 <= effective_peak <= 400)
             ):
                 raise HTTPException(400, "sdr_peak_nits must be between 50 and 400")
             session["mode"] = mode
-            if mode == "SDR" and sdr_peak_nits is not None:
+            if mode == "SDR" and effective_peak is not None:
                 session["target"] = dc_replace(
-                    SDR_TARGET, peak_luminance_nits=sdr_peak_nits
+                    SDR_TARGET, peak_luminance_nits=effective_peak
                 )
-                session["sdr_peak_nits"] = sdr_peak_nits
+                session["sdr_peak_nits"] = effective_peak
             else:
                 session["target"] = TARGETS[mode]
                 session.setdefault("sdr_peak_nits", None)
@@ -2821,55 +2915,13 @@ class SessionStore:
                 raise HTTPException(
                     400, "Select a calibration mode before importing measurements."
                 )
-            counts: Dict[str, int] = {}
-            duplicates_skipped = 0
-            # Buckets that accumulate measurements across imports (not cleared per step)
-            append_mode_buckets = {"wb_measurements", "gamma_measurements", "cms_measurements", "lum_measurements"}
-            gray_levels = grayscale_levels_for_ramp(
-                session.get("grayscale_ramp_steps", 11)
+            counts, duplicates_skipped, _ = merge_measurement_buckets(
+                session,
+                bucket_map,
+                deserializer=deserialize_measurement,
+                date_order_settled=date_order_settled,
+                count_unchanged_grayscale=True,
             )
-            signal_range = session.get("signal_range", "auto")
-            code_scale = session.get("code_scale", "8bit")
-            for key, meas_dicts in bucket_map.items():
-                if key in ("pre_measurements", "post_measurements"):
-                    if not meas_dicts:
-                        continue
-                    incoming = [deserialize_measurement(item) for item in meas_dicts]
-                    merged, did_merge = merge_grayscale_measurements(
-                        session.get(key) or [],
-                        incoming,
-                        gray_levels,
-                        signal_range=signal_range,
-                        code_scale=code_scale,
-                        already_merged=key in (session.get("merged_grayscale_buckets") or ()),
-                    )
-                    set_grayscale_bucket(session, key, merged, did_merge)
-                    counts[key] = len(incoming)
-                elif key in append_mode_buckets:
-                    measurements = session.setdefault(key, [])
-                    existing_signatures = {
-                        _measurement_signature(m) for m in measurements
-                    }
-                    appended = 0
-                    for item in meas_dicts:
-                        measurement = deserialize_measurement(item)
-                        was_appended, duplicate, _ = _merge_measurement(
-                            measurements,
-                            measurement,
-                            existing_signatures,
-                            date_order_settled=date_order_settled,
-                        )
-                        if duplicate:
-                            duplicates_skipped += 1
-                        if was_appended:
-                            appended += 1
-                    if appended:
-                        counts[key] = appended
-                else:
-                    for item in meas_dicts:
-                        session[key].append(deserialize_measurement(item))
-                    if meas_dicts:
-                        counts[key] = len(meas_dicts)
             # Only re-derive peak_luminance from a measurement *this* import
             # actually placed in lum_measurements — matching
             # file_watcher._do_import_file's existing counts.get(...) gate —
