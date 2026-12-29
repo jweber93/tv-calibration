@@ -1596,6 +1596,12 @@ def jump_to_step(sid: str, req: JumpToStepReq):
 @app.post("/api/session/{sid}/llm/configure")
 def configure_llm(sid: str, req: LlmConfigureReq):
     session = store.get(sid)
+    # Validate every field before changing live state, so a rejected request
+    # leaves the session and saved preferences untouched.
+    if req.temperature is not None and not (0.0 <= req.temperature <= 2.0):
+        raise HTTPException(400, "temperature must be between 0.0 and 2.0")
+    if req.timeout is not None and req.timeout <= 0:
+        raise HTTPException(400, "timeout must be greater than 0")
     llm_cfg = session.setdefault(
         "llm_config",
         {
@@ -1615,12 +1621,8 @@ def configure_llm(sid: str, req: LlmConfigureReq):
     if req.api_key is not None:
         llm_cfg["api_key"] = req.api_key
     if req.temperature is not None:
-        if not (0.0 <= req.temperature <= 2.0):
-            raise HTTPException(400, "temperature must be between 0.0 and 2.0")
         llm_cfg["temperature"] = req.temperature
     if req.timeout is not None:
-        if req.timeout <= 0:
-            raise HTTPException(400, "timeout must be greater than 0")
         llm_cfg["timeout"] = req.timeout
 
     configured = bool(llm_cfg.get("endpoint") and llm_cfg.get("model"))
@@ -3174,14 +3176,29 @@ def get_prefs():
 
 @app.post("/api/prefs")
 def save_prefs_endpoint(req: PrefsReq):
+    # Validate every field before applying, so a rejected request does not
+    # leave earlier fields changed in live state.
+    if req.signal_range is not None and req.signal_range not in ("full", "limited"):
+        raise HTTPException(400, "signal_range must be 'full' or 'limited'")
+    if req.code_scale is not None and req.code_scale not in ("8bit", "10bit"):
+        raise HTTPException(400, "code_scale must be '8bit' or '10bit'")
+    if req.autocal_apply_mode is not None and req.autocal_apply_mode not in ("manual", "adb"):
+        raise HTTPException(400, "autocal_apply_mode must be 'manual' or 'adb'")
+    if req.autocal_damping is not None and not (0.0 < req.autocal_damping <= 1.0):
+        raise HTTPException(400, "autocal_damping must be in (0, 1]")
+    if req.autocal_max_iterations is not None and not (1 <= req.autocal_max_iterations <= 50):
+        raise HTTPException(400, "autocal_max_iterations must be between 1 and 50")
+    if req.autocal_bridge_timeout is not None and not (1.0 <= req.autocal_bridge_timeout <= 120.0):
+        raise HTTPException(400, "autocal_bridge_timeout must be between 1 and 120 seconds")
+    if req.autocal_bridge_poll_interval is not None and not (
+        0.05 <= req.autocal_bridge_poll_interval <= 5.0
+    ):
+        raise HTTPException(400, "autocal_bridge_poll_interval must be between 0.05 and 5 seconds")
+
     sd = _prefs["session_defaults"]
     if req.signal_range is not None:
-        if req.signal_range not in ("full", "limited"):
-            raise HTTPException(400, "signal_range must be 'full' or 'limited'")
         sd["signal_range"] = req.signal_range
     if req.code_scale is not None:
-        if req.code_scale not in ("8bit", "10bit"):
-            raise HTTPException(400, "code_scale must be '8bit' or '10bit'")
         sd["code_scale"] = req.code_scale
     if req.pattern_generator is not None:
         sd["pattern_generator"] = req.pattern_generator
@@ -3195,26 +3212,16 @@ def save_prefs_endpoint(req: PrefsReq):
         _prefs["watch_folder"] = req.watch_folder.strip()
     autocal_prefs = _prefs.setdefault("autocal", dict(_AUTOCAL_DEFAULTS))
     if req.autocal_apply_mode is not None:
-        if req.autocal_apply_mode not in ("manual", "adb"):
-            raise HTTPException(400, "autocal_apply_mode must be 'manual' or 'adb'")
         autocal_prefs["apply_mode"] = req.autocal_apply_mode
     if req.autocal_damping is not None:
-        if not (0.0 < req.autocal_damping <= 1.0):
-            raise HTTPException(400, "autocal_damping must be in (0, 1]")
         autocal_prefs["damping"] = req.autocal_damping
     if req.autocal_max_iterations is not None:
-        if not (1 <= req.autocal_max_iterations <= 50):
-            raise HTTPException(400, "autocal_max_iterations must be between 1 and 50")
         autocal_prefs["max_iterations"] = req.autocal_max_iterations
     if req.autocal_skip_stalled_controls is not None:
         autocal_prefs["skip_stalled_controls"] = req.autocal_skip_stalled_controls
     if req.autocal_bridge_timeout is not None:
-        if not (1.0 <= req.autocal_bridge_timeout <= 120.0):
-            raise HTTPException(400, "autocal_bridge_timeout must be between 1 and 120 seconds")
         autocal_prefs["bridge_timeout"] = req.autocal_bridge_timeout
     if req.autocal_bridge_poll_interval is not None:
-        if not (0.05 <= req.autocal_bridge_poll_interval <= 5.0):
-            raise HTTPException(400, "autocal_bridge_poll_interval must be between 0.05 and 5 seconds")
         autocal_prefs["bridge_poll_interval"] = req.autocal_bridge_poll_interval
     _save_prefs()
     return {"ok": True, **get_prefs()}
