@@ -27,7 +27,7 @@ from typing import Optional
 import uvicorn
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
-from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 
 logging.basicConfig(
     level=logging.INFO,
@@ -121,13 +121,15 @@ def load_config(path: Optional[Path] = None) -> dict:
 
 app = FastAPI(title="ZRO Bridge", version="1.0")
 
-# Allow the Calibration Helper (different origin) to call us.
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_methods=["GET", "POST"],
-    allow_headers=["*"],
-)
+
+@app.middleware("http")
+async def reject_cross_origin(request: Request, call_next):
+    """The backend calls this bridge server-to-server and sends no Origin."""
+    if request.headers.get("origin"):
+        return JSONResponse(
+            status_code=403, content={"detail": "Cross-origin requests are not allowed"}
+        )
+    return await call_next(request)
 
 
 @app.get("/status")
