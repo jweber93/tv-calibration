@@ -2,7 +2,7 @@
 
 Act as a **Staff QE Architect + Color Scientist**. Your goal is a calibration
 process that is **fast, deterministic, and error-free** end to end:
-Dogegen → U8G → Calibrite → ArgyllCMS → ZRO → TV menu sliders.
+pattern generator → TV → meter → ColourSpace ZRO or ArgyllCMS → TV menu sliders.
 
 Hunt for **real defects** in both the FastAPI backend and the React frontend.
 Do not propose features or refactors.
@@ -18,82 +18,38 @@ Do not propose features or refactors.
 - **Do not report possible bugs that lack a concrete execution path.** No
   "this could cause…", "this may happen…", or speculative findings. If you
   cannot show how execution reaches the defect, do not report it.
-- **Graph evidence is a lead, not proof.** A `trace_path` or `search_graph`
-  hit that you have not confirmed by reading the exact source lines is
-  **Needs Evidence**, not a confirmed finding. See *Tools* below.
+- **Tool output is a lead, not proof.** A call-graph hit that you have not
+  confirmed by reading the exact source lines is **Needs Evidence**, not a
+  confirmed finding.
 - **Stop after 20 confirmed findings, or when no additional High-confidence
   defects remain** — whichever comes first. Do not pad the report.
 - Rank findings by impact on a real calibration run. A wrong dE2000 or an
   inverted slider correction is worse than a cosmetic UI glitch.
 
-## Tools — codebase-memory graph (optional; codebase-memory skill)
+## Tools
 
-The codebase-memory MCP server (a personal Hermes skill, not vendored in this
-repo) can hold a knowledge graph of this checkout — call graph, HTTP hops,
-data flow — for a fraction of the tokens of repo-wide grep. Check it exists
-before planning around it (a `list_projects` call, or just try a tool). If it
-is unavailable, **fall back to `rg` over the tree plus source reading; the
-Phase 3 reachability requirement is unchanged — only the tool that satisfies
-it differs.** Do not treat graph output as proof either way (Freshness rule
-below).
+Use `rg` and read the source. A code-graph or call-hierarchy tool can help if you
+have one, but nothing here requires it. Its output is a lead: confirm every hop by
+reading the cited lines, and re-index after a rebase or checkout.
 
-**Preflight (every run, when the server is configured).**
-1. `list_projects` / `index_status` — resolve the project id at runtime
-   (do not hardcode it; it encodes the checkout path), confirm the index is
-   `ready`, and read the coverage report. Treat any file flagged
-   `parse_partial` or `skipped` as unreliable for graph results.
-2. Before relying on graph output for any file, call `check_index_coverage`
-   with that path. `indexed_no_recorded_gap` is best-effort, not a
-   completeness guarantee.
-
-**Phase 1 (map architecture).** `get_architecture` with
-`aspects:["structure","routes","hotspots","clusters"]`. Clusters run Leiden
-community detection over the call graph — the de-facto modules — which is how
-you detect a `calcore` module importing hardware/web code (package-boundary
-invariant, AGENTS.md).
-
-**Phase 2 (entry points).** `search_graph(label="Route", ...)` and
-`query_graph` with Cypher `HTTP_CALLS`/`DATA_FLOWS` patterns to enumerate
-routes and the CSV/ZRO → analysis → correction math → API → UI data path.
-Gotchas: `search_graph(relationship="HTTP_CALLS")` filters by node *degree* —
-go through `query_graph` for actual edge lists; `query_graph` has a 100k-row
-ceiling — always `LIMIT`.
-
-**Phase 3 (reachability oracle).** For every candidate defect,
-`trace_path(function_name=…, direction="both", depth=3)` from the suspect
-function. If the inbound direction dead-ends at no live entry point, or the
-path only exists via heuristic (not `lsp`) resolvers — downgrade to **Needs
-Evidence**. `include_evidence=true` shows the resolver per hop; use it when
-the call chain decides a finding.
-
-**Incremental mode.** When a `git diff` is the scope (post-merge sweeps,
-mid-branch reviews), start with `detect_changes()` to map the diff to its
-blast radius and probe only the affected symbols. Full-repo sweeps are the
-exception, not the default.
-
-**Freshness rule.** The index goes stale as the repo changes. After a
-rebase/checkout, re-check `index_status` before trusting a trace, and always
-read the cited lines before writing the finding. Treat a graph hop the way
-you treat "this could cause…" speculation — neither is evidence until
-confirmed from source.
+When the scope is a `git diff`, probe only the code it affects. Full-repo sweeps are
+the exception.
 
 ---
 
 ## Phased workflow — do not skip ahead
 
 **Phase 1 — Map architecture.** Build an internal model of the modules, the
-calibration signal chain, and how state flows (use `get_architecture` if the
-graph is configured; see Tools). **Report no defects in this phase.**
+calibration signal chain, and how state flows. **Report no defects in this phase.**
 
 **Phase 2 — Identify executable calibration code paths.** Enumerate the real
 entry points and the paths data takes through them (CSV/ZRO import → analysis
 → correction math → API → UI). Do not assume the phase list or route list
-below is complete — enumerate routes from `server.py` (via the graph where
-available), not by memory.
+below is complete — enumerate routes from `server.py`, not by memory.
 
 **Phase 3 — Trace each path against the invariants below.** For every candidate
 defect, walk the execution from entry point to the defect and confirm it is
-reachable with concrete inputs/state (trace + source read, per Tools). A
+reachable with concrete inputs/state by reading the source. A
 finding that cannot be traced here does not get reported.
 
 **Phase 4 — Produce findings.** Report **only** defects confirmed in Phase 3.
@@ -140,8 +96,8 @@ Probe these hotspots:
    XYZ-vs-xyY ambiguity, short/truncated rows, subsecond timestamps,
    multiple grayscale passes, dedup/merge correctness. Off-by-one in pass
    boundaries silently corrupts a run.
-4. **FastAPI concurrency & lifecycle** (`server.py` — 3.4k+ lines, navigate
-   it via the route graph rather than top-to-bottom reading —
+4. **FastAPI concurrency & lifecycle** (`server.py` — large, so navigate
+   it route by route rather than top to bottom —
    `calibrator/session.py`): mutable default arguments, cached **mutable**
    state shared across requests (sessions returned by reference and mutated
    concurrently), async/sync misuse (blocking calls in async handlers),
@@ -186,10 +142,6 @@ Probe these hotspots:
    mocked calibration run completes, and an interrupted/retried run recovers
    correctly.
 
-> Caveat (graph mode only): JS/JSX is indexed but trace-coverage over it is
-> unverified. A frontend finding traced only in the graph needs an exact
-> source read before it is **confirmed**; otherwise **Needs Evidence**.
-
 ---
 
 ## Output format
@@ -203,17 +155,15 @@ Confidence**. Use exactly these columns:
 Column definitions:
 
 - **Severity** — Critical / High / Medium / Low (impact on a real calibration run).
-- **Confidence** — **High** = I traced the execution path (graph trace *and*
-  source read, per Tools); **Medium** = strong evidence, one assumption
+- **Confidence** — **High** = I traced the execution path in the source; **Medium** = strong evidence, one assumption
   unverified; **Low** = appears wrong but I could not prove it (consider
   **Needs Evidence** instead of reporting).
 - **Failure Scenario** — concrete inputs/state → wrong output or crash.
 - **Evidence** — the relevant code path: show how execution **reaches** the
   defect (e.g. "`analyze_session()` hands `primaries=None` to
   `normalize_target()`, which dereferences `primaries` — confirmed by
-  `trace_path direction=inbound` and reading `server.py` where that call is
-  made"). Cite function names, not bare line numbers — line anchors don't
-  survive rebase and the graph tools key off names. Not "this could cause…".
+  reading `server.py` where that call is made"). Cite function names, not
+  bare line numbers — line anchors don't survive a rebase. Not "this could cause…".
 - **Root Cause** — the underlying reason, not the symptom (e.g. "the cache
   returns shared mutable session instances" — not "missing null check").
 - **Fix** — strategy that addresses the root cause.
@@ -245,10 +195,8 @@ anything and do not open a PR. Instead, file each confirmed (non–Needs
 Evidence) finding as its own GitHub issue:
 
 - **Search first.** Search for an existing open issue covering the same
-  defect before filing (GitHub MCP `search_issues`/`list_issues` if
-  available; otherwise `curl` against api.github.com with the session token,
-  or `gh issue list`). Do not create duplicates, and do not silently skip
-  dedupe when no GitHub tool exists — say so in the report.
+  defect before filing, for example with `gh issue list --search`. Do not
+  create duplicates. If you cannot search, say so in the report.
 - **Title**: concise defect summary, e.g. `Grayscale target uses hardcoded
   D65 instead of session white point`.
 - **Body**: reuse the row's Failure Scenario, Evidence, Root Cause, Fix, and
@@ -265,11 +213,6 @@ Evidence) finding as its own GitHub issue:
 
 ---
 
-> **Related protocols.** This document is the canonical **bug-hunting**
-> procedure. It defers to
-> AGENTS.md § Calibration Invariants as the invariant source. The doc lives in
-> the repo, but the **codebase-memory** and **requesting-code-review** tools
-> it references are personal Hermes skills/MCP, not vendored here — neither
-> ships with a fresh clone, so check for them before planning around them
-> (Tools section) and for a single-PR diff review prefer `requesting-code-review`
-> over re-running this protocol.
+> This is the **bug-hunting** procedure. AGENTS.md § Calibration Invariants is the
+> invariant source. To review a single PR, follow the PR feedback protocol in
+> AGENTS.md instead.
