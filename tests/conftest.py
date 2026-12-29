@@ -99,6 +99,7 @@ def isolate_persistent_state(tmp_path, monkeypatch):
     import server
 
     root = tmp_path / "state"
+    root.mkdir(exist_ok=True)
     monkeypatch.setattr(server, "SESSION_STORE_DIR", root / ".sessions")
     monkeypatch.setattr(server, "_PREFS_DIR", root / ".prefs")
     monkeypatch.setattr(server, "_PREFS_PATH", root / ".prefs" / ".prefs.json")

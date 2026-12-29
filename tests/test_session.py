@@ -375,6 +375,36 @@ class TestSaveSessionAtomicWrite:
         store.save_session(sid)
         assert len(calls) == 2  # file, then directory
 
+    def test_failed_save_sets_transient_warning_cleared_on_success(
+        self, store, tmp_path, monkeypatch
+    ):
+        """#878: a failed save surfaces a transient warning until the next save succeeds."""
+        import json
+
+        from calibrator import session as session_mod
+
+        sid = store.create_session("u8g")["id"]
+        store.save_session(sid)
+        path = tmp_path / f"{sid}.json"
+
+        def _boom(_path, _payload):
+            raise OSError("disk full")
+
+        with monkeypatch.context() as mp:
+            mp.setattr(session_mod, "atomic_write_text", _boom)
+            store.save_session(sid)
+
+        view = session_mod.session_view(store.get(sid))
+        assert any("not saved" in w.lower() for w in view["warnings"])
+
+        # Writes work again on the next save: warning clears and was never persisted.
+        store.save_session(sid)
+
+        assert session_mod.session_view(store.get(sid))["warnings"] == []
+        disk = json.loads(path.read_text())
+        assert "save_failed_warning" not in disk
+        assert disk["session_warnings"] == []
+
 
 class TestRepassCeilingBehavior:
     """Test that repass ceiling advances session to report step."""

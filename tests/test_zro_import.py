@@ -1041,3 +1041,30 @@ def test_nonfinite_zro_upload_keeps_session_readable(client, session_id, replace
     resp = _upload(client, session_id, bad_csv)
     assert resp.status_code == 200
     assert client.get(f"/api/session/{session_id}").status_code == 200
+
+
+def test_zro_import_warns_when_save_fails_and_clears_after_success(
+    client, session_id, monkeypatch
+):
+    from calibrator import session as session_mod
+
+    def _boom(_path, _payload):
+        raise OSError("disk full")
+
+    with monkeypatch.context() as mp:
+        mp.setattr(session_mod, "atomic_write_text", _boom)
+        resp = _upload(client, session_id, FULL_CSV)
+    assert resp.status_code == 200
+    assert any("not saved" in w.lower() for w in resp.json()["session"]["warnings"])
+    assert any(
+        "not saved" in w.lower()
+        for w in client.get(f"/api/session/{session_id}").json()["warnings"]
+    )
+
+    retry = _upload(client, session_id, FULL_CSV)
+    assert retry.status_code == 200
+    assert not any("not saved" in w.lower() for w in retry.json()["session"]["warnings"])
+    assert not any(
+        "not saved" in w.lower()
+        for w in client.get(f"/api/session/{session_id}").json()["warnings"]
+    )
