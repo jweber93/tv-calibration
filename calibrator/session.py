@@ -1673,6 +1673,15 @@ def recommended_code_scale(
     return "8bit"
 
 
+def _session_warnings(s: Dict[str, Any]) -> List[str]:
+    warnings = list(s.get("session_warnings", []))
+    if s.get("_save_failed"):
+        warnings.append(
+            "Session changes were not saved to disk; they may be lost after a server restart."
+        )
+    return warnings
+
+
 def session_view(s: Dict[str, Any]) -> Dict[str, Any]:
     from .quality import step_quality
 
@@ -1703,7 +1712,7 @@ def session_view(s: Dict[str, Any]) -> Dict[str, Any]:
         "code_scale_explicit": s.get("code_scale_explicit", False),
         # Session-creation warnings (defaults that failed to apply) for the
         # UI to surface (#673). Always a fresh list; never mutated here.
-        "warnings": list(s.get("session_warnings", [])),
+        "warnings": _session_warnings(s),
         "lightspace_tier": s.get("lightspace_tier", "free"),
         "pattern_generator": s.get("pattern_generator", "lightspace_connect"),
         "grayscale_ramp_steps": s.get("grayscale_ramp_steps", 11),
@@ -2183,13 +2192,16 @@ class SessionStore:
         with self._lock:
             if sid not in self.sessions:
                 return
+            session = self.sessions[sid]
             try:
                 self.session_dir.mkdir(exist_ok=True)
-                self.touch_session(self.sessions[sid])
+                self.touch_session(session)
                 path = self.session_dir / f"{sid}.json"
-                payload = json.dumps(serialize_session(self.sessions[sid]), indent=2)
+                payload = json.dumps(serialize_session(session), indent=2)
                 atomic_write_text(path, payload)
+                session.pop("_save_failed", None)
             except Exception:
+                session["_save_failed"] = True
                 logger.exception("Failed to save session %s to disk", sid)
 
     def load_sessions(self) -> None:
