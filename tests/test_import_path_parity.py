@@ -194,3 +194,38 @@ def test_older_ambiguous_reimport_keeps_correct_dates(client, tmp_path):
         assert [row.timestamp for row in rows] == expected
     assert _sessions[manual]["zro_imports"][-1]["duplicates_skipped"] == 1
     assert _signatures(manual) == _signatures(watched)
+
+
+def test_manual_and_watcher_paths_use_shared_bucket_merge(client, tmp_path, monkeypatch):
+    """Both import paths must call the one shared merge helper (#887)."""
+    import calibrator.session as session_module
+
+    shared = getattr(session_module, "merge_measurement_buckets", None)
+    assert shared is not None, "bucket merge must live in calibrator.session"
+    calls = []
+
+    def spy(*args, **kwargs):
+        calls.append((args, kwargs))
+        return shared(*args, **kwargs)
+
+    monkeypatch.setattr(session_module, "merge_measurement_buckets", spy)
+
+    manual = _new_session(client, "pre_grayscale")
+    watched = _new_session(client, "pre_grayscale")
+    handler = fw._ZROHandler(
+        lambda: _sessions[watched],
+        lambda: None,
+        measurement_deserializer=deserialize_measurement,
+    )
+    for i, text in enumerate(CSV_STEPS["grown_log"]):
+        client.post(
+            f"/api/session/{manual}/import/zro",
+            files={"file": ("log.csv", io.BytesIO(text.encode()), "text/csv")},
+        )
+        path = tmp_path / "log.csv"
+        path.write_text(text)
+        os.utime(path, (1_000_000 + i, 1_000_000 + i))
+        handler._do_import_file(str(path))
+        assert _signatures(watched) == _signatures(manual), f"grown_log import {i}"
+
+    assert len(calls) >= 4
