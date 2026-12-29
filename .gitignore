@@ -18,6 +18,7 @@ frontend/test-results/
 # Environment and secrets
 .env
 .env.*
+tv_calibration_state.json
 
 # Databases
 *.db

@@ -145,7 +145,8 @@ def save_state(path: Path, state: SessionState) -> None:
         "last_mtime": state.last_mtime,
         "last_report_hash": state.last_report_hash,
         "config": asdict(state.config),
-        "llm": asdict(state.llm),
+        # Never persist llm: it holds the API key, and main() rebuilds it
+        # from args/env on every run.
     }
     path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
 
@@ -156,7 +157,8 @@ def load_state(path: Path, default_cfg: AnalysisConfig) -> SessionState:
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
         cfg = raw.get("config", {})
-        llm_raw = raw.get("llm", {})
+        # Ignore any legacy "llm" section (may contain an API key): llm is
+        # rebuilt from args/env in main() and defaults here.
         return SessionState(
             phase=raw.get("phase", "baseline"),
             last_mtime=float(raw.get("last_mtime", 0.0)),
@@ -167,7 +169,6 @@ def load_state(path: Path, default_cfg: AnalysisConfig) -> SessionState:
                 target_space=cfg.get("target_space", default_cfg.target_space),
                 code_max=int(cfg.get("code_max", default_cfg.code_max)),
             ),
-            llm=LLMConfig.from_dict(llm_raw, default_timeout=120.0),
         )
     except Exception:
         logger.warning("Failed to load session state from %s; starting fresh", path, exc_info=True)
