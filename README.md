@@ -233,7 +233,7 @@ npm run build
 
 ## Contributing
 
-[AGENTS.md](AGENTS.md) documents the conventions, calibration invariants and required checks. Pull requests must follow the [template](.github/pull_request_template.md). Changes are recorded in the [changelog](CHANGELOG.md).
+Contributions are welcome, and you don't need a TV or a meter for most of them. [CONTRIBUTING.md](CONTRIBUTING.md) covers setup, tests, adding a TV and pull requests. Report security problems [privately](SECURITY.md). Changes are recorded in the [changelog](CHANGELOG.md).
 
 ## License
 

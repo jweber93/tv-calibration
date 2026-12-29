@@ -26,8 +26,8 @@ Closes #
 <!-- How can the reviewer be sure this works? -->
 
 ### Environment Details
-* **OS / Target Display:** [e.g., macOS / Windows 11 / Hisense U8G]
-* **Hardware/Mock Used:** [e.g., Calibrite ColorChecker Display Plus, or Simulated ArgyllCMS output]
+* **OS:** [e.g., macOS / Windows 11 / Linux]
+* **TV and meter:** [e.g., Hisense U8G with a ColorChecker Display Plus, or "none, mocked"]
 
 ### Verification Steps
 1. Run `pytest -m "not hardware" -n auto --dist worksteal`
@@ -35,6 +35,7 @@ Closes #
 3. For calibration math changes, run `pytest tests/golden/ --no-cov` and explain any baseline movement.
 
 ### Firmware / TV Settings
+<!-- Only if you tested on a real TV. Most changes don't need one; delete this section otherwise. -->
 * [ ] Verified against target display firmware version
 * [ ] Local Dimming set for the mode (SDR: Off; HDR: your real viewing setting)
 * [ ] Correct white point mode used (the preset named by the TV profile)

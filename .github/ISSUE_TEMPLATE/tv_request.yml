@@ -1,0 +1,28 @@
+name: TV request
+description: Ask for a TV profile, or share your TV's menus
+title: "TV profile: "
+labels: [enhancement]
+body:
+  - type: input
+    id: model
+    attributes:
+      label: Model and firmware version
+      placeholder: TCL 55R655, firmware 11.5.0
+    validations:
+      required: true
+  - type: textarea
+    id: menus
+    attributes:
+      label: Picture menus
+      description: >-
+        Menu paths and control names, exactly as the TV shows them: picture modes, white
+        balance, gamma, color controls and local dimming. Photos of the menus are fine.
+    validations:
+      required: true
+  - type: checkboxes
+    id: help
+    attributes:
+      label: Can you help?
+      options:
+        - label: I can test the profile on this TV
+        - label: I'd like to write the profile myself
