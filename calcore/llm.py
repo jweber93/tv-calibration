@@ -386,30 +386,6 @@ def call_llm(
         raise RuntimeError(f"LLM response missing content: {raw[:500]}") from exc
 
 
-def hash_summary(summary: Summary) -> str:
-    blob = json.dumps(
-        {
-            "meta": summary.meta,
-            "gray": [
-                summary.grayscale_avg_de,
-                summary.grayscale_max_de,
-                summary.grayscale_over_3,
-                summary.gamma_midtones,
-                summary.pq_err_midtones,
-            ],
-            "color": [
-                summary.color_75_avg_de,
-                summary.color_75_max_de,
-                summary.color_100_avg_de,
-                summary.color_100_max_de,
-            ],
-        },
-        sort_keys=True,
-        default=str,
-    )
-    return str(abs(hash(blob)))
-
-
 def _has_settings(value: Any) -> bool:
     """Return True if *value* holds at least one recorded slider value."""
     if isinstance(value, dict):

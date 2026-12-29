@@ -11,7 +11,6 @@ from fastapi.testclient import TestClient
 
 import server as srv
 from calibrator import session as session_module
-from calibrator.utils import get_all_measurements
 
 sys.path.insert(0, str(Path(__file__).parent.parent / "tools" / "zro-bridge"))
 
@@ -88,7 +87,6 @@ def test_readings_are_not_analysed(client, real_bridge):
     session = srv.store.get(sid)
     for bucket in ("pre", "post", "wb", "lum", "gamma", "cms"):
         assert session[f"{bucket}_measurements"] == []
-    assert get_all_measurements(session) == []
 
 
 @pytest.mark.parametrize("bad", [float("nan"), float("inf"), "28.4", None, True])

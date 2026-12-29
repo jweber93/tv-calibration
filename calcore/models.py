@@ -167,7 +167,6 @@ class TVSettings:
 class SessionState:
     phase: str = "baseline"
     last_mtime: float = 0.0
-    last_report_hash: str = ""
     config: AnalysisConfig = field(default_factory=AnalysisConfig)
     llm: LLMConfig = field(default_factory=LLMConfig)
 

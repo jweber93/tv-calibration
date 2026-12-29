@@ -801,7 +801,7 @@ class TestDuplicateSuppression:
         """Growing the watched log imports only genuinely new rows."""
         session = _make_session()
         session["zro_imports"] = []
-        fw.start_watching(tmp_path, lambda: session, lambda: None, grayscale_level_count=99)
+        fw.start_watching(tmp_path, lambda: session, lambda: None)
 
         csv_file = tmp_path / "reimport.csv"
         csv_file.write_text(MINIMAL_ZRO_CSV)
@@ -830,7 +830,7 @@ class TestDuplicateSuppression:
         """A rewritten full log with no new rows should not append duplicates."""
         session = _make_session()
         session["zro_imports"] = []
-        fw.start_watching(tmp_path, lambda: session, lambda: None, grayscale_level_count=99)
+        fw.start_watching(tmp_path, lambda: session, lambda: None)
 
         csv_file = tmp_path / "same-log.csv"
         csv_file.write_text(MINIMAL_ZRO_CSV)
