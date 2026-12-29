@@ -43,25 +43,12 @@ Bridge (#584), then teach the backend to address it exactly the way it already
 addresses the ZRO Bridge (#585). When the agent URL is unset, behavior is
 byte-for-byte what it is today — same-host installs need zero config changes.
 
-## Model-tier guidance
+## Where to be careful
 
-This roadmap has **no frontier task.** It is network/infra plumbing that follows
-an existing, proven pattern in this same repo — not control theory, not color
-science, not an error-prone binary wire protocol. The honest recommendation:
-
-- **Frontier (Opus 4.8):** none required. Don't spend it here.
-- **Mid (Sonnet 5):** the whole substance — the agent service, the
-  process-control port, the backend dispatch branch, the frontend, and every
-  test suite. This is a Sonnet roadmap end to end.
-- **Cheap / local (Haiku 4.5 or local qwen2.5):** docs, the `agent.json` /
-  prefs schema, README + `unraid-template.xml` edits, and pass-through config.
-
-The one task that deserves **extra care within the Sonnet tier** (not a bump to
-Opus) is **585b — backend dispatch.** It is a behavior-preserving refactor of a
-stateful, lock-guarded subprocess manager: get it subtly wrong and you regress
-*every existing same-host install*, not just the new remote path. The mitigation
-is test coverage (existing same-host tests must pass unmodified), not a smarter
-model.
+The riskiest task is **2b — backend dispatch.** It is a behavior-preserving
+refactor of a stateful, lock-guarded subprocess manager: get it subtly wrong and you
+regress *every existing same-host install*, not just the new remote path. The
+mitigation is test coverage: existing same-host tests must pass unmodified.
 
 ---
 
@@ -71,18 +58,18 @@ A lightweight Windows-resident HTTP service that owns the `Popen` / `tasklist`
 process logic, so a backend running anywhere on the LAN can start/stop/query
 Dogegen over HTTP. Mirrors the `tools/zro-bridge/` layout.
 
-| # | Sub-task | Spec | Definition of Done | Complexity | Model |
-|---|---|---|---|---|---|
-| 1a | Service skeleton | New `tools/dogegen-agent/`: `agent.py` (FastAPI app), `agent.example.json` (host/port, default Dogegen path, resolve_host, window_pct, maxcll), `start.bat`, `requirements.txt` — mirror the ZRO Bridge file set exactly (`bridge.py`, `bridge.example.json`, `start.bat`, `requirements.txt`). | Runs standalone on Windows via `start.bat`; `GET /status` returns a health payload. | Low | Sonnet 5 |
-| 1b | Port control logic | Move `_find_dogegen_executable`, `_dogegen_command_for_session`, `_start_dogegen_for_session`, `_stop_dogegen`, `_external_dogegen_pid`, and the `_dogegen_status_payload` assembly (`server.py:643-790`) into the agent essentially unchanged. Keep the `os.name == "nt"` tasklist / Linux pgrep branch — the agent now *is* the machine with the process table. | `POST /start {mode}`, `POST /stop`, `GET /status` reproduce today's local behavior when called directly against the agent, incl. "already running" (external PID) and "exe not found". | Medium | Sonnet 5 |
-| 1c | `/status` payload compatibility | The agent's `GET /status` returns a payload **shape-compatible** with today's `_dogegen_status_payload()` — `running`, `managed`, `ready`, `ready_in_ms`, `pid`, `path`, `configured`, `last_error`, `launch_cmd`, plus `resolve_host` / `window_pct` / `maxcll`. Readiness (`ready` / `ready_in_ms`) is computed agent-side from its own `started_at`. | 585b can proxy the payload through with no reshaping and the existing frontend renders it unchanged. | Low–med | Sonnet 5 |
-| 1d | Network / trust model | Document the trust model explicitly (no auth in v1). **Decision:** default bind should match the ZRO Bridge, which binds `0.0.0.0` (`bridge.py:44`) — a loopback-only default makes the agent non-functional for its entire reason to exist (a *remote* backend must reach it). Keep loopback as an opt-in for same-host paranoia. | `agent.json` documents the LAN-trust assumption; bind default is consistent with the ZRO Bridge; loopback opt-in documented. | Low (security judgment — review carefully) | Sonnet 5 |
-| 1e | Tests + docs | Unit tests with a faked `Popen` / `tasklist` / `pgrep`; a short `tools/dogegen-agent/README.md` (install/run on Windows). | Tests cover start/stop/status incl. "already running" and "exe not found"; README gets a user running the agent standalone. | Medium (tests) / Low (docs) | Sonnet 5 (tests) · Haiku 4.5 / local (README) |
+| # | Sub-task | Spec | Definition of Done | Complexity |
+|---|---|---|---|---|
+| 1a | Service skeleton | New `tools/dogegen-agent/`: `agent.py` (FastAPI app), `agent.example.json` (host/port, default Dogegen path, resolve_host, window_pct, maxcll), `start.bat`, `requirements.txt` — mirror the ZRO Bridge file set exactly (`bridge.py`, `bridge.example.json`, `start.bat`, `requirements.txt`). | Runs standalone on Windows via `start.bat`; `GET /status` returns a health payload. | Low |
+| 1b | Port control logic | Move `_find_dogegen_executable`, `_dogegen_command_for_session`, `_start_dogegen_for_session`, `_stop_dogegen`, `_external_dogegen_pid`, and the `_dogegen_status_payload` assembly (`server.py:643-790`) into the agent essentially unchanged. Keep the `os.name == "nt"` tasklist / Linux pgrep branch — the agent now *is* the machine with the process table. | `POST /start {mode}`, `POST /stop`, `GET /status` reproduce today's local behavior when called directly against the agent, incl. "already running" (external PID) and "exe not found". | Medium |
+| 1c | `/status` payload compatibility | The agent's `GET /status` returns a payload **shape-compatible** with today's `_dogegen_status_payload()` — `running`, `managed`, `ready`, `ready_in_ms`, `pid`, `path`, `configured`, `last_error`, `launch_cmd`, plus `resolve_host` / `window_pct` / `maxcll`. Readiness (`ready` / `ready_in_ms`) is computed agent-side from its own `started_at`. | 585b can proxy the payload through with no reshaping and the existing frontend renders it unchanged. | Low–med |
+| 1d | Network / trust model | Document the trust model explicitly (no auth in v1). **Decision:** default bind should match the ZRO Bridge, which binds `0.0.0.0` (`bridge.py:44`) — a loopback-only default makes the agent non-functional for its entire reason to exist (a *remote* backend must reach it). Keep loopback as an opt-in for same-host paranoia. | `agent.json` documents the LAN-trust assumption; bind default is consistent with the ZRO Bridge; loopback opt-in documented. | Low (security judgment — review carefully) |
+| 1e | Tests + docs | Unit tests with a faked `Popen` / `tasklist` / `pgrep`; a short `tools/dogegen-agent/README.md` (install/run on Windows). | Tests cover start/stop/status incl. "already running" and "exe not found"; README gets a user running the agent standalone. | Medium (tests) / Low (docs) |
 
-**No frontier task.** 1b is the most substantive — it's a lift-and-shift of
+1b is the most substantive — it's a lift-and-shift of
 proven process-control code, including the fiddly `tasklist` CSV parsing
 (`server.py:672-683`). Care needed, novelty not. 1d is the only judgment call
-worth a slow human/Sonnet read because it's a security-relevant default; note
+worth a slow read because it's a security-relevant default; note
 that the issue text as filed ("loopback-only default … same trusted-LAN
 assumption the ZRO Bridge already makes") is internally inconsistent, since the
 Bridge actually defaults to `0.0.0.0` — resolve that before implementing.
@@ -95,13 +82,13 @@ Teach the backend to address the agent over HTTP when configured, exactly the
 way it already addresses the ZRO Bridge. Empty config = today's local-`Popen`
 behavior, unchanged.
 
-| # | Sub-task | Spec | Definition of Done | Complexity | Model |
-|---|---|---|---|---|---|
-| 2a | Config | Add `DOGEGEN_AGENT_URL` env var + `.prefs.json` field + a `_DogegenAgentState` mirroring `_ZroBridgeState` (`server.py:344-360`); add a `/api/dogegen/config` field for the URL. Wire into `_load_prefs` / `_save_prefs` alongside `bridge_url` (`server.py:445,455-462`). | Config loads/persists like `ZRO_BRIDGE_URL`; default empty. | Low | Sonnet 5 |
-| 2b | Backend dispatch | When `DOGEGEN_AGENT_URL` is set, `_dogegen_status_payload`, `_start_dogegen_for_session`, `_stop_dogegen` (`server.py:705-790`) **short-circuit the entire local path** and proxy to the agent's `GET /status` / `POST /start` / `POST /stop` — `_find_dogegen_executable` / `_external_dogegen_pid` must not run locally at all (no exe or process exists on the container host). Readiness comes from the agent's payload, not local `_dogegen_state`. When unset, behavior is exactly today's. | Existing same-host tests pass **unmodified**; new tests cover the agent-proxy path (mocked HTTP) incl. "agent unreachable". | Medium–high (behavior-preserving refactor of lock-guarded subprocess manager — regressions hit every existing install) | **Sonnet 5 (highest care)** |
-| 2c | Frontend | `DogegenCard.jsx` (`frontend/src/components/DogegenCard.jsx`): add an optional "Agent URL" field alongside path / resolve_host / window_pct / maxcll; the status pill distinguishes "local" vs "remote agent" and surfaces "agent unreachable" the way the Bridge status indicator does today. | User can point the card at a remote agent URL and see live status/start/stop through it. | Medium | Sonnet 5 |
-| 2d | Docs | README Docker/Unraid sections (README:196-330): document the split-host topology. **Fix the misleading `unraid-template.xml` path mapping `/app/tools/dogegen → path to Dogegen on host` (README:318)** — a bind-mounted Windows `.exe` cannot be executed from a Linux container; replace it with the `DOGEGEN_AGENT_URL` story. | README + `unraid-template.xml` accurately describe both same-host and split-host setups; no more implying a bind-mounted `.exe` works from a Linux container. | Low | Haiku 4.5 / local |
-| 2e | Tests | Mock agent HTTP responses (success, timeout, connection refused) for the 2b proxy path. | Coverage on the new dispatch branch incl. graceful degradation when the agent is offline. | Medium | Sonnet 5 |
+| # | Sub-task | Spec | Definition of Done | Complexity |
+|---|---|---|---|---|
+| 2a | Config | Add `DOGEGEN_AGENT_URL` env var + `.prefs.json` field + a `_DogegenAgentState` mirroring `_ZroBridgeState` (`server.py:344-360`); add a `/api/dogegen/config` field for the URL. Wire into `_load_prefs` / `_save_prefs` alongside `bridge_url` (`server.py:445,455-462`). | Config loads/persists like `ZRO_BRIDGE_URL`; default empty. | Low |
+| 2b | Backend dispatch | When `DOGEGEN_AGENT_URL` is set, `_dogegen_status_payload`, `_start_dogegen_for_session`, `_stop_dogegen` (`server.py:705-790`) **short-circuit the entire local path** and proxy to the agent's `GET /status` / `POST /start` / `POST /stop` — `_find_dogegen_executable` / `_external_dogegen_pid` must not run locally at all (no exe or process exists on the container host). Readiness comes from the agent's payload, not local `_dogegen_state`. When unset, behavior is exactly today's. | Existing same-host tests pass **unmodified**; new tests cover the agent-proxy path (mocked HTTP) incl. "agent unreachable". | Medium–high (behavior-preserving refactor of lock-guarded subprocess manager — regressions hit every existing install) |
+| 2c | Frontend | `DogegenCard.jsx` (`frontend/src/components/DogegenCard.jsx`): add an optional "Agent URL" field alongside path / resolve_host / window_pct / maxcll; the status pill distinguishes "local" vs "remote agent" and surfaces "agent unreachable" the way the Bridge status indicator does today. | User can point the card at a remote agent URL and see live status/start/stop through it. | Medium |
+| 2d | Docs | README Docker/Unraid sections (README:196-330): document the split-host topology. **Fix the misleading `unraid-template.xml` path mapping `/app/tools/dogegen → path to Dogegen on host` (README:318)** — a bind-mounted Windows `.exe` cannot be executed from a Linux container; replace it with the `DOGEGEN_AGENT_URL` story. | README + `unraid-template.xml` accurately describe both same-host and split-host setups; no more implying a bind-mounted `.exe` works from a Linux container. | Low |
+| 2e | Tests | Mock agent HTTP responses (success, timeout, connection refused) for the 2b proxy path. | Coverage on the new dispatch branch incl. graceful degradation when the agent is offline. | Medium |
 
 **Depends on #584** — 2b needs an agent to call. 2b is the risk center of the
 whole effort; everything else is routine wiring that has a working template one

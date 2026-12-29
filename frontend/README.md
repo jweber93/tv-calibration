@@ -1,16 +1,27 @@
-# React + Vite
+# Frontend
 
-This template provides a minimal setup to get React working in Vite with HMR and some ESLint rules.
+The React app for tv-calibration, built with Vite. The build goes to `../static/`, which the FastAPI server serves.
 
-Currently, two official plugins are available:
+Start the server on port 8000 first (see [CONTRIBUTING.md](../CONTRIBUTING.md)), then:
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
+```bash
+npm ci
+npm run dev
+```
 
-## React Compiler
+Vite runs on port 5173 and proxies API calls to port 8000.
 
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
+| Command | Purpose |
+| --- | --- |
+| `npm run lint` | ESLint |
+| `npm run test:unit` | Vitest unit tests |
+| `npm run test:e2e` | Playwright tests; run `npx playwright install chromium` once first |
+| `npm run build` | Rebuild `../static/`; commit the result |
 
-## Expanding the ESLint configuration
-
-If you are developing a production application, we recommend using TypeScript with type-aware lint rules enabled. Check out the [TS template](https://github.com/vitejs/vite/tree/main/packages/create-vite/template-react-ts) for information on how to integrate TypeScript and [`typescript-eslint`](https://typescript-eslint.io) in your project.
+| Path | Contents |
+| --- | --- |
+| `src/pages/` | One page per calibration step |
+| `src/components/` | Cards and shared UI |
+| `src/charts/` | Charts |
+| `src/hooks/` | Session state and live updates |
+| `src/api/client.js` | API calls |
