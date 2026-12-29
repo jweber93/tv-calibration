@@ -1,6 +1,7 @@
 # Linters for CI, pinned so that a new release cannot turn an unrelated PR red.
 # Dependabot proposes the upgrades.
 ruff==0.17.8
+bandit[toml]==1.9.4
 actionlint-py==1.7.12.25
 shellcheck-py==0.12.0.1
 zizmor==1.33.1
