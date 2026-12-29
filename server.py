@@ -1237,7 +1237,6 @@ def _run_llm_background(
     phase: str,
     llm_cfg: LLMConfig,
     tv_key: str = "",
-    session_step_history: Optional[List[Dict[str, Any]]] = None,
     tv_settings: Optional[TVSettings] = None,
     white_point: Optional[Tuple[float, float]] = None,
     references: Optional[Dict[str, float]] = None,
@@ -1325,35 +1324,33 @@ def _run_llm_background(
         )
 
         # Fire patch strategy query in the same background thread (low-latency path).
-        if session_step_history is not None:
-            budget = max(0, 51 - len(patches))  # conservative remaining budget estimate
-            strategy = _query_next_patch_strategy(
-                summary,
-                session_step_history,
-                phase,
-                budget,
-                llm_cfg,
-                mode=cfg.mode,
-            )
-            if strategy is not None:
-                _llm_broadcast(
-                    sid,
-                    {
-                        "event": "patch_strategy",
-                        "data": {
-                            "phase": phase,
-                            "focus": strategy.focus,
-                            "rationale": strategy.rationale,
-                            "add_patches": strategy.add_patches,
-                            "skip_patches": strategy.skip_patches,
-                            "confidence": strategy.confidence,
-                            "auto_apply": strategy.confidence >= 0.6,
-                            "timestamp": datetime.now(timezone.utc)
-                            .isoformat()
-                            .replace("+00:00", "Z"),
-                        },
+        budget = max(0, 51 - len(patches))  # conservative remaining budget estimate
+        strategy = _query_next_patch_strategy(
+            summary,
+            phase,
+            budget,
+            llm_cfg,
+            mode=cfg.mode,
+        )
+        if strategy is not None:
+            _llm_broadcast(
+                sid,
+                {
+                    "event": "patch_strategy",
+                    "data": {
+                        "phase": phase,
+                        "focus": strategy.focus,
+                        "rationale": strategy.rationale,
+                        "add_patches": strategy.add_patches,
+                        "skip_patches": strategy.skip_patches,
+                        "confidence": strategy.confidence,
+                        "auto_apply": strategy.confidence >= 0.6,
+                        "timestamp": datetime.now(timezone.utc)
+                        .isoformat()
+                        .replace("+00:00", "Z"),
                     },
-                )
+                },
+            )
     except Exception as exc:
         logger.error(
             "LLM run failed  sid=%s phase=%s error=%s", sid, phase, exc, exc_info=True
@@ -1413,7 +1410,6 @@ def _maybe_trigger_llm(sid: str, session: Dict[str, Any]) -> None:
         args=(sid, patches, cfg, session.get("step", "baseline"), llm_cfg),
         kwargs={
             "tv_key": session.get("tv_key", ""),
-            "session_step_history": session.get("llm_step_history", []),
             "tv_settings": tv_settings,
             "white_point": white_point,
             "references": _get_phase_references(session, measurements),

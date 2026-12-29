@@ -557,7 +557,6 @@ class PatchStrategy:
 
 def query_next_patch_strategy(
     current_summary: Summary,
-    session_history: List[Dict[str, Any]],
     phase: str,
     budget_remaining: int,
     llm: LLMConfig,
@@ -585,23 +584,10 @@ def query_next_patch_strategy(
         summary_dict["top_offenders"] = top
     summary_dict["meta"] = _phase_meta(current_summary, phase, mode or "")
 
-    # Compact prior-step history for this session
-    history_items = []
-    for h in session_history[-3:]:
-        history_items.append(
-            {
-                "phase": h.get("phase"),
-                "grayscale_avg_de": h.get("grayscale_avg_de"),
-                "gamma_midtones": h.get("gamma_midtones"),
-                "color_100_avg_de": h.get("color_100_avg_de"),
-            }
-        )
-
     payload = {
         "current_phase": phase,
         "budget_remaining": budget_remaining,
         "current_summary": summary_dict,
-        "session_step_history": history_items,
     }
 
     prompt = (
