@@ -8,7 +8,7 @@
   "mounts": [
     "source=${localWorkspaceFolder},target=/workspace,type=bind,consistency=cached"
   ],
-  "postCreateCommand": "pip install --no-cache-dir -r requirements.txt",
+  "postCreateCommand": "pip install --no-cache-dir -r requirements-dev.txt",
   "containerEnv": {
     "PYTHONPATH": "/workspace",
     "PYTHONUNBUFFERED": "1"

@@ -379,12 +379,14 @@ class TestNoNumpyDependency:
 
     def test_numpy_not_in_required_packages_or_requirements(self):
         assert "numpy" not in REQUIRED_PACKAGES
-        reqs = (_REPO_ROOT / "requirements.txt").read_text(encoding="utf-8").splitlines()
-        req_names = [
-            line.split("==")[0].split(">=")[0].split("<=")[0].split("[")[0].strip().lower()
-            for line in reqs
-            if line.strip() and not line.strip().startswith("#")
-        ]
+        req_names = []
+        for req_file in ("requirements.txt", "requirements-dev.txt"):
+            reqs = (_REPO_ROOT / req_file).read_text(encoding="utf-8").splitlines()
+            req_names.extend(
+                line.split("==")[0].split(">=")[0].split("<=")[0].split("[")[0].strip().lower()
+                for line in reqs
+                if line.strip() and not line.strip().startswith(("#", "-"))
+            )
         assert "numpy" not in req_names
 
     def test_guidance_and_runtime_work_when_numpy_is_unavailable(self):
