@@ -1,5 +1,7 @@
 # Agent Instructions — tv-calibration
 
+> Contributing by hand? Start with [CONTRIBUTING.md](CONTRIBUTING.md). This file is for coding agents; the calibration invariants below apply to everyone.
+
 ## Repo Context
 - Stack: Python / FastAPI backend, React + Vite frontend (built into `static/`), ArgyllCMS (`spotread`), LightSpace ZRO (ColourSpace), Dogegen hardware pattern generator, Docker.
 - Supported TVs are profiles in `calibrator/profiles.py` (`TV_PROFILES`: Hisense U8G, TCL 7105X, LG OLED55B7A, Vizio V4K55M). The U8G is the reference panel; **do not assume it is the only target** — resolve model-specific behaviour through the profile, not hardcoded constants.
