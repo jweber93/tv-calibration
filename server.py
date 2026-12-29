@@ -1138,6 +1138,8 @@ class _SessionCmsMeasurementSource(MeasurementSource):
             return measurement
         deadline = _time.monotonic() + self.timeout
         while _time.monotonic() < deadline:
+            if self.cancelled():
+                raise AutocalCancelled
             session = store.get(self.sid)
             cms = session.get("cms_measurements", [])
             if len(cms) > seen_before:

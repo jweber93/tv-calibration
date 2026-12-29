@@ -143,6 +143,31 @@ class TestAutocalRunValidation:
         assert resp.status_code == 400
 
 
+class TestWatchFolderWaitCancel:
+    def test_stop_during_watch_folder_wait_raises_cancelled(self, session_id):
+        # The bridge returns only a trigger (no reading), so measure() waits on
+        # the watch folder. Stop is requested mid-wait and must end it early.
+        polls = {"n": 0}
+
+        def cancelled():
+            polls["n"] += 1
+            return polls["n"] > 3  # first call is the pre-loop check
+
+        source = server_module._SessionCmsMeasurementSource(
+            session_id, timeout=10.0, poll_interval=0.01
+        )
+        source.cancelled = cancelled
+        patch_obj = Patch(
+            label="Red", r_target=235, g_target=235, b_target=235,
+            meas_xyz=(0.0, 0.0, 0.0), kind="color",
+        )
+        start = time.monotonic()
+        with patch("server._trigger_bridge_measure", return_value={}):
+            with pytest.raises(server_module.AutocalCancelled):
+                source.measure(patch_obj)
+        assert time.monotonic() - start < 5.0
+
+
 class TestAutocalRunLifecycle:
     def test_run_starts_and_rejects_concurrent_run(self, client, session_id):
         # Block the bridge trigger indefinitely so the background thread stays "running".
