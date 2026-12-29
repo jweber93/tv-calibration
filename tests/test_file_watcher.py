@@ -1021,6 +1021,9 @@ class TestErrorHandling:
                  side_effect=[PermissionError("file is locked"), MINIMAL_ZRO_CSV.encode()],
              ) as mocked_read:
             fw.start_watching(tmp_path, lambda: session, lambda: None)
+            # The file existed before watching started; give it a new mtime so
+            # the stale-baseline guard does not treat this event as old (#886).
+            os.utime(csv_file, (time.time() + 5, time.time() + 5))
             handler = fw._handler
             assert handler is not None
             handler.on_modified(fw.FileSystemEvent(str(csv_file)))
