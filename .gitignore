@@ -13,7 +13,9 @@ coverage.lcov
 test-results.xml
 test-artifacts/
 frontend/playwright-report/
+frontend/playwright-report-layout/
 frontend/test-results/
+frontend/test-results-report/
 
 # Environment and secrets
 .env

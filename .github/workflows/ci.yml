@@ -39,6 +39,7 @@ jobs:
           persist-credentials: false
 
       - name: Install static analysis tools
+        id: tools
         run: pip install -r .github/requirements-lint.txt
 
       - name: Run ruff check
@@ -48,15 +49,19 @@ jobs:
       # formatting pass before enforcement can be enabled here.
 
       - name: shellcheck (all tracked shell scripts)
+        if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
         run: git ls-files -z '*.sh' | xargs -0 shellcheck --severity=warning
 
       - name: actionlint (workflow files)
+        if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
         run: actionlint
 
       - name: zizmor (workflow security)
+        if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
         run: zizmor --offline --min-severity medium .github
 
       - name: Run bandit (HIGH severity, fail on findings)
+        if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
         run: |
           if ! bandit -r calcore calibrator server.py cli.py \
             -c pyproject.toml \
@@ -153,7 +158,7 @@ jobs:
           fi
 
       - name: Upload test artifacts
-        if: always() && matrix.python-version == env.PYTHON_DEFAULT
+        if: always() && (matrix.python-version == env.PYTHON_DEFAULT || failure())
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: pytest-results-py${{ matrix.python-version }}
@@ -225,30 +230,10 @@ jobs:
         with:
           node-version: ${{ env.NODE_DEFAULT }}
 
-      - name: Get Playwright version
-        id: playwright-version
-        working-directory: frontend
-        run: |
-          version="$(node -p "require('./node_modules/@playwright/test/package.json').version")"
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-
-      - name: Cache Playwright browsers
-        id: playwright-cache
-        # actions/cache v6.1.0 — test-only job; produces no published artifacts.
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # zizmor: ignore[cache-poisoning]
-        with:
-          path: ~/.cache/ms-playwright
-          key: playwright-${{ runner.os }}-${{ steps.playwright-version.outputs.version }}
-
-      - name: Install Playwright Chromium and system deps
-        if: steps.playwright-cache.outputs.cache-hit != 'true'
+      - name: Install Playwright browsers
+        id: playwright-install
         working-directory: frontend
         run: npx playwright install chromium --with-deps
-
-      - name: Install Playwright system deps (cached browser)
-        if: steps.playwright-cache.outputs.cache-hit == 'true'
-        working-directory: frontend
-        run: npx playwright install-deps chromium
 
       - name: Build frontend
         working-directory: frontend
@@ -259,9 +244,11 @@ jobs:
         run: npm run test:e2e
 
       - name: Generate sample calibration report artifacts
+        if: ${{ !cancelled() && steps.playwright-install.outcome == 'success' }}
         run: python3 scripts/generate_sample_report_artifacts.py
 
       - name: Diff report layout against committed baseline
+        if: ${{ !cancelled() && steps.playwright-install.outcome == 'success' }}
         working-directory: frontend
         run: npm run test:report-visual
 
@@ -273,7 +260,9 @@ jobs:
           path: |
             test-artifacts/report-layout/
             frontend/playwright-report/
+            frontend/playwright-report-layout/
             frontend/test-results/
+            frontend/test-results-report/
           retention-days: 14
 
 # ── Docker Build Smoke Test ───────────────────────────────────────────────────
