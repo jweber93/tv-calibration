@@ -81,3 +81,13 @@ Reference implementation: **`_build_u8g_profile`**. Write a `_build_<model>_prof
 returning a fully-populated `TVProfile`, then register it in the `TV_PROFILES` dict
 keyed by `short_name`. Encode menu paths, control names, and per-mode calibration
 guidance in the profile — do not branch on model name in calibration logic.
+
+Set the capability fields that apply; the guidance code reads them:
+
+- `gamma_point_control`: the name of the TV's per-level gamma menu, if it has one that
+  moves in 5-point steps. Leave it empty for preset-only TVs.
+- `supports_adb_cms`: `True` only if `calibrator/adb_control.py` can write this TV's
+  color controls. It uses Hisense's own video API.
+
+If a TV needs behaviour no field describes, add a field with a safe default instead of
+checking the model. Test: extend `tests/test_profile_capabilities.py`.

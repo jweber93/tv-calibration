@@ -17,7 +17,7 @@ from calibrator.guidance import (
     gamma_recommendations,
     gamma_target_for_measurement,
     preset_gamma_control_plan,
-    u8g_gamma_control_plan,
+    per_point_gamma_control_plan,
 )
 from calibrator.session import (
     SessionStore,
@@ -868,7 +868,7 @@ class TestLatestGammaPassSelection:
             assert item["effective_gamma"] == pytest.approx(2.2, abs=0.01)
             assert item["delta_e"] < 0.2
 
-        u8g_plan = u8g_gamma_control_plan(
+        u8g_plan = per_point_gamma_control_plan(
             selected, 2.2, 100.0, "full", "8bit", GAMMA_TRACKING_LEVELS
         )
         assert [p["control"] for p in u8g_plan] == ["20%", "40%", "60%", "80%"]
@@ -954,7 +954,7 @@ class TestLatestGammaPassSelection:
         # Half reference luminance at 75% is genuinely too dark (below the 1000-nit knee)
         # and must emit "up" rather than being suppressed as an above-knee 80% patch.
         m_dark = dc_replace(m_on, Y=y_on_target * 0.5)
-        plan = u8g_gamma_control_plan(
+        plan = per_point_gamma_control_plan(
             [m_dark], 0.0, 1000.0, "full", "10bit", GAMMA_TRACKING_LEVELS, "PQ (ST.2084)"
         )
         assert len(plan) == 1
@@ -971,7 +971,7 @@ class TestLatestGammaPassSelection:
             timestamp="2026-04-19T12:00:00",
         )
         assert latest_gamma_pass([empty_rgb], GAMMA_TRACKING_LEVELS, "full", "8bit") == []
-        plan = u8g_gamma_control_plan(
+        plan = per_point_gamma_control_plan(
             [empty_rgb], 2.2, 100.0, "full", "8bit", GAMMA_TRACKING_LEVELS
         )
         assert len(plan) == 1

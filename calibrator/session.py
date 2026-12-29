@@ -38,7 +38,7 @@ from .guidance import (
     preset_gamma_control_plan,
     target_nits_for_colour,
     target_xy_for_colour,
-    u8g_gamma_control_plan,
+    per_point_gamma_control_plan,
     wb_control_plan,
     wb_hints,
     wb_measurement_type,
@@ -300,7 +300,7 @@ def workflow_setup(mode: str, pattern_generator: str) -> List[Dict[str, str]]:
                 },
                 {
                     "step": "Set TV picture mode",
-                    "detail": "Select the HDR picture mode shown in Prepare TV. Leave local dimming at your real viewing setting for HDR, usually High on the U8G. Reset WB/CMS controls.",
+                    "detail": "Select the HDR picture mode shown in Prepare TV. Leave local dimming at your real viewing setting for HDR. Reset WB/CMS controls.",
                 },
             ]
         return [
@@ -397,7 +397,7 @@ def workflow_setup(mode: str, pattern_generator: str) -> List[Dict[str, str]]:
             },
             {
                 "step": "Set TV picture mode",
-                "detail": "Select the HDR picture mode shown in Prepare TV. Leave local dimming at your real viewing setting for HDR, usually High on the U8G. Reset WB/CMS controls.",
+                "detail": "Select the HDR picture mode shown in Prepare TV. Leave local dimming at your real viewing setting for HDR. Reset WB/CMS controls.",
             },
         ]
     return [
@@ -597,7 +597,7 @@ def zro_step_instructions(
                 },
                 {
                     "step": "Adjust TV gamma",
-                    "detail": "Follow the control plan. For the U8G use the Gamma Calibration per-point controls. For preset-only TVs, switch the preset (2.2 → BT.1886 → 2.4, etc.).",
+                    "detail": "Follow the control plan. If your TV has per-point gamma controls, adjust those. If it only has presets, switch the preset (2.2 → BT.1886 → 2.4, etc.).",
                 },
                 {
                     "step": "Re-run the pass",
@@ -1926,7 +1926,7 @@ def session_view(s: Dict[str, Any]) -> Dict[str, Any]:
                 black_nits=black_nits,
             ),
             "control_plan": (
-                u8g_gamma_control_plan(
+                per_point_gamma_control_plan(
                     latest_pass,
                     target.gamma if target else 2.2,
                     score_target.peak_luminance_nits
@@ -1938,7 +1938,7 @@ def session_view(s: Dict[str, Any]) -> Dict[str, Any]:
                     target.eotf if target else "gamma",
                     black_nits=black_nits,
                 )
-                if s["tv_key"] == "u8g" and target
+                if tv.gamma_point_control and target
                 else preset_gamma_control_plan(
                     latest_pass,
                     target.gamma if target else 2.2,

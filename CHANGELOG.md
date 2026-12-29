@@ -7,6 +7,17 @@ changes.
 
 ## [Unreleased]
 
+### Changed
+
+- **TV-specific guidance comes from the profile (#894).** `TVProfile` has two new
+  fields, `gamma_point_control` and `supports_adb_cms`, which replace checks for the
+  U8G in the guidance code. U8G gamma advice now starts with the full TV name, and
+  shared HDR instructions no longer mention the U8G.
+- **Breaking: `u8g_gamma_control_plan` is now `per_point_gamma_control_plan` (#894).**
+  Arguments and results are unchanged.
+- `TVCAL_CMS_TOOL_DEX` sets the path of the `cms_tool.dex` helper used for ADB
+  control (#894). The old sibling-checkout path is still the default.
+
 ### Removed
 
 - **Removed the polling file-watcher fallback (#771).** `watchdog` is in
