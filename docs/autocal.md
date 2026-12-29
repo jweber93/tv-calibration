@@ -43,6 +43,6 @@ Damping makes each step smaller than the full calculated correction. When a step
 ADB control uses Hisense's own video API and is specific to the U8G. It can set color tuner values, picture mode, brightness, contrast and saturation.
 
 - `adb` must be on the server's `PATH`, and the TV must accept ADB connections. The Docker image does not include `adb`.
-- The TV needs a helper file, `cms_tool.dex`. This repository does not include it. The app's deploy action looks for it at `../hisense-cms-controller/tool/cms_tool.dex`, relative to this checkout.
+- The TV needs a helper file, `cms_tool.dex`. This repository does not include it. Set `TVCAL_CMS_TOOL_DEX` to its path before starting the server. When unset, the app's deploy action looks for `../hisense-cms-controller/tool/cms_tool.dex`, relative to this checkout.
 
 Without both, use manual mode.

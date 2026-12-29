@@ -16,6 +16,7 @@ Channel and range constants match HisVideoApi.java from TvSettingsPlus.apk:
   Hue/Saturation/Brightness range: -10 to +10
 """
 
+import os
 import re
 import subprocess
 from pathlib import Path
@@ -33,7 +34,8 @@ TVSETTINGS_APK = "/system/priv-app/TvSettingsPlus/TvSettingsPlus.apk"
 # CLASSPATH used for every app_process invocation.
 _CLASSPATH = f"{CMS_TOOL_DEVICE_PATH}:{TVSETTINGS_APK}"
 
-# Path to the local cms_tool.dex (relative to this file → repo root → tool/).
+# Default location of the local cms_tool.dex: a sibling checkout of
+# hisense-cms-controller. TVCAL_CMS_TOOL_DEX overrides it.
 _LOCAL_DEX = Path(__file__).parent.parent.parent / "hisense-cms-controller" / "tool" / "cms_tool.dex"
 
 # Maps colour names (matching TVProfile.CMS_COLOURS) to HisVideoApi channel IDs.
@@ -155,19 +157,31 @@ def is_cms_tool_deployed(device: Optional[str] = None) -> bool:
     return result.returncode == 0
 
 
+def _local_dex() -> Path:
+    """Return the cms_tool.dex to push, honouring ``TVCAL_CMS_TOOL_DEX``."""
+    override = os.environ.get("TVCAL_CMS_TOOL_DEX", "").strip()
+    return Path(override).expanduser() if override else _LOCAL_DEX
+
+
 def push_cms_tool(device: Optional[str] = None) -> dict:
     """
     Push the pre-built cms_tool.dex to the TV.
 
-    The DEX is read from hisense-cms-controller/tool/cms_tool.dex relative
-    to the repo root.  Returns {"ok": bool, "stdout": str, "stderr": str}.
+    The DEX is read from ``TVCAL_CMS_TOOL_DEX``, or from a sibling
+    hisense-cms-controller checkout when that is unset.
+    Returns {"ok": bool, "stdout": str, "stderr": str}.
     """
-    if not _LOCAL_DEX.exists():
-        return {"ok": False, "stdout": "", "stderr": f"Local DEX not found: {_LOCAL_DEX}"}
+    local_dex = _local_dex()
+    if not local_dex.exists():
+        return {
+            "ok": False,
+            "stdout": "",
+            "stderr": f"Local DEX not found: {local_dex}. Set TVCAL_CMS_TOOL_DEX to its path.",
+        }
     cmd = ["adb"]
     if device:
         cmd += ["-s", device]
-    cmd += ["push", str(_LOCAL_DEX), CMS_TOOL_DEVICE_PATH]
+    cmd += ["push", str(local_dex), CMS_TOOL_DEVICE_PATH]
     try:
         result = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
     except subprocess.TimeoutExpired as exc:
