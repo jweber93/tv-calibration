@@ -240,3 +240,43 @@ class TestUnchangedReRecordKeepsOldDate:
         # A genuinely changed measurement still refreshes the date.
         record_session("u8g", "sid-1", "SDR", {"post_cal": {"avg_de": 3.5}})
         assert load_history("u8g", limit=10)[0]["date"] != old_date
+
+class TestHistoryReadFailureIsNotDataLoss:
+    """#876: a failed history read must not look like an empty history."""
+
+    def test_record_session_raises_and_keeps_file_on_read_error(self, monkeypatch):
+        record_session("u8g", "sid-1", "SDR", {"post_cal": {"avg_de": 1.0}})
+        record_session("u8g", "sid-2", "SDR", {"post_cal": {"avg_de": 2.0}})
+        path = Path(os.environ["TVCAL_HISTORY_DIR"]) / "u8g" / "sessions.jsonl"
+        before = path.read_bytes()
+        real_open = open
+
+        def failing_open(file, *args, **kwargs):
+            mode = args[0] if args else kwargs.get("mode", "r")
+            if Path(file).resolve() == path.resolve() and "r" in mode:
+                raise OSError("permission denied")
+            return real_open(file, *args, **kwargs)
+
+        monkeypatch.setattr("builtins.open", failing_open)
+        with pytest.raises(OSError):
+            record_session("u8g", "sid-3", "SDR", {"post_cal": {"avg_de": 3.0}})
+        assert path.read_bytes() == before
+
+    def test_report_stays_200_when_history_read_fails(self, client, monkeypatch):
+        record_session("u8g", "old", "SDR", {"post_cal": {"avg_de": 1.0}})
+        sid = client.post("/api/session", json={"tv_key": "u8g"}).json()["id"]
+        _drive_to_report(client, sid, post_peak=138)
+        path = Path(os.environ["TVCAL_HISTORY_DIR"]) / "u8g" / "sessions.jsonl"
+        before = path.read_bytes()
+        real_open = open
+
+        def failing_open(file, *args, **kwargs):
+            mode = args[0] if args else kwargs.get("mode", "r")
+            if Path(file).resolve() == path.resolve() and "r" in mode:
+                raise OSError("permission denied")
+            return real_open(file, *args, **kwargs)
+
+        monkeypatch.setattr("builtins.open", failing_open)
+        resp = client.get(f"/api/session/{sid}/report")
+        assert resp.status_code == 200
+        assert path.read_bytes() == before

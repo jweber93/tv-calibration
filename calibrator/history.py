@@ -159,35 +159,32 @@ def record_session(
         entries: List[Dict[str, Any]] = []
         found = False
         if path.exists():
-            try:
-                with open(path, encoding="utf-8") as fh:
-                    for line in fh:
-                        line = line.strip()
-                        if line:
-                            try:
-                                existing = json.loads(line)
-                                if (
-                                    existing.get("session_id") == session_id
-                                    and existing.get("mode") == mode
+            with open(path, encoding="utf-8") as fh:
+                for line in fh:
+                    line = line.strip()
+                    if line:
+                        try:
+                            existing = json.loads(line)
+                            if (
+                                existing.get("session_id") == session_id
+                                and existing.get("mode") == mode
+                            ):
+                                # Legacy rows (pre-fingerprint) get one
+                                # re-save on the next report view; if no
+                                # field but the date changed, keep the
+                                # original calibration date (#725 review).
+                                if all(
+                                    existing.get(k) == v
+                                    for k, v in entry.items()
+                                    if k != "date"
                                 ):
-                                    # Legacy rows (pre-fingerprint) get one
-                                    # re-save on the next report view; if no
-                                    # field but the date changed, keep the
-                                    # original calibration date (#725 review).
-                                    if all(
-                                        existing.get(k) == v
-                                        for k, v in entry.items()
-                                        if k != "date"
-                                    ):
-                                        entry["date"] = existing["date"]
-                                    existing.update(entry)
-                                    found = True
-                                entries.append(existing)
-                            except json.JSONDecodeError:
-                                logger.warning("Skipped corrupted JSON line in %s", path)
-                                pass
-            except OSError:
-                pass
+                                    entry["date"] = existing["date"]
+                                existing.update(entry)
+                                found = True
+                            entries.append(existing)
+                        except json.JSONDecodeError:
+                            logger.warning("Skipped corrupted JSON line in %s", path)
+                            pass
 
         if not found:
             entries.append(entry)
