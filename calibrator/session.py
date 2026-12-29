@@ -181,7 +181,7 @@ CMS_PATCHES: Dict[str, Tuple[int, int, int]] = _cms_patch_set(235, 16)
 PATTERN_GENERATOR_OPTIONS: Dict[str, Dict[str, Any]] = {
     "lightspace_connect": {
         "label": "LightSpace Connect",
-        "desc": "Apple TV pattern generator driven from ColourSpace over the network",
+        "desc": "Apple TV pattern generator: live patches from ColourSpace for SDR, a generated video for HDR",
         "signal_range_hint": "Usually Limited Range for TV workflows unless you have explicitly set Apple TV/HDMI to Full.",
     },
     "dogegen": {
@@ -236,12 +236,12 @@ def workflow_setup(mode: str, pattern_generator: str) -> List[Dict[str, str]]:
                     "detail": "In Display Settings, set: Colour Space = Rec.709, White Point = D65, EOTF = BT.1886 (or 2.2 for brighter rooms).",
                 },
                 {
-                    "step": "Start Dogegen",
-                    "detail": "Use the Start Dogegen button in the Dogegen Companion card. The app launches Dogegen with resolve_sdr so ColourSpace can connect automatically. Confirm Dogegen is on the HDMI path you will calibrate and the TV is not showing an HDR badge.",
+                    "step": "Open the ColourSpace Network Server",
+                    "detail": f"In {app_name} go to Hardware Options → Network Server and click Connect. Do this before starting Dogegen, which tries to connect only once, at launch.",
                 },
                 {
-                    "step": f"Connect {app_name} to Dogegen",
-                    "detail": f"In {app_name} go to Hardware → Pattern Generator → Resolve. Dogegen is already listening; ColourSpace should connect automatically.",
+                    "step": "Start Dogegen",
+                    "detail": "Use the Start Dogegen button in the Dogegen Companion card. The app launches Dogegen with resolve_sdr, and Dogegen connects to ColourSpace. Confirm Dogegen is on the HDMI path you will calibrate and the TV is not showing an HDR badge.",
                 },
                 {
                     "step": "Fullscreen Dogegen",
@@ -275,12 +275,12 @@ def workflow_setup(mode: str, pattern_generator: str) -> List[Dict[str, str]]:
                     "detail": "In Display Settings, set Target Gamut / EOTF = ST2084 Rec2020. Use D65 as the white point target.",
                 },
                 {
-                    "step": "Start Dogegen",
-                    "detail": "Use the Start Dogegen button in the Dogegen Companion card. The app launches Dogegen with mode 10_hdr, maxcll, and resolve_hdr — no manual mode selection needed. Confirm your TV shows an HDR10 or HDR badge before measuring.",
+                    "step": "Open the ColourSpace Network Server",
+                    "detail": f"In {app_name} go to Hardware Options → Network Server and click Connect. Do this before starting Dogegen, which tries to connect only once, at launch.",
                 },
                 {
-                    "step": f"Connect {app_name} to Dogegen",
-                    "detail": f"In {app_name} go to Hardware → Pattern Generator → Resolve. Dogegen is already listening; ColourSpace should connect automatically.",
+                    "step": "Start Dogegen",
+                    "detail": "Use the Start Dogegen button in the Dogegen Companion card. The app launches Dogegen with mode 10_hdr, maxcll, and resolve_hdr, and Dogegen connects to ColourSpace — no manual mode selection needed. Confirm your TV shows an HDR10 or HDR badge before measuring.",
                 },
                 {
                     "step": "Fullscreen Dogegen",
@@ -350,11 +350,11 @@ def workflow_setup(mode: str, pattern_generator: str) -> List[Dict[str, str]]:
             },
             {
                 "step": "Connect LightSpace Connect",
-                "detail": "In ColourSpace go to Hardware → Network Server → LightSpace Connect. Enter the IP address shown in the LightSpace Connect app on your Apple TV. Click Connect.",
+                "detail": "In ColourSpace go to Hardware Options → Network Server and click Connect; it shows ColourSpace's IP address and port. Open LightSpace Connect on your Apple TV, on the same network, and it connects automatically. If it doesn't, use Manual connect mode in the app and enter ColourSpace's IP address. Then set Calibration Patches to Automatic.",
             },
             {
                 "step": "Configure patch settings",
-                "detail": "Set patch size to ~30%, background to black. For SDR leave HDR mode off.",
+                "detail": "Set patch size to ~30%, background to black. Keep the Apple TV output in SDR.",
             },
             {
                 "step": "Set CSV export folder",
@@ -384,12 +384,12 @@ def workflow_setup(mode: str, pattern_generator: str) -> List[Dict[str, str]]:
                 "detail": "In Display Settings, set: Colour Space = Rec.2020, White Point = D65, EOTF = PQ (ST.2084).",
             },
             {
-                "step": "Connect LightSpace Connect",
-                "detail": "Hardware → Network Server → LightSpace Connect. Enter Apple TV IP. Enable HDR mode in LightSpace Connect settings so patches are sent inside the HDR signal path.",
+                "step": "Generate the HDR patch video",
+                "detail": "HDR patches come from a video clip, not the live ColourSpace connection. With LightSpace Connect disconnected from ColourSpace, open Video Generator → Add Video and set the HDR Test Patches options to match your ColourSpace patch set. The generator is a separate in-app purchase.",
             },
             {
                 "step": "Configure patch settings",
-                "detail": "Set a 10% HDR window on black background. Ensure HDR is enabled in both ColourSpace and LightSpace Connect. Use 3% only as a secondary peak-highlight cross-check.",
+                "detail": "Use a 10% window on black background. Play the clip in sync with the same patch set in ColourSpace, using DIP Mode. Use 3% only as a secondary peak-highlight cross-check.",
             },
             {
                 "step": "Set CSV export folder",
@@ -418,8 +418,8 @@ def workflow_setup(mode: str, pattern_generator: str) -> List[Dict[str, str]]:
             "detail": "In Display Settings, set: Colour Space = Rec.2020, White Point = D65, EOTF = PQ (ST.2084). Note: DV applies internal tone mapping so absolute nit readings may not match HDR10.",
         },
         {
-            "step": "Connect LightSpace Connect",
-            "detail": "Hardware → Network Server → LightSpace Connect. Enter Apple TV IP. LightSpace Connect must send patches through the active DV signal path.",
+            "step": "Check LightSpace Connect patches",
+            "detail": "Light Illusion does not document a Dolby Vision workflow for LightSpace Connect. Measure only if the TV still shows its Dolby Vision badge while a patch is on screen; otherwise use the HDR10 workflow.",
         },
         {
             "step": "Set CSV export folder",
@@ -437,6 +437,7 @@ def grayscale_ramp_instructions(
     ramp_steps: int,
     signal_range: str = "limited",
     code_scale: str = "8bit",
+    pattern_generator: str = "lightspace_connect",
 ) -> Dict[str, Any]:
     opt = GRAYSCALE_RAMP_OPTIONS.get(ramp_steps, GRAYSCALE_RAMP_OPTIONS[11])
     interval = opt["interval"]
@@ -447,6 +448,16 @@ def grayscale_ramp_instructions(
         {"label": f"{p}% Gray", "rgb": [cv(p, signal_range, code_scale)] * 3}
         for p in levels
     ]
+    if pattern_generator == "dogegen":
+        verify_step = {
+            "step": "Verify Dogegen",
+            "detail": "Confirm Dogegen is connected to ColourSpace — ZRO will send each patch to it automatically.",
+        }
+    else:
+        verify_step = {
+            "step": "Verify LightSpace Connect",
+            "detail": "For live SDR patches, confirm LightSpace Connect is listed under Connected Clients — ZRO will send each patch to your Apple TV automatically.",
+        }
     if step == "pre_grayscale":
         return {
             "title": "Run Pre-Cal Grayscale in ZRO",
@@ -456,10 +467,7 @@ def grayscale_ramp_instructions(
                     "step": "Open grayscale workflow",
                     "detail": f"In ZRO, go to Measure → Grayscale Tracking (or Ramp). Select the {preset_desc}.",
                 },
-                {
-                    "step": "Verify LightSpace Connect",
-                    "detail": "Confirm LightSpace Connect is connected — ZRO will send each patch to your Apple TV automatically.",
-                },
+                verify_step,
                 {
                     "step": "Run the ramp",
                     "detail": "Click Run / Start. ZRO will display each gray patch, wait for stabilisation, and take a reading. Do not adjust any TV controls during this pass.",
@@ -486,6 +494,21 @@ def grayscale_ramp_instructions(
         ],
         "patches": patches,
     }
+
+
+def _lightspace_connect_note(mode: Optional[str]) -> Optional[Dict[str, str]]:
+    """Leading step for modes where ColourSpace can't send this app live patches."""
+    if mode == "HDR10":
+        return {
+            "step": "Use the generated HDR video",
+            "detail": "ColourSpace does not send HDR patches to LightSpace Connect live. Wherever the steps below use Single Patch or have ZRO display patches, show the matching patches from your generated video instead. For a full sequence, play it in sync using DIP Mode.",
+        }
+    if mode == "Dolby Vision":
+        return {
+            "step": "Check the Dolby Vision badge",
+            "detail": "Light Illusion does not document a Dolby Vision workflow for LightSpace Connect. Measure only if the TV still shows its Dolby Vision badge while a patch is on screen; otherwise use the HDR10 workflow.",
+        }
+    return None
 
 
 def zro_step_instructions(
@@ -1799,7 +1822,11 @@ def session_view(s: Dict[str, Any]) -> Dict[str, Any]:
             "warnings": measurement_warning_messages(measurement_dicts),
         }
         view["zro_instructions"] = grayscale_ramp_instructions(
-            step, ramp_steps, signal_range, code_scale
+            step,
+            ramp_steps,
+            signal_range,
+            code_scale,
+            s.get("pattern_generator", "lightspace_connect"),
         )
     elif step == "luminance":
         latest_lum = s["lum_measurements"][-1] if s["lum_measurements"] else None
@@ -1994,6 +2021,14 @@ def session_view(s: Dict[str, Any]) -> Dict[str, Any]:
         view["zro_instructions"] = zro_step_instructions(
             signal_range, s.get("pattern_generator", "lightspace_connect"), code_scale
         )["color_tuner"]
+    if s.get("pattern_generator", "lightspace_connect") == "lightspace_connect":
+        note = _lightspace_connect_note(mode)
+        if note and "zro_instructions" in view:
+            instructions = view["zro_instructions"]
+            view["zro_instructions"] = {
+                **instructions,
+                "steps": [note, *instructions["steps"]],
+            }
     return view
 
 

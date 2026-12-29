@@ -10,8 +10,8 @@ This mirrors the [ZRO Bridge](../zro-bridge/) pattern (`bridge.py`), applied
 to Dogegen's process-control logic that previously lived only in `server.py`
 as direct `subprocess.Popen` calls.
 
-`POST /patch` (#630) drives Dogegen directly over Light Illusion's public
-"Resolve" pattern protocol — the same one ColourSpace uses — so the app can
+`POST /patch` (#630) drives Dogegen directly over the Light Illusion Network
+Protocol (Dogegen calls it "Resolve") — the one ColourSpace uses — so the app can
 show an arbitrary RGB patch on the TV with **no ColourSpace/ZRO license
 running at all**. See [Direct-drive Dogegen](#direct-drive-dogegen-no-colourspace)
 below.
@@ -128,8 +128,10 @@ Dogegen stays connected — for review purposes, this is functionally
 
 ## Direct-drive Dogegen (no ColourSpace)
 
-Dogegen speaks Light Illusion's public "Resolve" pattern protocol — the
-same one ColourSpace uses to tell it which patch to show. Dogegen is the
+Dogegen speaks the
+[Light Illusion Network Protocol](https://lightillusion.com/network_server_manual.html),
+which ColourSpace uses to tell it which patch to show. Dogegen's own commands
+call it "Resolve", so this agent's `resolve_*` settings keep that name. Dogegen is the
 TCP *client* side of that protocol: when launched with
 `resolve_hdr`/`resolve_sdr`, it dials out to a host:port (default
 `127.0.0.1:20002`) and waits to be told what to display. Historically that

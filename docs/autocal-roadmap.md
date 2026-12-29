@@ -8,7 +8,7 @@ Tracking issues:
 
 - **#519** — Autocal: guided closed-loop measure → correct → apply → re-measure (CMS first)
 - **#520** — ArgyllCMS direct-meter backend (license-free measurement, SDR + HDR)
-- **#521** — Light Illusion Integration Protocol backend (ColourSpace Servant mode)
+- **#521** — Light Illusion Integration Protocol backend (ColourSpace Servant mode) — closed, not planned
 
 ---
 
@@ -30,8 +30,7 @@ existing guidance engine wrapped in a tight measure/instruct/remeasure loop with
 convergence tracking. ADB auto-apply then layers onto the same controller.
 
 Likewise the **measurement source is pluggable** (`measure(patch) -> XYZ`), so the
-same controller runs over the ZRO Bridge today and over ArgyllCMS (#520) or the
-Integration Protocol (#521) later, unchanged.
+same controller runs over the ZRO Bridge or ArgyllCMS (#520), unchanged.
 
 ---
 
@@ -93,19 +92,15 @@ quirks need care.
 
 ---
 
-## Item 3 — Light Illusion Integration Protocol backend — #521
+## Item 3 — Light Illusion Integration Protocol backend — #521 (not planned)
 
-Finish the stubbed `remote_control_backend.py` so ColourSpace (Servant mode,
-TCP 20102) is fully scriptable — set patch RGB, trigger the probe, read XYZ back.
-Same mechanism as JVC AutoCal / ADL4CS. Keeps ZRO; requires a paid license.
+Not being pursued. Dogegen (#630) covers direct patch control and ArgyllCMS
+(#520) covers measurement, so the loop needs neither ColourSpace nor this
+protocol. `remote_control_backend.py` remains an unimplemented stub.
 
-| # | Sub-task | Spec | Definition of Done | Complexity |
-|---|---|---|---|---|
-| 3-pre | **Acquire spec** | Get the Integration Protocol PDF/source from Light Illusion (paid license). | Spec in hand. **Blocks everything below.** | — |
-| 3a | Protocol framing | Implement `send_command()` encode/decode + connection state machine (TCP 20102). | Round-trips against spec fixtures; reconnects on drop. | **High** (protocol impl, error-prone) |
-| 3b | Patch + measure ops | `set_patch(rgb,size,depth)`, `trigger_measurement()→XYZ`. | Sets patch and returns absolute-nit XYZ against a Servant-mode instance. | Medium |
-| 3c | Wire into bridge + fix `/measure/sequence` | Set patch RGB before each measure (fixes today's RGB-ignored behavior in `bridge.py`). | Sequence honors per-patch RGB; conforms to `MeasurementSource`. | Low–med |
-| 3d | Docs / tests | Servant-mode setup; framing tests. | Documented; encode/decode tested. | Low–med |
+The one remaining piece is tracked in #540: the app must set each patch through
+the Dogegen agent's `POST /patch` (#630) before measuring, both in
+`/measure/sequence` and in the Autocal loop.
 
 ---
 
@@ -116,4 +111,4 @@ Same mechanism as JVC AutoCal / ADL4CS. Keeps ZRO; requires a paid license.
 2. **2a–2g** (Argyll) — unlocks the no-paid-products goal; plugs into 1a's
    `MeasurementSource`.
 3. **1f** (ADB auto-apply) — cheap add-on once the loop exists.
-4. **3** (Integration Protocol) — only after the spec is acquired.
+4. **#540** (set each patch before measuring) — calls the Dogegen agent's `POST /patch` from #630.
