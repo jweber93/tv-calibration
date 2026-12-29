@@ -187,7 +187,7 @@ export function Prepare({ session, dogegenStatus, onConfirmPrepared, onPrev, onS
         <Card title={<>Grayscale Ramp <Tooltip text="Number of gray patches measured from 0–100% stimulus. More steps give the guidance engine more data for curve fitting and ABL detection." /></>}>
           <div className="text-sm muted" style={{ marginBottom: 12 }}>
             {selectedGenerator === 'dogegen'
-              ? 'Dogegen works well with a denser grayscale sweep. For HDR10 on the U8G, use the 21-step ramp so the pre/post grayscale pages show the full 0–100% pass in 5% steps.'
+              ? 'Dogegen works well with a denser grayscale sweep. For HDR10, use the 21-step ramp so the pre/post grayscale pages show the full 0–100% pass in 5% steps.'
               : 'Choose the grayscale ramp density that matches the LightSpace Connect tier you are using.'}
           </div>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
@@ -208,7 +208,7 @@ export function Prepare({ session, dogegenStatus, onConfirmPrepared, onPrev, onS
                   <span className="text-sm"><strong>{opt.label}</strong></span>
                   <span className="text-sm muted" style={{ display: 'block' }}>
                     {selectedGenerator === 'dogegen' && opt.steps === 21
-                      ? 'Recommended for Dogegen HDR workflows on the U8G.'
+                      ? 'Recommended for Dogegen HDR workflows.'
                       : opt.summary}
                   </span>
                 </span>

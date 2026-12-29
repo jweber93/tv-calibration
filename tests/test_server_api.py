@@ -442,7 +442,14 @@ class TestPrepareStep:
         texts = " ".join(f'{s["step"]} {s["detail"]}' for s in steps)
         assert "HDR10" in texts or "Apple TV" in texts or "signal" in texts.lower()
         assert "10%" in texts
-        assert "High" in texts
+        assert "real viewing setting for HDR" in texts
+        # The shared text is model-neutral; the U8G's own value comes from its profile.
+        assert "U8G" not in texts
+        dimming = {
+            item["setting"]: item["value"]
+            for item in resp.json()["prepare_data"]["configure_settings"]
+        }["Local Dimming"]
+        assert dimming.startswith("High for HDR")
 
     def test_prepare_view_includes_pattern_generator_options(self, client, session_id):
         self._to_prepare(client, session_id)

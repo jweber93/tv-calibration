@@ -43,12 +43,18 @@ class TVProfile:
     gamma_note: str = ""  # Optional per-TV note shown during gamma step
     GAMMA_NOTES: List[str] = field(default_factory=list)
     GAMMA_WORKFLOWS: List[str] = field(default_factory=lambda: ["quick"])
+    # Name of the menu that adjusts gamma per stimulus level in 5-point steps,
+    # e.g. "Gamma Calibration". Empty means the TV only has gamma presets, so the
+    # guidance recommends a preset instead of per-point moves.
+    gamma_point_control: str = ""
 
     # Colour Management System (CMS)
     CMS_MENU_PATH: str = ""
     CMS_CONTROLS: List[str] = field(default_factory=list)
     CMS_COLOURS: List[str] = field(default_factory=list)
     CMS_NOTES: List[str] = field(default_factory=list)
+    # True if calibrator/adb_control.py can write this TV's CMS controls.
+    supports_adb_cms: bool = False
 
     # Quality gate thresholds for adaptive multi-pass loop (#166)
     quality_gate_thresholds: Dict[str, Any] = field(default_factory=dict)
@@ -131,6 +137,7 @@ def _build_u8g_profile() -> TVProfile:
         ],
         GAMMA_MENU_PATH="Settings → Picture → Calibration Settings → Gamma / Gamma Calibration",
         gamma_note="The U8G may label this differently per firmware version.",
+        gamma_point_control="Gamma Calibration",
         GAMMA_WORKFLOWS=["quick", "fine"],
         GAMMA_NOTES=[
             "Set the main Gamma preset first. Use BT.1886 when the whole curve is too bright and 2.2 when the whole curve is too dark.",
@@ -140,6 +147,7 @@ def _build_u8g_profile() -> TVProfile:
             "After every 5-point move, re-measure the same gray patch first. When that point is close, rerun the full 20/40/60/80% pass before making more changes.",
         ],
         CMS_MENU_PATH="Settings → Picture → Calibration Settings → Colour Tuner",
+        supports_adb_cms=True,
         CMS_CONTROLS=["Hue", "Saturation", "Brightness"],
         CMS_COLOURS=["Red", "Green", "Blue", "Cyan", "Magenta", "Yellow"],
         CMS_NOTES=[
