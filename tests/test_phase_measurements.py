@@ -300,6 +300,7 @@ def test_cms_single_colour_remeasure_keeps_the_other_colours(client, monkeypatch
 def _llm_run_calls(client, monkeypatch, sid):
     _configure(client, sid)
     urlopen = _fake_urlopen(monkeypatch)
+    monkeypatch.setattr(server, "_query_next_patch_strategy", lambda *a, **k: None)
     monkeypatch.setattr(server, "threading", SimpleNamespace(Thread=_InlineThread))
     assert client.post(f"/api/session/{sid}/llm/run").status_code == 200
     return urlopen.call_count
