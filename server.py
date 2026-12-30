@@ -1758,25 +1758,9 @@ def llm_run(sid: str):
             400, "No measurements for the current step; import data before running LLM analysis."
         )
 
-    patches = [_measurement_to_patch(m) for m in measurements]
-    cfg = _session_to_analysis_config(session)
-    target = session.get("target")
-    white_point = target.white_point_xy if target else None
-    llm_cfg = LLMConfig.from_dict(llm_cfg_dict, default_timeout=30.0)
-    phase_str = session.get("step", "baseline")
-
-    t = threading.Thread(
-        target=_run_llm_background,
-        args=(sid, patches, cfg, phase_str, llm_cfg),
-        kwargs={
-            "white_point": white_point,
-            "references": _get_phase_references(session, measurements),
-            "expected_patch_count": _get_phase_patch_count(session),
-        },
-        daemon=True,
-    )
-    t.start()
-
+    # Reuse the automatic-trigger path so manual runs send the same TV,
+    # history and slider context.
+    _maybe_trigger_llm(sid, session)
     return {"status": "running"}
 
 
