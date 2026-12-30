@@ -5,9 +5,28 @@ import pytest
 from fastapi.testclient import TestClient
 
 from calibrator import Measurement
-from calibrator.reports import comparison_payload
+from calibrator.reports import comparison_payload_from_reports, report_payload
 import server as server_module
 from server import app, _sessions
+
+
+def _compare_sessions(session_a, session_b):
+    return comparison_payload_from_reports(
+        {
+            "id": session_a.get("id", ""),
+            "date": session_a.get("created_at", ""),
+            "mode": session_a.get("mode", ""),
+            "tv_key": session_a.get("tv_key"),
+            "report": report_payload(session_a),
+        },
+        {
+            "id": session_b.get("id", ""),
+            "date": session_b.get("created_at", ""),
+            "mode": session_b.get("mode", ""),
+            "tv_key": session_b.get("tv_key"),
+            "report": report_payload(session_b),
+        },
+    )
 
 
 # ── Fixtures ──────────────────────────────────────────────────────────────────
@@ -65,7 +84,7 @@ class TestComparisonPayload:
         sess_a = _sessions[sid_a]
         sess_b = _sessions[sid_b]
 
-        result = comparison_payload(sess_a, sess_b)
+        result = _compare_sessions(sess_a, sess_b)
 
         assert "session_a" in result
         assert "session_b" in result
@@ -77,7 +96,7 @@ class TestComparisonPayload:
         sid = _make_session_with_measurements(client)
         sess = _sessions[sid]
 
-        result = comparison_payload(sess, sess)
+        result = _compare_sessions(sess, sess)
         deltas = result["deltas"]
 
         # Same session: all non-None deltas should be 0.0
@@ -89,7 +108,7 @@ class TestComparisonPayload:
         sid_a = _make_session_with_measurements(client)
         sid_b = _make_session_with_measurements(client)
 
-        result = comparison_payload(_sessions[sid_a], _sessions[sid_b])
+        result = _compare_sessions(_sessions[sid_a], _sessions[sid_b])
         assert result["tv_mismatch"] is False
         assert result["mode_mismatch"] is False
 
@@ -97,7 +116,7 @@ class TestComparisonPayload:
         sid_a = _make_session_with_measurements(client, mode="SDR")
         sid_b = _make_session_with_measurements(client, mode="HDR10")
 
-        result = comparison_payload(_sessions[sid_a], _sessions[sid_b])
+        result = _compare_sessions(_sessions[sid_a], _sessions[sid_b])
         assert result["mode_mismatch"] is True
 
     def test_comparison_deltas_are_b_minus_a(self, client):
@@ -106,14 +125,14 @@ class TestComparisonPayload:
         # Inflate session B's peak luminance to create a detectable delta
         _sessions[sid_b]["peak_luminance"] = 600.0
 
-        result = comparison_payload(_sessions[sid_a], _sessions[sid_b])
+        result = _compare_sessions(_sessions[sid_a], _sessions[sid_b])
         delta_peak = result["deltas"]["peak_luminance"]
         assert delta_peak is not None
         assert abs(delta_peak - 100.0) < 1.0  # 600 - 500 = 100
 
     def test_comparison_reports_include_tv_name(self, client):
         sid_a = _make_session_with_measurements(client)
-        result = comparison_payload(_sessions[sid_a], _sessions[sid_a])
+        result = _compare_sessions(_sessions[sid_a], _sessions[sid_a])
         assert result["session_a"]["tv"]
         assert result["session_b"]["tv"]
 
@@ -142,7 +161,7 @@ class TestComparisonPayloadSessionIds:
     def test_comparison_payload_includes_session_ids(self, client):
         sid_a = _make_session_with_measurements(client)
         sid_b = _make_session_with_measurements(client)
-        result = comparison_payload(_sessions[sid_a], _sessions[sid_b])
+        result = _compare_sessions(_sessions[sid_a], _sessions[sid_b])
         assert result["session_id_a"] == sid_a
         assert result["session_id_b"] == sid_b
 
@@ -163,7 +182,7 @@ class TestComparisonEdgeCases:
         sid_b = _make_session_with_measurements(client)
         _sessions[sid_a]["pre_measurements"] = []
 
-        result = comparison_payload(_sessions[sid_a], _sessions[sid_b])
+        result = _compare_sessions(_sessions[sid_a], _sessions[sid_b])
         deltas = result["deltas"]
 
         assert deltas["pre_cal_avg_de"] is None
@@ -175,7 +194,7 @@ class TestComparisonEdgeCases:
         sid_b = _make_session_with_measurements(client)
         _sessions[sid_b]["post_measurements"] = []
 
-        result = comparison_payload(_sessions[sid_a], _sessions[sid_b])
+        result = _compare_sessions(_sessions[sid_a], _sessions[sid_b])
         deltas = result["deltas"]
 
         assert deltas["post_cal_avg_de"] is None
@@ -210,7 +229,7 @@ class TestComparisonEdgeCases:
         assert report["pre_cal"]["avg_de"] == 0.0
         assert report["improvement_pct"] is None
 
-        result = comparison_payload(sess, sess)
+        result = _compare_sessions(sess, sess)
         assert result["deltas"]["improvement_pct"] is None
 
     def test_comparison_one_session_empty_one_complete(self, client):
@@ -219,7 +238,7 @@ class TestComparisonEdgeCases:
         _sessions[sid_a]["pre_measurements"] = []
         _sessions[sid_a]["post_measurements"] = []
 
-        result = comparison_payload(_sessions[sid_a], _sessions[sid_b])
+        result = _compare_sessions(_sessions[sid_a], _sessions[sid_b])
         deltas = result["deltas"]
 
         assert deltas["pre_cal_avg_de"] is None
@@ -245,7 +264,7 @@ class TestComparisonEdgeCases:
         _sessions[sid_a]["pre_measurements"] = invalid_measurements
         _sessions[sid_a]["post_measurements"] = invalid_measurements
 
-        result = comparison_payload(_sessions[sid_a], _sessions[sid_b])
+        result = _compare_sessions(_sessions[sid_a], _sessions[sid_b])
         report_a = result["session_a"]["report"]
 
         assert report_a["pre_cal"]["avg_de"] is None

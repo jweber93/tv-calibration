@@ -13,8 +13,6 @@ from calibrator import (
     eotf_from_luminance,
     gamma_from_luminance,
     is_pq_eotf,
-    rating_emoji,
-    direction_hint,
     D65_XY,
     D65_XYZ,
     Measurement,
@@ -283,53 +281,6 @@ class TestEotfFromLuminance:
     def test_boundary_stimulus_returns_none(self):
         assert eotf_from_luminance(50, 1000.0, 0, "pq") is None
         assert eotf_from_luminance(50, 1000.0, 100, "pq") is None
-
-
-# ---------------------------------------------------------------------------
-# rating_emoji
-# ---------------------------------------------------------------------------
-
-class TestRatingEmoji:
-    def test_excellent(self):
-        assert "Excellent" in rating_emoji(0.5)
-
-    def test_good(self):
-        assert "Good" in rating_emoji(1.5)
-
-    def test_acceptable(self):
-        assert "Acceptable" in rating_emoji(2.5)
-
-    def test_needs_work(self):
-        assert "Needs work" in rating_emoji(4.0)
-
-    def test_boundary_excellent(self):
-        assert "Excellent" in rating_emoji(1.0)
-
-    def test_boundary_good(self):
-        assert "Good" in rating_emoji(2.0)
-
-
-# ---------------------------------------------------------------------------
-# direction_hint
-# ---------------------------------------------------------------------------
-
-class TestDirectionHint:
-    def test_on_target(self):
-        assert "On target" in direction_hint(0.3127, 0.3127, "x")
-
-    def test_decrease(self):
-        result = direction_hint(0.32, 0.31, "Red Gain")
-        assert "Decrease" in result
-        assert "Red Gain" in result
-
-    def test_increase(self):
-        result = direction_hint(0.30, 0.31, "Green Gain")
-        assert "Increase" in result
-        assert "Green Gain" in result
-
-    def test_within_deadband(self):
-        """Difference < 0.001 should be on target."""
-        assert "On target" in direction_hint(0.31270, 0.31275)
 
 
 # ---------------------------------------------------------------------------

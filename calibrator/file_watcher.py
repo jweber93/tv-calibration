@@ -15,7 +15,6 @@ Usage (from server.py)::
         session_getter=lambda: _sessions.get(sid),
         session_saver=lambda: _save_session(sid),
         measurement_deserializer=_deserialize_measurement,
-        grayscale_level_count=len(GRAYSCALE_LEVELS),
     )
 """
 
@@ -117,7 +116,6 @@ class _ZROHandler(FileSystemEventHandler):
         session_getter: Callable[[], Optional[Dict]],
         session_saver: Callable[[], None],
         measurement_deserializer: Optional[Callable[[Dict], object]] = None,
-        grayscale_level_count: int = 11,
         watched_file: Optional[str] = None,
         post_import_hook: Optional[Callable[[Dict], None]] = None,
         session_lock: Optional[threading.RLock] = None,
@@ -701,7 +699,6 @@ def start_watching(
     session_getter: Callable[[], Optional[Dict]],
     session_saver: Callable[[], None],
     measurement_deserializer: Optional[Callable[[Dict], object]] = None,
-    grayscale_level_count: int = 11,
     post_import_hook: Optional[Callable[[Dict], None]] = None,
     session_lock: Optional[threading.RLock] = None,
 ) -> None:
@@ -725,9 +722,6 @@ def start_watching(
         object type stored in session measurement lists (e.g.
         ``_deserialize_measurement`` from server.py).  When ``None`` the
         raw dicts are stored directly.
-    grayscale_level_count:
-        Number of grayscale levels required for a complete pre-cal ramp
-        (used for auto-advancing the session step).  Defaults to 11.
     session_lock:
         Optional threading lock held while the session is read, mutated,
         and saved.  Prevents race conditions with concurrent session
@@ -758,7 +752,6 @@ def start_watching(
         session_getter,
         session_saver,
         measurement_deserializer=measurement_deserializer,
-        grayscale_level_count=grayscale_level_count,
         watched_file=watched_file,
         post_import_hook=post_import_hook,
         session_lock=session_lock,

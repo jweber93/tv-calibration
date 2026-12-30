@@ -98,7 +98,6 @@ from calibrator.session import (
     SDR_AMBIENT_GUIDE,
     SessionStore,
     deserialize_measurement as _deserialize_measurement,
-    grayscale_levels_for_ramp as _grayscale_levels_for_ramp,
     now as _now,
     repass_phase_used as _repass_phase_used,
     scoring_target as _scoring_target,
@@ -4014,7 +4013,7 @@ _WATCH_ROOT = Path(os.getenv("WATCH_ROOT", Path.home().resolve())).resolve()
 @app.post("/api/watch/config")
 def watch_config(body: WatchConfigBody):
     sid = body.sid
-    session = store.get(sid)
+    store.get(sid)
     abs_path = Path(body.path).resolve()
     try:
         abs_path.relative_to(_WATCH_ROOT)
@@ -4031,9 +4030,6 @@ def watch_config(body: WatchConfigBody):
             lambda: _sessions.get(sid),
             lambda: _save_session(sid),
             measurement_deserializer=_deserialize_measurement,
-            grayscale_level_count=len(
-                _grayscale_levels_for_ramp(session.get("grayscale_ramp_steps", 11))
-            ),
             post_import_hook=lambda sess: _maybe_trigger_llm(sid, sess),
             session_lock=store._lock,
         )
