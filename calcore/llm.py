@@ -386,30 +386,6 @@ def call_llm(
         raise RuntimeError(f"LLM response missing content: {raw[:500]}") from exc
 
 
-def hash_summary(summary: Summary) -> str:
-    blob = json.dumps(
-        {
-            "meta": summary.meta,
-            "gray": [
-                summary.grayscale_avg_de,
-                summary.grayscale_max_de,
-                summary.grayscale_over_3,
-                summary.gamma_midtones,
-                summary.pq_err_midtones,
-            ],
-            "color": [
-                summary.color_75_avg_de,
-                summary.color_75_max_de,
-                summary.color_100_avg_de,
-                summary.color_100_max_de,
-            ],
-        },
-        sort_keys=True,
-        default=str,
-    )
-    return str(abs(hash(blob)))
-
-
 def _has_settings(value: Any) -> bool:
     """Return True if *value* holds at least one recorded slider value."""
     if isinstance(value, dict):
@@ -557,7 +533,6 @@ class PatchStrategy:
 
 def query_next_patch_strategy(
     current_summary: Summary,
-    session_history: List[Dict[str, Any]],
     phase: str,
     budget_remaining: int,
     llm: LLMConfig,
@@ -585,23 +560,10 @@ def query_next_patch_strategy(
         summary_dict["top_offenders"] = top
     summary_dict["meta"] = _phase_meta(current_summary, phase, mode or "")
 
-    # Compact prior-step history for this session
-    history_items = []
-    for h in session_history[-3:]:
-        history_items.append(
-            {
-                "phase": h.get("phase"),
-                "grayscale_avg_de": h.get("grayscale_avg_de"),
-                "gamma_midtones": h.get("gamma_midtones"),
-                "color_100_avg_de": h.get("color_100_avg_de"),
-            }
-        )
-
     payload = {
         "current_phase": phase,
         "budget_remaining": budget_remaining,
         "current_summary": summary_dict,
-        "session_step_history": history_items,
     }
 
     prompt = (

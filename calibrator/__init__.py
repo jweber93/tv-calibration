@@ -43,12 +43,10 @@ from .session import SessionStore
 from .utils import (
     delta_e_ciede2000_xyY,
     delta_xy,
-    direction_hint,
     eotf_from_luminance,
     gamma_from_luminance,
     is_pq_eotf,
     pq_point_above_knee,
-    rating_emoji,
     stimulus_pct_from_code_value,
 )
 from .zro_import import parse_zro_csv, ZROImportResult
@@ -70,7 +68,6 @@ __all__ = [
     "ciede2000", "delta_e_cie76", "delta_e_ciede2000_xyY", "xyY_to_lab",
     "delta_xy", "gamma_from_luminance", "eotf_from_luminance", "is_pq_eotf",
     "pq_point_above_knee",
-    "rating_emoji", "direction_hint",
     "stimulus_pct_from_code_value",
     "TVProfile", "TV_PROFILES", "DEFAULT_TV_PROFILE", "get_tv_profile",
     "TVSettings",

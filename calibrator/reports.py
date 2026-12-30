@@ -141,34 +141,6 @@ def report_payload(session: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
-def comparison_payload(
-    session_a: Dict[str, Any],
-    session_b: Dict[str, Any],
-) -> Dict[str, Any]:
-    """Build a delta comparison payload between two calibration sessions.
-
-    session_a is the baseline/earlier session; session_b is the more recent.
-    Reports scalars for all metric fields; flags TV and mode mismatches so callers
-    can surface a warning rather than crashing.
-    """
-    return comparison_payload_from_reports(
-        {
-            "id": session_a.get("id", ""),
-            "date": session_a.get("created_at", ""),
-            "mode": session_a.get("mode", ""),
-            "tv_key": session_a.get("tv_key"),
-            "report": report_payload(session_a),
-        },
-        {
-            "id": session_b.get("id", ""),
-            "date": session_b.get("created_at", ""),
-            "mode": session_b.get("mode", ""),
-            "tv_key": session_b.get("tv_key"),
-            "report": report_payload(session_b),
-        },
-    )
-
-
 def comparison_payload_from_reports(
     side_a: Dict[str, Any],
     side_b: Dict[str, Any],

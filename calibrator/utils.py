@@ -215,44 +215,6 @@ def delta_e_ciede2000_xyY(
     return ciede2000(lab1, lab2)
 
 
-def rating_emoji(delta_e: float) -> str:
-    if delta_e <= 1.0:
-        return "[bold green]★★★ Excellent[/bold green]"
-    if delta_e <= 2.0:
-        return "[green]★★☆ Good[/green]"
-    if delta_e <= 3.0:
-        return "[yellow]★☆☆ Acceptable[/yellow]"
-    return "[red]✗ Needs work[/red]"
-
-
-def direction_hint(measured_val, target_val, label="") -> str:
-    diff = measured_val - target_val
-    if abs(diff) < 0.001:
-        return "[green]On target[/green]"
-    if diff > 0:
-        return f"[yellow]↓ Decrease {label}[/yellow]"
-    return f"[cyan]↑ Increase {label}[/cyan]"
-
-
-_MEASUREMENT_BUCKETS = (
-    "pre_measurements",
-    "wb_measurements",
-    "gamma_measurements",
-    "cms_measurements",
-    "post_measurements",
-)
-
-
-def get_all_measurements(session: dict) -> list:
-    """Return a flat list of all measurements across every bucket."""
-    result: list = []
-    for key in _MEASUREMENT_BUCKETS:
-        bucket = session.get(key)
-        if bucket:
-            result.extend(bucket)
-    return result
-
-
 # Workflow step -> the bucket holding that step's readings. The pre and post
 # ramps are separate calibration states; the four steps between them adjust the
 # panel and are anchored to the luminance step's white.

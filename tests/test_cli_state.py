@@ -8,7 +8,6 @@ def _state():
     return SessionState(
         phase="cms",
         last_mtime=123.0,
-        last_report_hash="abc",
         config=AnalysisConfig(mode="sdr", eotf="gamma22", target_space="bt709", code_max=255),
         llm=LLMConfig(endpoint="http://localhost:4000", model="m", api_key="dummy-secret-key"),
     )
@@ -20,6 +19,7 @@ def test_save_state_does_not_persist_llm_or_api_key(tmp_path):
     text = path.read_text(encoding="utf-8")
     assert "dummy-secret-key" not in text
     assert "llm" not in json.loads(text)
+    assert "last_report_hash" not in json.loads(text)
 
 
 def test_load_state_ignores_legacy_llm_section(tmp_path):
@@ -42,3 +42,4 @@ def test_load_state_ignores_legacy_llm_section(tmp_path):
     assert loaded.config.mode == "hdr"
     assert loaded.config.code_max == 1023
     assert loaded.llm.api_key == ""
+    assert not hasattr(loaded, "last_report_hash")

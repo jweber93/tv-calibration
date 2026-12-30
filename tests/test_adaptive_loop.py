@@ -1709,7 +1709,6 @@ class TestLuminanceGateContract:
                     # reading (#822 review item 2).
                     meta={"measured_peak_y": 120.0},
                 ),
-                [],
                 "luminance",
                 10,
                 _llm_mock(),
@@ -1742,7 +1741,6 @@ class TestLuminanceGateContract:
                     white=self.WHITE_OUT,
                     meta={"measured_peak_y": 120.0},
                 ),
-                [],
                 "luminance",
                 10,
                 _llm_mock(),

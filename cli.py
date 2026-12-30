@@ -22,7 +22,7 @@ from calcore import (
     determine_phase,
     parse_measurement_csv,
 )
-from calcore.llm import hash_summary, query_delta_summary
+from calcore.llm import query_delta_summary
 from calcore.models import Summary
 
 
@@ -143,7 +143,6 @@ def save_state(path: Path, state: SessionState) -> None:
     payload = {
         "phase": state.phase,
         "last_mtime": state.last_mtime,
-        "last_report_hash": state.last_report_hash,
         "config": asdict(state.config),
         # Never persist llm: it holds the API key, and main() rebuilds it
         # from args/env on every run.
@@ -162,7 +161,6 @@ def load_state(path: Path, default_cfg: AnalysisConfig) -> SessionState:
         return SessionState(
             phase=raw.get("phase", "baseline"),
             last_mtime=float(raw.get("last_mtime", 0.0)),
-            last_report_hash=str(raw.get("last_report_hash", "")),
             config=AnalysisConfig(
                 mode=cfg.get("mode", default_cfg.mode),
                 eotf=cfg.get("eotf", default_cfg.eotf),
@@ -180,7 +178,6 @@ def run_once(csv_path: Path, state: SessionState) -> SessionState:
     summary = analyze(patches, state.config)
     new_phase = determine_phase(summary, state.phase)
     state.phase = new_phase
-    state.last_report_hash = hash_summary(summary)
 
     llm_text: Optional[str] = None
     try:
