@@ -42,4 +42,44 @@ describe('SessionWarnings', () => {
     expect(screen.getByTestId('session-warnings')).toBeInTheDocument();
     expect(screen.getByText('second')).toBeInTheDocument();
   });
+
+  it('uses general title for save-failure warnings instead of defaults-not-applied', () => {
+    render(
+      <SessionWarnings
+        warnings={['Changes were not saved to disk. Check disk space or permissions for the sessions folder.']}
+      />,
+    );
+    expect(screen.getByText('Session warnings')).toBeInTheDocument();
+    expect(screen.queryByText('Session defaults not applied')).not.toBeInTheDocument();
+    expect(screen.getByText(/Changes were not saved to disk/)).toBeInTheDocument();
+  });
+
+  it('surfaces a new warning in the same session after earlier warnings were dismissed', async () => {
+    const initial = "Default session signal_range='limited' was not applied: nope";
+    const saveFail = 'Changes were not saved to disk. Check disk space or permissions for the sessions folder.';
+    const { rerender } = render(<SessionWarnings key="s1" warnings={[initial]} />);
+    await userEvent.click(screen.getByRole('button', { name: 'Dismiss' }));
+    expect(screen.queryByTestId('session-warnings')).not.toBeInTheDocument();
+
+    rerender(<SessionWarnings key="s1" warnings={[initial, saveFail]} />);
+    expect(screen.getByTestId('session-warnings')).toBeInTheDocument();
+    expect(screen.getByText(saveFail)).toBeInTheDocument();
+    expect(screen.queryByText(initial)).not.toBeInTheDocument();
+  });
+
+  it('surfaces a transient warning again if it clears and later recurs', async () => {
+    const saveFail = 'Changes were not saved to disk. Check disk space or permissions for the sessions folder.';
+    const { rerender } = render(<SessionWarnings key="s1" warnings={[saveFail]} />);
+    await userEvent.click(screen.getByRole('button', { name: 'Dismiss' }));
+    expect(screen.queryByTestId('session-warnings')).not.toBeInTheDocument();
+
+    // Subsequent save succeeds -> warning clears.
+    rerender(<SessionWarnings key="s1" warnings={[]} />);
+    expect(screen.queryByTestId('session-warnings')).not.toBeInTheDocument();
+
+    // Later save fails again -> warning must reappear.
+    rerender(<SessionWarnings key="s1" warnings={[saveFail]} />);
+    expect(screen.getByTestId('session-warnings')).toBeInTheDocument();
+    expect(screen.getByText(saveFail)).toBeInTheDocument();
+  });
 });

@@ -1772,6 +1772,7 @@ def session_view(s: Dict[str, Any]) -> Dict[str, Any]:
     signal_range = s.get("signal_range", "limited")
     code_scale = s.get("code_scale", "8bit")
     black_nits = measured_black_nits(s)
+    save_warning = s.get("save_failed_warning")
 
     view: Dict[str, Any] = {
         "id": s["id"],
@@ -1795,11 +1796,7 @@ def session_view(s: Dict[str, Any]) -> Dict[str, Any]:
         # fresh list; never mutated here.
         "warnings": [
             *s.get("session_warnings", []),
-            *(
-                [s["save_failed_warning"]]
-                if s.get("save_failed_warning")
-                else []
-            ),
+            *([save_warning] if save_warning else []),
         ],
         "lightspace_tier": s.get("lightspace_tier", "free"),
         "pattern_generator": s.get("pattern_generator", "lightspace_connect"),
