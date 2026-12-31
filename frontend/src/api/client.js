@@ -126,7 +126,7 @@ export const api = {
   // Autocal (#519 / #526 / #527)
   autocalRun:     (sid, body) => api.post(`/api/session/${sid}/autocal/run`, body || {}),
   autocalStop:    (sid)       => api.post(`/api/session/${sid}/autocal/stop`),
-  autocalConfirm: (sid)       => api.post(`/api/session/${sid}/autocal/confirm`),
+  autocalConfirm: (sid, waitId) => api.post(`/api/session/${sid}/autocal/confirm`, { wait_id: waitId }),
   autocalHistory: (sid)       => api.get(`/api/session/${sid}/autocal/history`),
 
   // LLM
@@ -180,24 +180,30 @@ export const api = {
     if (limit) url.searchParams.set('limit', limit);
     return api.get(url.toString());
   },
-  getCompare:        (a, b, format) => {
+  getCompare:        (a, b, format, aMode, bMode) => {
     const url = new URL(`/api/report/compare`, window.location.origin);
     url.searchParams.set('a', a);
     url.searchParams.set('b', b);
     if (format) url.searchParams.set('format', format);
+    if (aMode) url.searchParams.set('a_mode', aMode);
+    if (bMode) url.searchParams.set('b_mode', bMode);
     return api.get(url.toString());
   },
-  getCompareDeltaSummary: (a, b) => {
+  getCompareDeltaSummary: (a, b, aMode, bMode) => {
     const url = new URL('/api/report/compare/delta_summary', window.location.origin);
     url.searchParams.set('a', a);
     url.searchParams.set('b', b);
+    if (aMode) url.searchParams.set('a_mode', aMode);
+    if (bMode) url.searchParams.set('b_mode', bMode);
     return api.post(url.toString());
   },
-  downloadComparePdf:    async (a, b) => {
+  downloadComparePdf:    async (a, b, aMode, bMode) => {
     const url = new URL('/api/report/compare', window.location.origin);
     url.searchParams.set('a', a);
     url.searchParams.set('b', b);
     url.searchParams.set('format', 'pdf');
+    if (aMode) url.searchParams.set('a_mode', aMode);
+    if (bMode) url.searchParams.set('b_mode', bMode);
     const r = await fetch(url.toString());
     if (!r.ok) {
       const err = await r.json().catch(() => ({ detail: r.statusText }));

@@ -410,6 +410,30 @@ describe('useSession SSE retry reset (#728)', () => {
     expect(initialEs.closeCallCount).toBe(1);
   });
 
+  it('ignores a second deleteSession while the first is in flight (#859)', async () => {
+    const sessionUrl = `/events/${SID}`;
+    let resolveDelete;
+    api.deleteSession.mockReset();
+    api.deleteSession
+      .mockImplementationOnce(() => new Promise((resolve) => { resolveDelete = resolve; }))
+      .mockRejectedValue(new Error('404'));
+    const { result, unmount } = await renderSession();
+    try {
+      await act(async () => {
+        const first = result.current.deleteSession();
+        const second = result.current.deleteSession();
+        await second;
+        resolveDelete({});
+        await first;
+      });
+      expect(api.deleteSession).toHaveBeenCalledTimes(1);
+      expect(streams(sessionUrl)).toHaveLength(1);
+      expect(result.current.session).toBeNull();
+    } finally {
+      unmount();
+    }
+  });
+
   it('restarts session and LLM streams and rethrows when deleteSession fails', async () => {
     const sessionUrl = `/events/${SID}`;
     const err = new Error('delete failed');

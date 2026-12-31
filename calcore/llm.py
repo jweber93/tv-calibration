@@ -386,30 +386,6 @@ def call_llm(
         raise RuntimeError(f"LLM response missing content: {raw[:500]}") from exc
 
 
-def hash_summary(summary: Summary) -> str:
-    blob = json.dumps(
-        {
-            "meta": summary.meta,
-            "gray": [
-                summary.grayscale_avg_de,
-                summary.grayscale_max_de,
-                summary.grayscale_over_3,
-                summary.gamma_midtones,
-                summary.pq_err_midtones,
-            ],
-            "color": [
-                summary.color_75_avg_de,
-                summary.color_75_max_de,
-                summary.color_100_avg_de,
-                summary.color_100_max_de,
-            ],
-        },
-        sort_keys=True,
-        default=str,
-    )
-    return str(abs(hash(blob)))
-
-
 def _has_settings(value: Any) -> bool:
     """Return True if *value* holds at least one recorded slider value."""
     if isinstance(value, dict):
@@ -426,6 +402,22 @@ def _entry_has_settings(entry: Optional[Dict[str, Any]]) -> bool:
     if not entry:
         return False
     return _has_settings(entry.get("wb_final")) or _has_settings(entry.get("cms_final"))
+
+
+def _prompt_history_entries(
+    history: List[Dict[str, Any]], include_settings: bool
+) -> List[Dict[str, Any]]:
+    """Select the compact prompt entries without truncating trend history."""
+    if not include_settings:
+        return history[:3]
+    if not history:
+        return []
+    newest_mode = history[0].get("mode", "")
+    return [
+        entry
+        for entry in history
+        if entry.get("mode", "") == newest_mode and _entry_has_settings(entry)
+    ][:3]
 
 
 def _append_settings_lines(lines: List[str], entry: Dict[str, Any]) -> None:
@@ -450,13 +442,15 @@ def build_history_block(
 
     When *include_settings* is True, appends non-empty ``wb_final`` and
     ``cms_final`` slider dictionaries for each rendered entry so warm-start
-    prompts receive the actual prior values.
+    prompts receive the actual prior values. Only the 3 newest same-mode
+    entries with saved settings are rendered; trend calculation uses the full
+    mode-filtered history.
     """
     if not history and not baseline:
         return ""
 
     lines: List[str] = []
-    recent = history[:3]
+    recent = _prompt_history_entries(history, include_settings)
 
     for entry in recent:
         date = (entry.get("date") or "unknown")[:10]
@@ -513,13 +507,13 @@ def build_history_block(
             b_parts.append(f"Pre ΔE={b_pre:.1f}")
         if b_peak is not None:
             b_parts.append(f"Peak={b_peak:.0f} nit")
-        if b_parts:
-            lines.append(f"BASELINE ({b_date}): {'. '.join(b_parts)}.")
+        if b_parts or (include_settings and _entry_has_settings(baseline)):
+            lines.append(
+                f"BASELINE ({b_date}): {'. '.join(b_parts)}."
+                if b_parts else f"BASELINE ({b_date}):"
+            )
             if include_settings:
                 _append_settings_lines(lines, baseline)
-        elif include_settings and _entry_has_settings(baseline):
-            lines.append(f"BASELINE ({b_date}):")
-            _append_settings_lines(lines, baseline)
 
     return "\n".join(lines)
 
@@ -539,7 +533,6 @@ class PatchStrategy:
 
 def query_next_patch_strategy(
     current_summary: Summary,
-    session_history: List[Dict[str, Any]],
     phase: str,
     budget_remaining: int,
     llm: LLMConfig,
@@ -567,23 +560,10 @@ def query_next_patch_strategy(
         summary_dict["top_offenders"] = top
     summary_dict["meta"] = _phase_meta(current_summary, phase, mode or "")
 
-    # Compact prior-step history for this session
-    history_items = []
-    for h in session_history[-3:]:
-        history_items.append(
-            {
-                "phase": h.get("phase"),
-                "grayscale_avg_de": h.get("grayscale_avg_de"),
-                "gamma_midtones": h.get("gamma_midtones"),
-                "color_100_avg_de": h.get("color_100_avg_de"),
-            }
-        )
-
     payload = {
         "current_phase": phase,
         "budget_remaining": budget_remaining,
         "current_summary": summary_dict,
-        "session_step_history": history_items,
     }
 
     prompt = (
@@ -1281,7 +1261,7 @@ def predict_initial_settings(
     )
 
     # Cold start — no prior slider values to send, no network call needed
-    rendered_entries = scoped_history[:3] + (
+    rendered_entries = _prompt_history_entries(scoped_history, include_settings=True) + (
         [scoped_baseline] if scoped_baseline else []
     )
     if not any(_entry_has_settings(e) for e in rendered_entries):

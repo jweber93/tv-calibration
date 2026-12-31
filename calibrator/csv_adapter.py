@@ -12,7 +12,7 @@ from calibrator.zro_import import (
     _nearest_target_pct,
     _rgb_to_colour_name,
 )
-from calibrator.utils import stimulus_pct_from_code_value
+from calibrator.utils import decode_range_for, stimulus_pct_from_code_value
 
 logger = logging.getLogger(__name__)
 
@@ -112,7 +112,7 @@ def patches_to_session_buckets(
     # timezone even on UTC servers; parse_measurement_timestamp normalizes
     # aware values when comparing against naive ZRO rows (#721).
     now_iso = datetime.now().astimezone().isoformat()
-    decode_range = "full10" if (signal_range == "full" and code_scale == "10bit") else signal_range
+    decode_range = decode_range_for(signal_range, code_scale)
 
     for patch in patches:
         if not patch.is_grayscale:

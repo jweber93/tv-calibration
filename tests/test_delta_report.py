@@ -5,9 +5,28 @@ import pytest
 from fastapi.testclient import TestClient
 
 from calibrator import Measurement
-from calibrator.reports import comparison_payload
+from calibrator.reports import comparison_payload_from_reports, report_payload
 import server as server_module
 from server import app, _sessions
+
+
+def _compare_sessions(session_a, session_b):
+    return comparison_payload_from_reports(
+        {
+            "id": session_a.get("id", ""),
+            "date": session_a.get("created_at", ""),
+            "mode": session_a.get("mode", ""),
+            "tv_key": session_a.get("tv_key"),
+            "report": report_payload(session_a),
+        },
+        {
+            "id": session_b.get("id", ""),
+            "date": session_b.get("created_at", ""),
+            "mode": session_b.get("mode", ""),
+            "tv_key": session_b.get("tv_key"),
+            "report": report_payload(session_b),
+        },
+    )
 
 
 # ── Fixtures ──────────────────────────────────────────────────────────────────
@@ -65,7 +84,7 @@ class TestComparisonPayload:
         sess_a = _sessions[sid_a]
         sess_b = _sessions[sid_b]
 
-        result = comparison_payload(sess_a, sess_b)
+        result = _compare_sessions(sess_a, sess_b)
 
         assert "session_a" in result
         assert "session_b" in result
@@ -77,7 +96,7 @@ class TestComparisonPayload:
         sid = _make_session_with_measurements(client)
         sess = _sessions[sid]
 
-        result = comparison_payload(sess, sess)
+        result = _compare_sessions(sess, sess)
         deltas = result["deltas"]
 
         # Same session: all non-None deltas should be 0.0
@@ -89,7 +108,7 @@ class TestComparisonPayload:
         sid_a = _make_session_with_measurements(client)
         sid_b = _make_session_with_measurements(client)
 
-        result = comparison_payload(_sessions[sid_a], _sessions[sid_b])
+        result = _compare_sessions(_sessions[sid_a], _sessions[sid_b])
         assert result["tv_mismatch"] is False
         assert result["mode_mismatch"] is False
 
@@ -97,7 +116,7 @@ class TestComparisonPayload:
         sid_a = _make_session_with_measurements(client, mode="SDR")
         sid_b = _make_session_with_measurements(client, mode="HDR10")
 
-        result = comparison_payload(_sessions[sid_a], _sessions[sid_b])
+        result = _compare_sessions(_sessions[sid_a], _sessions[sid_b])
         assert result["mode_mismatch"] is True
 
     def test_comparison_deltas_are_b_minus_a(self, client):
@@ -106,14 +125,14 @@ class TestComparisonPayload:
         # Inflate session B's peak luminance to create a detectable delta
         _sessions[sid_b]["peak_luminance"] = 600.0
 
-        result = comparison_payload(_sessions[sid_a], _sessions[sid_b])
+        result = _compare_sessions(_sessions[sid_a], _sessions[sid_b])
         delta_peak = result["deltas"]["peak_luminance"]
         assert delta_peak is not None
         assert abs(delta_peak - 100.0) < 1.0  # 600 - 500 = 100
 
     def test_comparison_reports_include_tv_name(self, client):
         sid_a = _make_session_with_measurements(client)
-        result = comparison_payload(_sessions[sid_a], _sessions[sid_a])
+        result = _compare_sessions(_sessions[sid_a], _sessions[sid_a])
         assert result["session_a"]["tv"]
         assert result["session_b"]["tv"]
 
@@ -142,7 +161,7 @@ class TestComparisonPayloadSessionIds:
     def test_comparison_payload_includes_session_ids(self, client):
         sid_a = _make_session_with_measurements(client)
         sid_b = _make_session_with_measurements(client)
-        result = comparison_payload(_sessions[sid_a], _sessions[sid_b])
+        result = _compare_sessions(_sessions[sid_a], _sessions[sid_b])
         assert result["session_id_a"] == sid_a
         assert result["session_id_b"] == sid_b
 
@@ -163,7 +182,7 @@ class TestComparisonEdgeCases:
         sid_b = _make_session_with_measurements(client)
         _sessions[sid_a]["pre_measurements"] = []
 
-        result = comparison_payload(_sessions[sid_a], _sessions[sid_b])
+        result = _compare_sessions(_sessions[sid_a], _sessions[sid_b])
         deltas = result["deltas"]
 
         assert deltas["pre_cal_avg_de"] is None
@@ -175,7 +194,7 @@ class TestComparisonEdgeCases:
         sid_b = _make_session_with_measurements(client)
         _sessions[sid_b]["post_measurements"] = []
 
-        result = comparison_payload(_sessions[sid_a], _sessions[sid_b])
+        result = _compare_sessions(_sessions[sid_a], _sessions[sid_b])
         deltas = result["deltas"]
 
         assert deltas["post_cal_avg_de"] is None
@@ -210,7 +229,7 @@ class TestComparisonEdgeCases:
         assert report["pre_cal"]["avg_de"] == 0.0
         assert report["improvement_pct"] is None
 
-        result = comparison_payload(sess, sess)
+        result = _compare_sessions(sess, sess)
         assert result["deltas"]["improvement_pct"] is None
 
     def test_comparison_one_session_empty_one_complete(self, client):
@@ -219,7 +238,7 @@ class TestComparisonEdgeCases:
         _sessions[sid_a]["pre_measurements"] = []
         _sessions[sid_a]["post_measurements"] = []
 
-        result = comparison_payload(_sessions[sid_a], _sessions[sid_b])
+        result = _compare_sessions(_sessions[sid_a], _sessions[sid_b])
         deltas = result["deltas"]
 
         assert deltas["pre_cal_avg_de"] is None
@@ -245,7 +264,7 @@ class TestComparisonEdgeCases:
         _sessions[sid_a]["pre_measurements"] = invalid_measurements
         _sessions[sid_a]["post_measurements"] = invalid_measurements
 
-        result = comparison_payload(_sessions[sid_a], _sessions[sid_b])
+        result = _compare_sessions(_sessions[sid_a], _sessions[sid_b])
         report_a = result["session_a"]["report"]
 
         assert report_a["pre_cal"]["avg_de"] is None
@@ -295,6 +314,43 @@ class TestReportUsesLatestPassOnly:
         assert report["pre_cal"]["avg_de"] == good_only_report["pre_cal"]["avg_de"]
         assert report["pre_cal"]["max_de"] == good_only_report["pre_cal"]["max_de"]
         assert len(report["pre_cal"]["measurements"]) == len(good_pass)
+
+    def test_report_keeps_zero_row_when_ramp_has_repeated_patch(self, client):
+        """Issue #857: an 11-point ramp plus a re-measured 50% row keeps all 11
+        levels (including 0%) with only the latest 50% reading in report output."""
+        from calibrator.reports import report_payload
+
+        sid = _make_session_with_measurements(client)
+        sess = _sessions[sid]
+        levels = list(range(0, 101, 10))
+        ramp = [
+            Measurement(
+                x=0.3127, y=0.3290,
+                Y=float(pct), X=float(pct) * 0.95, Z=float(pct) * 1.09,
+                label=f"{pct}% Gray",
+                stimulus_rgb=(round(16 + pct * 2.19),) * 3,
+                timestamp=f"2026-03-15T16:00:{i:02d}",
+            )
+            for i, pct in enumerate(levels)
+        ]
+        ramp.append(
+            Measurement(
+                x=0.3127, y=0.3290,
+                Y=55.5, X=55.5 * 0.95, Z=55.5 * 1.09,
+                label="50% Gray",
+                stimulus_rgb=(round(16 + 50 * 2.19),) * 3,
+                timestamp="2026-03-15T16:00:15",
+            )
+        )
+        sess["pre_measurements"] = ramp
+        sess["grayscale_ramp_steps"] = 11
+
+        report = report_payload(sess)
+        rows = report["pre_cal"]["measurements"]
+        assert [r["label"] for r in rows] == [f"{pct}% Gray" for pct in levels]
+        fifty_rows = [r for r in rows if r["label"] == "50% Gray"]
+        assert len(fifty_rows) == 1
+        assert fifty_rows[0]["Y"] == 55.5
 
     def test_report_uses_latest_cms_reading_per_colour(self, client):
         from calibrator.reports import report_payload
@@ -523,6 +579,41 @@ class TestCompareEndpoint:
         assert data["deltas"]["pre_cal_avg_de"] is None
         assert data["deltas"]["post_cal_avg_de"] is None
         assert data["session_a"]["report"]["pre_cal"]["avg_de"] is None
+
+    def test_sdr_and_hdr10_in_one_session_compare_distinct_snapshots(self, client):
+        """#853: compare must address per-(session_id, mode) report snapshots."""
+        from calcore.models import HDR10_TARGET
+
+        sid = _make_session_with_measurements(client, mode="SDR")
+        _sessions[sid]["step"] = "report"
+        sdr_report = client.get(f"/api/session/{sid}/report").json()
+
+        # Switch the same session to HDR10 with a clearly different ramp.
+        _sessions[sid]["mode"] = "HDR10"
+        _sessions[sid]["target"] = HDR10_TARGET
+        for m in _sessions[sid]["post_measurements"]:
+            m.Y *= 2.0
+            m.x = 0.32
+        _sessions[sid]["peak_luminance"] = 800.0
+        hdr_report = client.get(f"/api/session/{sid}/report").json()
+        assert hdr_report["post_cal"]["avg_de"] != sdr_report["post_cal"]["avg_de"]
+
+        # Comparing SDR -> HDR10 must return each mode's own snapshot.
+        resp = client.get(
+            f"/api/report/compare?a={sid}&b={sid}&a_mode=SDR&b_mode=HDR10"
+        )
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["session_a"]["mode"] == "SDR"
+        assert data["session_b"]["mode"] == "HDR10"
+        assert data["session_a"]["report"]["post_cal"]["avg_de"] == sdr_report["post_cal"]["avg_de"]
+        assert data["session_b"]["report"]["post_cal"]["avg_de"] == hdr_report["post_cal"]["avg_de"]
+        assert data["mode_mismatch"] is True
+
+        # Asking for a mode with no snapshot falls back to the session only
+        # when it still matches; otherwise it is a clean 404.
+        resp = client.get(f"/api/report/compare?a={sid}&b={sid}&a_mode=Dolby Vision")
+        assert resp.status_code == 404
 
 
 # ── GET /api/session/{sid}/suggested-patches ──────────────────────────────────

@@ -17,5 +17,5 @@ RUN apt-get update && \
 WORKDIR /workspace
 
 # Pre-bake deps into the image layer — faster container startup
-COPY requirements.txt pyproject.toml ./
-RUN pip install --no-cache-dir -r requirements.txt
+COPY requirements.txt requirements-dev.txt pyproject.toml ./
+RUN pip install --no-cache-dir -r requirements-dev.txt

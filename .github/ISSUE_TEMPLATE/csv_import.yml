@@ -1,0 +1,31 @@
+name: CSV import problem
+description: A measurement file is rejected or read wrongly
+labels: [bug, import]
+body:
+  - type: input
+    id: source
+    attributes:
+      label: Which program and version made the file?
+      placeholder: ColourSpace ZRO 1.0
+    validations:
+      required: true
+  - type: textarea
+    id: file
+    attributes:
+      label: The CSV file
+      description: Attach it, or paste the header and enough rows to show the problem.
+    validations:
+      required: true
+  - type: input
+    id: signal
+    attributes:
+      label: Signal mode, range and bit depth
+      placeholder: HDR10, full range, 10-bit
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: What did the app do, and what did you expect?
+    validations:
+      required: true

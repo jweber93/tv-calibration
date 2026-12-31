@@ -22,6 +22,7 @@ import queue
 import shutil
 import subprocess
 import threading
+import uuid
 from contextlib import asynccontextmanager, suppress as context_suppress
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -36,7 +37,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
 
 _MAX_UPLOAD_BYTES = 10 * 1024 * 1024  # 10 MB limit for CSV uploads
-from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, field_validator
 
@@ -66,6 +67,7 @@ from calibrator.history import (
     history_summary as _history_summary,
     load_baseline as _load_baseline,
     load_history as _load_history,
+    load_report_snapshot as _load_report_snapshot,
     record_session as _record_session,
     update_baseline as _update_baseline,
     update_history_entry as _update_history_entry,
@@ -80,7 +82,7 @@ from calibrator.file_watcher import (
 )
 from calibrator.quality import QG_LUMINANCE_PCT
 from calibrator.reports import (
-    comparison_payload as _comparison_payload,
+    comparison_payload_from_reports as _comparison_payload_from_reports,
     render_comparison_html as _render_comparison_html,
     render_comparison_pdf as _render_comparison_pdf,
     render_report_html as _render_report_html,
@@ -96,7 +98,6 @@ from calibrator.session import (
     SDR_AMBIENT_GUIDE,
     SessionStore,
     deserialize_measurement as _deserialize_measurement,
-    grayscale_levels_for_ramp as _grayscale_levels_for_ramp,
     now as _now,
     repass_phase_used as _repass_phase_used,
     scoring_target as _scoring_target,
@@ -286,6 +287,26 @@ app.add_middleware(
 )
 
 
+def _origin_allowed_for_host(origin: str, host: str) -> bool:
+    normalized = origin.rstrip("/")
+    if normalized in _cors_origins:
+        return True
+    parsed = urlparse(normalized)
+    return bool(parsed.netloc) and parsed.netloc.lower() == (host or "").lower()
+
+
+@app.middleware("http")
+async def reject_cross_site_state_changes(request: Request, call_next):
+    """Block cross-site POST/DELETE before a handler can run (#877)."""
+    if request.method in ("POST", "DELETE"):
+        origin = request.headers.get("origin")
+        if origin and not _origin_allowed_for_host(origin, request.headers.get("host", "")):
+            return JSONResponse(
+                status_code=403, content={"detail": "Cross-origin request rejected"}
+            )
+    return await call_next(request)
+
+
 SESSION_STORE_DIR = Path(__file__).parent / ".sessions"
 SESSION_TTL = timedelta(days=7)
 
@@ -411,6 +432,28 @@ _DOGEGEN_AGENT_TIMEOUT = 5.0
 _DOGEGEN_READY_DELAY_SECONDS = 2.0
 _DOGEGEN_DEFAULT_WINDOW_PCT = 10
 _DOGEGEN_DEFAULT_MAXCLL = 1000
+# Env defaults for the AI assistant (#837). Saved prefs win per field; these
+# are never written back into _prefs, so an unrelated save cannot pin them.
+_llm_config: Dict[str, str] = {
+    "endpoint": os.getenv("LITELLM_ENDPOINT", "").strip(),
+    "model": os.getenv("LITELLM_MODEL", "").strip(),
+}
+
+
+def _effective_llm() -> Dict[str, str]:
+    saved = _prefs.get("llm")
+    if not isinstance(saved, dict):
+        saved = {}
+
+    def _pick(field: str) -> str:
+        value = saved.get(field)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+        return _llm_config.get(field, "")
+
+    return {"endpoint": _pick("endpoint"), "model": _pick("model")}
+
+
 _dogegen_config: Dict[str, Any] = {
     "path": os.getenv("DOGEGEN_PATH", "").strip(),
     "resolve_host": os.getenv("DOGEGEN_RESOLVE_HOST", "").strip(),
@@ -438,6 +481,9 @@ _autocal_history_lock = threading.Lock()
 # confirms (via POST .../autocal/confirm) that they've made the instructed
 # change on the TV — see AutocalLoop.confirm_step (roadmap Item 1e/1f).
 _autocal_confirm_events: Dict[str, threading.Event] = {}
+# Current pause's wait id per session, guarded by _autocal_confirm_lock.
+# A confirm only releases the pause whose id it carries (#848).
+_autocal_wait_ids: Dict[str, str] = {}
 _autocal_confirm_lock = threading.Lock()
 _AUTOCAL_BRIDGE_TIMEOUT = 30.0
 _AUTOCAL_POLL_INTERVAL = 0.5
@@ -515,9 +561,16 @@ def _load_prefs() -> None:
     except Exception:
         logger.warning("Failed to parse .prefs.json; using defaults", exc_info=True)
         return
-    for key in ("dogegen", "bridge_url", "dogegen_agent_url", "watch_folder", "llm", "session_defaults", "argyll"):
+    for key in ("dogegen", "bridge_url", "dogegen_agent_url", "watch_folder", "session_defaults", "argyll"):
         if key in saved:
             _prefs[key] = saved[key]
+    if isinstance(saved.get("llm"), dict):
+        _prefs["llm"] = {
+            field: saved["llm"][field] if isinstance(saved["llm"].get(field), str) else ""
+            for field in ("endpoint", "model")
+        }
+    else:
+        _prefs["llm"] = {"endpoint": "", "model": ""}
     if "autocal" in saved:
         # Merge onto defaults so a prefs file saved before a new autocal field
         # was added doesn't silently drop the field for the rest of the run.
@@ -630,6 +683,10 @@ class AutocalRunReq(BaseModel):
     bridge_timeout: Optional[float] = None
     bridge_poll_interval: Optional[float] = None
     device: Optional[str] = None
+
+
+class AutocalConfirmReq(BaseModel):
+    wait_id: Optional[str] = None
 
 
 class AdbCmsSetReq(BaseModel):
@@ -1100,6 +1157,8 @@ class _SessionCmsMeasurementSource(MeasurementSource):
             return measurement
         deadline = _time.monotonic() + self.timeout
         while _time.monotonic() < deadline:
+            if self.cancelled():
+                raise AutocalCancelled
             session = store.get(self.sid)
             cms = session.get("cms_measurements", [])
             if len(cms) > seen_before:
@@ -1177,7 +1236,6 @@ def _run_llm_background(
     phase: str,
     llm_cfg: LLMConfig,
     tv_key: str = "",
-    session_step_history: Optional[List[Dict[str, Any]]] = None,
     tv_settings: Optional[TVSettings] = None,
     white_point: Optional[Tuple[float, float]] = None,
     references: Optional[Dict[str, float]] = None,
@@ -1265,35 +1323,33 @@ def _run_llm_background(
         )
 
         # Fire patch strategy query in the same background thread (low-latency path).
-        if session_step_history is not None:
-            budget = max(0, 51 - len(patches))  # conservative remaining budget estimate
-            strategy = _query_next_patch_strategy(
-                summary,
-                session_step_history,
-                phase,
-                budget,
-                llm_cfg,
-                mode=cfg.mode,
-            )
-            if strategy is not None:
-                _llm_broadcast(
-                    sid,
-                    {
-                        "event": "patch_strategy",
-                        "data": {
-                            "phase": phase,
-                            "focus": strategy.focus,
-                            "rationale": strategy.rationale,
-                            "add_patches": strategy.add_patches,
-                            "skip_patches": strategy.skip_patches,
-                            "confidence": strategy.confidence,
-                            "auto_apply": strategy.confidence >= 0.6,
-                            "timestamp": datetime.now(timezone.utc)
-                            .isoformat()
-                            .replace("+00:00", "Z"),
-                        },
+        budget = max(0, 51 - len(patches))  # conservative remaining budget estimate
+        strategy = _query_next_patch_strategy(
+            summary,
+            phase,
+            budget,
+            llm_cfg,
+            mode=cfg.mode,
+        )
+        if strategy is not None:
+            _llm_broadcast(
+                sid,
+                {
+                    "event": "patch_strategy",
+                    "data": {
+                        "phase": phase,
+                        "focus": strategy.focus,
+                        "rationale": strategy.rationale,
+                        "add_patches": strategy.add_patches,
+                        "skip_patches": strategy.skip_patches,
+                        "confidence": strategy.confidence,
+                        "auto_apply": strategy.confidence >= 0.6,
+                        "timestamp": datetime.now(timezone.utc)
+                        .isoformat()
+                        .replace("+00:00", "Z"),
                     },
-                )
+                },
+            )
     except Exception as exc:
         logger.error(
             "LLM run failed  sid=%s phase=%s error=%s", sid, phase, exc, exc_info=True
@@ -1353,7 +1409,6 @@ def _maybe_trigger_llm(sid: str, session: Dict[str, Any]) -> None:
         args=(sid, patches, cfg, session.get("step", "baseline"), llm_cfg),
         kwargs={
             "tv_key": session.get("tv_key", ""),
-            "session_step_history": session.get("llm_step_history", []),
             "tv_settings": tv_settings,
             "white_point": white_point,
             "references": _get_phase_references(session, measurements),
@@ -1409,7 +1464,7 @@ def create_session(req: CreateSessionReq):
             session = store.set_code_scale(sid, sd["code_scale"])
         except Exception as exc:
             _default_failed("code_scale", sd["code_scale"], exc)
-    llm = _prefs.get("llm", {})
+    llm = _effective_llm()
     if llm.get("endpoint") or llm.get("model"):
         llm_cfg = session.setdefault("llm_config", {})
         if llm.get("endpoint") and not llm_cfg.get("endpoint"):
@@ -1556,6 +1611,12 @@ def jump_to_step(sid: str, req: JumpToStepReq):
 @app.post("/api/session/{sid}/llm/configure")
 def configure_llm(sid: str, req: LlmConfigureReq):
     session = store.get(sid)
+    # Validate every field before changing live state, so a rejected request
+    # leaves the session and saved preferences untouched.
+    if req.temperature is not None and not (0.0 <= req.temperature <= 2.0):
+        raise HTTPException(400, "temperature must be between 0.0 and 2.0")
+    if req.timeout is not None and req.timeout <= 0:
+        raise HTTPException(400, "timeout must be greater than 0")
     llm_cfg = session.setdefault(
         "llm_config",
         {
@@ -1575,22 +1636,31 @@ def configure_llm(sid: str, req: LlmConfigureReq):
     if req.api_key is not None:
         llm_cfg["api_key"] = req.api_key
     if req.temperature is not None:
-        if not (0.0 <= req.temperature <= 2.0):
-            raise HTTPException(400, "temperature must be between 0.0 and 2.0")
         llm_cfg["temperature"] = req.temperature
     if req.timeout is not None:
-        if req.timeout <= 0:
-            raise HTTPException(400, "timeout must be greater than 0")
         llm_cfg["timeout"] = req.timeout
 
     configured = bool(llm_cfg.get("endpoint") and llm_cfg.get("model"))
 
     _save_session(sid)
-    if llm_cfg.get("endpoint"):
-        _prefs["llm"]["endpoint"] = llm_cfg["endpoint"]
-    if llm_cfg.get("model"):
-        _prefs["llm"]["model"] = llm_cfg["model"]
-    _save_prefs()
+    # Persist only fields the request explicitly supplied, and never pin an
+    # env default that merely rode in via the session seed (#837).
+    saved_llm = _prefs.get("llm") if isinstance(_prefs.get("llm"), dict) else {}
+    _prefs["llm"] = saved_llm
+    changed = False
+    for field in ("endpoint", "model"):
+        req_value = getattr(req, field)
+        if req_value is None:
+            continue
+        stripped = req_value.strip()
+        # Reverting to (or clearing) the env default clears any saved override
+        # instead of pinning the env value; a custom value is persisted.
+        target = "" if not stripped or stripped == _llm_config.get(field, "") else stripped
+        if saved_llm.get(field, "") != target:
+            saved_llm[field] = target
+            changed = True
+    if changed:
+        _save_prefs()
 
     return {
         "configured": configured,
@@ -1625,6 +1695,7 @@ def llm_status(sid: str):
     return {
         "configured": configured,
         "reachable": reachable,
+        "endpoint": llm_cfg.get("endpoint", ""),
         "model": llm_cfg.get("model", ""),
         "error": error,
     }
@@ -1682,25 +1753,9 @@ def llm_run(sid: str):
             400, "No measurements for the current step; import data before running LLM analysis."
         )
 
-    patches = [_measurement_to_patch(m) for m in measurements]
-    cfg = _session_to_analysis_config(session)
-    target = session.get("target")
-    white_point = target.white_point_xy if target else None
-    llm_cfg = LLMConfig.from_dict(llm_cfg_dict, default_timeout=30.0)
-    phase_str = session.get("step", "baseline")
-
-    t = threading.Thread(
-        target=_run_llm_background,
-        args=(sid, patches, cfg, phase_str, llm_cfg),
-        kwargs={
-            "white_point": white_point,
-            "references": _get_phase_references(session, measurements),
-            "expected_patch_count": _get_phase_patch_count(session),
-        },
-        daemon=True,
-    )
-    t.start()
-
+    # Reuse the automatic-trigger path so manual runs send the same TV,
+    # history and slider context.
+    _maybe_trigger_llm(sid, session)
     return {"status": "running"}
 
 
@@ -2026,18 +2081,63 @@ def _load_session_by_id(sid: str) -> Dict[str, Any]:
         raise HTTPException(500, f"Could not load session {sid}: {exc}") from exc
 
 
+def _load_compare_side(sid: str, mode: Optional[str] = None) -> Dict[str, Any]:
+    """Return report + metadata for one side of a comparison.
+
+    When *mode* is given, prefer the stored (session_id, mode) report snapshot
+    so a session that later switched picture mode still compares its earlier
+    mode's report. Fall back to the live session only if its mode matches.
+    """
+    if mode:
+        snapshot = _load_report_snapshot(sid, mode)
+        if snapshot and isinstance(snapshot.get("report"), dict):
+            report = snapshot["report"]
+            return {
+                "id": snapshot.get("session_id", sid),
+                "date": snapshot.get("date") or report.get("date", ""),
+                "mode": snapshot.get("mode", mode),
+                "tv_key": snapshot.get("tv_key"),
+                "report": report,
+            }
+    session = _load_session_by_id(sid)
+    if mode and session.get("mode") != mode:
+        raise HTTPException(404, f"No report snapshot for session {sid} in mode {mode}")
+    report = _report_payload(session)
+    return {
+        "id": session.get("id", sid),
+        "date": session.get("created_at", report.get("date", "")),
+        "mode": session.get("mode", ""),
+        "tv_key": session.get("tv_key"),
+        "report": report,
+    }
+
+
+def _build_comparison(
+    a: str, b: str, a_mode: Optional[str] = None, b_mode: Optional[str] = None
+) -> Dict[str, Any]:
+    return _comparison_payload_from_reports(
+        _load_compare_side(a, a_mode), _load_compare_side(b, b_mode)
+    )
+
+
 @app.get("/api/report/compare")
-def get_report_compare(a: str, b: str, format: str = "json"):
+def get_report_compare(
+    a: str,
+    b: str,
+    format: str = "json",
+    a_mode: Optional[str] = None,
+    b_mode: Optional[str] = None,
+):
     """Compare two sessions side-by-side.
 
     Query params:
       a: session ID of the baseline/earlier session
       b: session ID of the more recent session
+      a_mode / b_mode: optional picture mode selecting the stored
+        (session_id, mode) report snapshot for that side
       format: "json" (default) | "html" | "pdf"
     """
-    session_a = _load_session_by_id(a)
-    session_b = _load_session_by_id(b)
-    comparison = _comparison_payload(session_a, session_b)
+    comparison = _build_comparison(a, b, a_mode, b_mode)
 
     if format == "html":
         return HTMLResponse(_render_comparison_html(comparison))
@@ -2064,6 +2164,16 @@ _HISTORY_COMPUTED_METRIC_KEYS = {
 }
 
 
+def _metrics_from_report(report: Dict[str, Any]) -> Dict[str, Optional[float]]:
+    return {
+        "post_grayscale_avg_de": (report.get("post_cal") or {}).get("avg_de"),
+        "gamma_avg": (report.get("gamma") or {}).get("avg_gamma"),
+        "wb_avg_de": (report.get("white_balance") or {}).get("avg_de"),
+        "cms_avg_de": (report.get("color_tuner") or {}).get("avg_de"),
+        "peak_luminance": report.get("peak_luminance"),
+    }
+
+
 def _compute_metrics_from_session(
     session_id: str, mode: Optional[str] = None
 ) -> Dict[str, Optional[float]]:
@@ -2078,14 +2188,7 @@ def _compute_metrics_from_session(
         session = _load_session_by_id(session_id)
         if mode and session.get("mode") and session["mode"] != mode:
             return {}
-        report = _report_payload(session)
-        return {
-            "post_grayscale_avg_de": (report.get("post_cal") or {}).get("avg_de"),
-            "gamma_avg": (report.get("gamma") or {}).get("avg_gamma"),
-            "wb_avg_de": (report.get("white_balance") or {}).get("avg_de"),
-            "cms_avg_de": (report.get("color_tuner") or {}).get("avg_de"),
-            "peak_luminance": report.get("peak_luminance"),
-        }
+        return _metrics_from_report(_report_payload(session))
     except Exception:
         logger.warning(
             "Failed to compute metrics for session %s", session_id, exc_info=True
@@ -2129,7 +2232,14 @@ def _history_entry_metrics(
         if not session_id:
             return metrics
 
-        computed = _compute_metrics_from_session(session_id, mode=entry.get("mode"))
+        mode = entry.get("mode") or ""
+        snapshot = _load_report_snapshot(session_id, mode) if mode else None
+        if snapshot and isinstance(snapshot.get("report"), dict):
+            # Prefer the stored report snapshot: the live session file may
+            # now hold a later run in the same mode.
+            computed = _metrics_from_report(snapshot["report"])
+        else:
+            computed = _compute_metrics_from_session(session_id, mode=entry.get("mode"))
         newly_filled: Dict[str, Optional[float]] = {}
         for key, value in computed.items():
             if metrics.get(key) is None and value is not None:
@@ -2205,17 +2315,28 @@ def get_report_history(tv_key: str, limit: int = 20):
 
 
 @app.post("/api/report/compare/delta_summary")
-def post_delta_summary(a: str, b: str):
+def post_delta_summary(
+    a: str,
+    b: str,
+    a_mode: Optional[str] = None,
+    b_mode: Optional[str] = None,
+):
     """Generate an LLM-authored plain-language delta summary for two sessions.
 
     Returns {"summary": "<prose paragraph>"} or {"summary": null} if no LLM is configured.
     Uses the LLM configuration from session B.
     """
-    session_a = _load_session_by_id(a)
-    session_b = _load_session_by_id(b)
-    comparison = _comparison_payload(session_a, session_b)
+    comparison = _build_comparison(a, b, a_mode, b_mode)
+    sessions = []
+    for sid in (b, a):
+        try:
+            sessions.append(_load_session_by_id(sid))
+        except HTTPException:
+            pass
 
-    llm_cfg_dict = session_b.get("llm_config") or session_a.get("llm_config") or {}
+    llm_cfg_dict = next(
+        (s.get("llm_config") for s in sessions if s.get("llm_config")), {}
+    )
     if not (llm_cfg_dict.get("endpoint") and llm_cfg_dict.get("model")):
         return {"summary": None, "reason": "LLM not configured"}
 
@@ -2306,7 +2427,13 @@ def get_predicted_settings(sid: str, phase: Optional[str] = None):
         return {"predicted": None, "reason": "LLM not configured"}
 
     tv_key = session.get("tv_key", "unknown")
-    history = _load_history(tv_key, limit=10)
+    mode = session.get("mode")
+    # Load all entries before applying the warm-start window so mode filtering
+    # cannot hide older same-mode sessions behind other modes.
+    history = _load_history(tv_key, limit=None)
+    if mode:
+        history = [entry for entry in history if entry.get("mode") == mode]
+    history = history[:10]
     baseline = _load_baseline(tv_key)
 
     tv_schema: Optional[Dict[str, Any]] = None
@@ -2322,7 +2449,7 @@ def get_predicted_settings(sid: str, phase: Optional[str] = None):
         baseline=baseline,
         tv_schema=tv_schema,
         llm=llm_cfg,
-        mode=session.get("mode"),
+        mode=mode,
     )
 
     if predicted is None:
@@ -2798,132 +2925,122 @@ def post_next_settings(sid: str):
     return {"next_settings": prediction.to_dict()}
 
 
-@app.get("/api/adb/status")
-def adb_status(device: Optional[str] = None):
+def _adb_call(
+    fn: Callable[..., Dict[str, Any]],
+    *args: Any,
+    map_value_error: bool = False,
+    check_ok: bool = True,
+    failure_prefix: str = "ADB command failed",
+    ok_false_exempt: Optional[Callable[[Dict[str, Any]], bool]] = None,
+    **kwargs: Any,
+) -> Dict[str, Any]:
+    """Call an ``_adb`` function and map its failure modes to HTTP errors.
+
+    ``ValueError`` maps to 400 only when ``map_value_error`` is set; the
+    other endpoints historically surfaced it as a 500, so that is kept.
+    A falsy ``result["ok"]`` maps to 502 unless ``check_ok`` is off or
+    ``ok_false_exempt`` accepts the result (the push endpoint passes
+    structured ``adb failed to execute:`` results through as 200).
+    """
     try:
-        return _adb.get_adb_status(device=device)
+        result = fn(*args, **kwargs)
+    except ValueError as exc:
+        if map_value_error:
+            raise HTTPException(400, str(exc)) from exc
+        raise HTTPException(500, f"ADB error: {exc}") from exc
     except Exception as exc:
         raise HTTPException(500, f"ADB error: {exc}") from exc
+    if check_ok and not result["ok"] and not (
+        ok_false_exempt is not None and ok_false_exempt(result)
+    ):
+        raise HTTPException(
+            502, f"{failure_prefix}: {result['stderr'] or result['stdout']}"
+        )
+    return result
+
+
+@app.get("/api/adb/status")
+def adb_status(device: Optional[str] = None):
+    return _adb_call(_adb.get_adb_status, device=device, check_ok=False)
 
 
 @app.post("/api/adb/cms/push")
 def adb_cms_push(device: Optional[str] = None):
-    try:
-        result = _adb.push_cms_tool(device=device)
-    except Exception as exc:
-        raise HTTPException(500, f"ADB error: {exc}") from exc
-    if not result["ok"]:
-        raise HTTPException(502, f"Push failed: {result['stderr'] or result['stdout']}")
-    return result
+    # Execution errors are structured results; other push failures retain 502.
+    return _adb_call(
+        _adb.push_cms_tool,
+        device=device,
+        failure_prefix="Push failed",
+        ok_false_exempt=lambda result: (result["stderr"] or "").startswith(
+            "adb failed to execute:"
+        ),
+    )
 
 
 @app.post("/api/adb/cms/set")
 def adb_cms_set(req: AdbCmsSetReq):
-    try:
-        result = _adb.set_cms_value(
-            channel=req.channel, control=req.control, value=req.value, device=req.device
-        )
-    except ValueError as exc:
-        raise HTTPException(400, str(exc)) from exc
-    except Exception as exc:
-        raise HTTPException(500, f"ADB error: {exc}") from exc
-    if not result["ok"]:
-        raise HTTPException(
-            502, f"ADB command failed: {result['stderr'] or result['stdout']}"
-        )
-    return result
+    return _adb_call(
+        _adb.set_cms_value,
+        channel=req.channel,
+        control=req.control,
+        value=req.value,
+        device=req.device,
+        map_value_error=True,
+    )
 
 
 @app.post("/api/adb/cms/adjust")
 def adb_cms_adjust(req: AdbCmsAdjustReq):
-    try:
-        result = _adb.adjust_cms_value(
-            channel=req.channel, control=req.control, delta=req.delta, device=req.device
-        )
-    except ValueError as exc:
-        raise HTTPException(400, str(exc)) from exc
-    except Exception as exc:
-        raise HTTPException(500, f"ADB error: {exc}") from exc
-    if not result["ok"]:
-        raise HTTPException(
-            502, f"ADB command failed: {result['stderr'] or result['stdout']}"
-        )
-    return result
+    return _adb_call(
+        _adb.adjust_cms_value,
+        channel=req.channel,
+        control=req.control,
+        delta=req.delta,
+        device=req.device,
+        map_value_error=True,
+    )
 
 
 @app.post("/api/adb/cms/get")
 def adb_cms_get(req: AdbCmsGetReq):
-    try:
-        result = _adb.get_cms_value(
-            channel=req.channel, control=req.control, device=req.device
-        )
-    except ValueError as exc:
-        raise HTTPException(400, str(exc)) from exc
-    except Exception as exc:
-        raise HTTPException(500, f"ADB error: {exc}") from exc
-    if not result["ok"]:
-        raise HTTPException(
-            502, f"ADB command failed: {result['stderr'] or result['stdout']}"
-        )
-    return result
+    return _adb_call(
+        _adb.get_cms_value,
+        channel=req.channel,
+        control=req.control,
+        device=req.device,
+        map_value_error=True,
+    )
 
 
 @app.get("/api/adb/cms/all")
 def adb_cms_get_all(device: Optional[str] = None):
-    try:
-        result = _adb.get_all_cms_values(device=device)
-    except Exception as exc:
-        raise HTTPException(500, f"ADB error: {exc}") from exc
-    if not result["ok"]:
-        raise HTTPException(
-            502, f"ADB command failed: {result['stderr'] or result['stdout']}"
-        )
-    return result
+    return _adb_call(_adb.get_all_cms_values, device=device)
 
 
 @app.post("/api/adb/cms/reset")
 def adb_cms_reset(device: Optional[str] = None):
-    try:
-        result = _adb.reset_cms(device=device)
-    except Exception as exc:
-        raise HTTPException(500, f"ADB error: {exc}") from exc
-    if not result["ok"]:
-        raise HTTPException(
-            502, f"ADB command failed: {result['stderr'] or result['stdout']}"
-        )
-    return result
+    return _adb_call(_adb.reset_cms, device=device)
 
 
 @app.post("/api/adb/picture/set")
 def adb_picture_set(req: AdbPictureSetReq):
-    try:
-        result = _adb.set_picture_control(
-            control=req.control, value=req.value, device=req.device
-        )
-    except ValueError as exc:
-        raise HTTPException(400, str(exc)) from exc
-    except Exception as exc:
-        raise HTTPException(500, f"ADB error: {exc}") from exc
-    if not result["ok"]:
-        raise HTTPException(
-            502, f"ADB command failed: {result['stderr'] or result['stdout']}"
-        )
-    return result
+    return _adb_call(
+        _adb.set_picture_control,
+        control=req.control,
+        value=req.value,
+        device=req.device,
+        map_value_error=True,
+    )
 
 
 @app.post("/api/adb/picture/get")
 def adb_picture_get(req: AdbPictureGetReq):
-    try:
-        result = _adb.get_picture_control(control=req.control, device=req.device)
-    except ValueError as exc:
-        raise HTTPException(400, str(exc)) from exc
-    except Exception as exc:
-        raise HTTPException(500, f"ADB error: {exc}") from exc
-    if not result["ok"]:
-        raise HTTPException(
-            502, f"ADB command failed: {result['stderr'] or result['stdout']}"
-        )
-    return result
+    return _adb_call(
+        _adb.get_picture_control,
+        control=req.control,
+        device=req.device,
+        map_value_error=True,
+    )
 
 
 _ZRO_BRIDGE_TIMEOUT = 5.0
@@ -3052,22 +3169,40 @@ def get_prefs():
         "bridge_url": _zro_bridge.get(),
         "dogegen": dict(_dogegen_config),
         "dogegen_agent_url": _dogegen_agent.get(),
+        "llm": _effective_llm(),
     }
 
 
 @app.post("/api/prefs")
 def save_prefs_endpoint(req: PrefsReq):
+    # Validate every field before applying, so a rejected request does not
+    # leave earlier fields changed in live state.
+    if req.signal_range is not None and req.signal_range not in ("full", "limited"):
+        raise HTTPException(400, "signal_range must be 'full' or 'limited'")
+    if req.code_scale is not None and req.code_scale not in ("8bit", "10bit"):
+        raise HTTPException(400, "code_scale must be '8bit' or '10bit'")
+    if req.autocal_apply_mode is not None and req.autocal_apply_mode not in ("manual", "adb"):
+        raise HTTPException(400, "autocal_apply_mode must be 'manual' or 'adb'")
+    if req.autocal_damping is not None and not (0.0 < req.autocal_damping <= 1.0):
+        raise HTTPException(400, "autocal_damping must be in (0, 1]")
+    if req.autocal_max_iterations is not None and not (1 <= req.autocal_max_iterations <= 50):
+        raise HTTPException(400, "autocal_max_iterations must be between 1 and 50")
+    if req.autocal_bridge_timeout is not None and not (1.0 <= req.autocal_bridge_timeout <= 120.0):
+        raise HTTPException(400, "autocal_bridge_timeout must be between 1 and 120 seconds")
+    if req.autocal_bridge_poll_interval is not None and not (
+        0.05 <= req.autocal_bridge_poll_interval <= 5.0
+    ):
+        raise HTTPException(400, "autocal_bridge_poll_interval must be between 0.05 and 5 seconds")
+
     sd = _prefs["session_defaults"]
     if req.signal_range is not None:
-        if req.signal_range not in ("full", "limited"):
-            raise HTTPException(400, "signal_range must be 'full' or 'limited'")
         sd["signal_range"] = req.signal_range
     if req.code_scale is not None:
-        if req.code_scale not in ("8bit", "10bit"):
-            raise HTTPException(400, "code_scale must be '8bit' or '10bit'")
         sd["code_scale"] = req.code_scale
     if req.pattern_generator is not None:
         sd["pattern_generator"] = req.pattern_generator
+    if not isinstance(_prefs.get("llm"), dict):
+        _prefs["llm"] = {"endpoint": "", "model": ""}
     if req.llm_endpoint is not None:
         _prefs["llm"]["endpoint"] = req.llm_endpoint.strip()
     if req.llm_model is not None:
@@ -3076,26 +3211,16 @@ def save_prefs_endpoint(req: PrefsReq):
         _prefs["watch_folder"] = req.watch_folder.strip()
     autocal_prefs = _prefs.setdefault("autocal", dict(_AUTOCAL_DEFAULTS))
     if req.autocal_apply_mode is not None:
-        if req.autocal_apply_mode not in ("manual", "adb"):
-            raise HTTPException(400, "autocal_apply_mode must be 'manual' or 'adb'")
         autocal_prefs["apply_mode"] = req.autocal_apply_mode
     if req.autocal_damping is not None:
-        if not (0.0 < req.autocal_damping <= 1.0):
-            raise HTTPException(400, "autocal_damping must be in (0, 1]")
         autocal_prefs["damping"] = req.autocal_damping
     if req.autocal_max_iterations is not None:
-        if not (1 <= req.autocal_max_iterations <= 50):
-            raise HTTPException(400, "autocal_max_iterations must be between 1 and 50")
         autocal_prefs["max_iterations"] = req.autocal_max_iterations
     if req.autocal_skip_stalled_controls is not None:
         autocal_prefs["skip_stalled_controls"] = req.autocal_skip_stalled_controls
     if req.autocal_bridge_timeout is not None:
-        if not (1.0 <= req.autocal_bridge_timeout <= 120.0):
-            raise HTTPException(400, "autocal_bridge_timeout must be between 1 and 120 seconds")
         autocal_prefs["bridge_timeout"] = req.autocal_bridge_timeout
     if req.autocal_bridge_poll_interval is not None:
-        if not (0.05 <= req.autocal_bridge_poll_interval <= 5.0):
-            raise HTTPException(400, "autocal_bridge_poll_interval must be between 0.05 and 5 seconds")
         autocal_prefs["bridge_poll_interval"] = req.autocal_bridge_poll_interval
     _save_prefs()
     return {"ok": True, **get_prefs()}
@@ -3216,6 +3341,29 @@ def _autocal_get_confirm_event(sid: str) -> threading.Event:
             ev = threading.Event()
             _autocal_confirm_events[sid] = ev
         return ev
+
+
+def _autocal_begin_wait(sid: str, ev: threading.Event) -> str:
+    """Start a fresh pause: clear the event and mint a new wait id atomically."""
+    with _autocal_confirm_lock:
+        ev.clear()
+        wait_id = uuid.uuid4().hex
+        _autocal_wait_ids[sid] = wait_id
+        return wait_id
+
+
+def _autocal_end_wait(sid: str, wait_id: Optional[str]) -> None:
+    """Clear the wait id only if it still belongs to this pause."""
+    if not wait_id:
+        return
+    with _autocal_confirm_lock:
+        if _autocal_wait_ids.get(sid) == wait_id:
+            _autocal_wait_ids.pop(sid, None)
+
+
+def _autocal_clear_wait(sid: str) -> None:
+    with _autocal_confirm_lock:
+        _autocal_wait_ids.pop(sid, None)
 
 
 _ADB_CMS_KEY_BY_CANONICAL: Dict[str, str] = {
@@ -3464,7 +3612,10 @@ def _run_autocal_background(
     pending_manual: Dict[Tuple[str, str], int] = {}
 
     confirm_event = _autocal_get_confirm_event(sid)
-    confirm_event.clear()
+    with _autocal_confirm_lock:
+        confirm_event.clear()
+        _autocal_wait_ids.pop(sid, None)
+    current_wait_id: Optional[str] = None
 
     def on_iteration(event: Any) -> None:
         if event.apply_result.ok:
@@ -3486,20 +3637,23 @@ def _run_autocal_background(
         _autocal_broadcast(sid, {"event": "autocal_iteration", "data": _iteration_event_to_dict(event)})
 
     def on_waiting(colour: str, iteration: int) -> None:
+        nonlocal current_wait_id
         # Clear any early /autocal/confirm that arrived before this pause so it
         # cannot auto-advance and save an unapplied value (#697).
-        confirm_event.clear()
-        _autocal_broadcast(sid, {"event": "autocal_waiting", "data": {"colour": colour, "iteration": iteration}})
+        current_wait_id = _autocal_begin_wait(sid, confirm_event)
+        _autocal_broadcast(sid, {"event": "autocal_waiting", "data": {"colour": colour, "iteration": iteration, "wait_id": current_wait_id}})
 
     def confirm_step() -> bool:
         # Poll rather than wait indefinitely so a stop request (which only
         # sets loop.cancel(), not this event) is noticed within ~1s.
         confirmed = False
-        while not loop.cancelled:
-            if confirm_event.wait(timeout=1.0):
-                confirm_event.clear()
-                confirmed = True
-                break
+        try:
+            while not loop.cancelled:
+                if confirm_event.wait(timeout=1.0):
+                    confirmed = True
+                    break
+        finally:
+            _autocal_end_wait(sid, current_wait_id)
         if pending_manual:
             if confirmed:
                 _update_session_cms_sliders(sid, confirmed=dict(pending_manual))
@@ -3507,18 +3661,20 @@ def _run_autocal_background(
         return confirmed
 
     def wait_for_patch(colour: str, message: str) -> bool:
-        on_waiting_data = {"colour": colour, "iteration": 0, "message": message}
-        confirm_event.clear()
+        wait_id = _autocal_begin_wait(sid, confirm_event)
+        on_waiting_data = {"colour": colour, "iteration": 0, "message": message, "wait_id": wait_id}
         _autocal_broadcast(sid, {"event": "autocal_waiting", "data": on_waiting_data})
         def on_tuner() -> bool:
             return (_sessions.get(sid) or {}).get("step") == "color_tuner"
 
         # Leaving Color Tuner unmounts the prompt, so end the run.
-        while not loop.cancelled and on_tuner():
-            if confirm_event.wait(timeout=1.0):
-                confirm_event.clear()
-                return not loop.cancelled and on_tuner()
-        return False
+        try:
+            while not loop.cancelled and on_tuner():
+                if confirm_event.wait(timeout=1.0):
+                    return not loop.cancelled and on_tuner()
+            return False
+        finally:
+            _autocal_end_wait(sid, wait_id)
 
     loop.measurement_source.cancelled = lambda: loop.cancelled
     loop.measurement_source.wait_for_patch = wait_for_patch
@@ -3567,6 +3723,7 @@ def _run_autocal_background(
             _autocal_loops.pop(sid, None)
         with _autocal_confirm_lock:
             _autocal_confirm_events.pop(sid, None)
+            _autocal_wait_ids.pop(sid, None)
 
 
 class StartingAutocalLoop:
@@ -3770,6 +3927,7 @@ def autocal_stop(sid: str):
     if loop is None:
         return {"status": "not_running"}
     loop.cancel()
+    _autocal_clear_wait(sid)
     # StartingAutocalLoop placeholder: .cancel() sets its event, the worker
     # thread reads it on startup via starting.cancelled and cancels the real
     # loop before running (#641).
@@ -3777,7 +3935,7 @@ def autocal_stop(sid: str):
 
 
 @app.post("/api/session/{sid}/autocal/confirm")
-def autocal_confirm(sid: str):
+def autocal_confirm(sid: str, req: Optional[AutocalConfirmReq] = None):
     """Unblocks a running autocal loop that's paused waiting for the user to
     apply a manual (or ADB-fallback) instruction on the TV — call this after
     making the change, in lieu of a physical "Remeasure" button."""
@@ -3786,11 +3944,15 @@ def autocal_confirm(sid: str):
         loop = _autocal_loops.get(sid)
     if not loop:
         return {"status": "not_running"}
+    wait_id = req.wait_id if req is not None else None
+    # Validate and release atomically under the same lock that begins and
+    # ends pauses, so a pause cannot change between check and ev.set().
     with _autocal_confirm_lock:
         ev = _autocal_confirm_events.get(sid)
-    if ev is None:
-        return {"status": "not_waiting"}
-    ev.set()
+        if ev is None or not wait_id or _autocal_wait_ids.get(sid) != wait_id:
+            return {"status": "not_waiting"}
+        _autocal_wait_ids.pop(sid, None)
+        ev.set()
     return {"status": "confirmed"}
 
 
@@ -3799,9 +3961,11 @@ def autocal_history(sid: str):
     store.get(sid)  # raises 404 if session doesn't exist
     with _autocal_history_lock:
         recorded = _autocal_last_run.get(sid)
+    with _autocal_loops_lock:
+        running = sid in _autocal_loops
     if recorded is None:
-        return {"available": False}
-    return {"available": True, **recorded}
+        return {"available": False, "running": running}
+    return {"available": True, "running": running, **recorded}
 
 
 @app.get("/api/session/{sid}/autocal/stream")
@@ -3849,7 +4013,7 @@ _WATCH_ROOT = Path(os.getenv("WATCH_ROOT", Path.home().resolve())).resolve()
 @app.post("/api/watch/config")
 def watch_config(body: WatchConfigBody):
     sid = body.sid
-    session = store.get(sid)
+    store.get(sid)
     abs_path = Path(body.path).resolve()
     try:
         abs_path.relative_to(_WATCH_ROOT)
@@ -3866,9 +4030,6 @@ def watch_config(body: WatchConfigBody):
             lambda: _sessions.get(sid),
             lambda: _save_session(sid),
             measurement_deserializer=_deserialize_measurement,
-            grayscale_level_count=len(
-                _grayscale_levels_for_ramp(session.get("grayscale_ramp_steps", 11))
-            ),
             post_import_hook=lambda sess: _maybe_trigger_llm(sid, sess),
             session_lock=store._lock,
         )
@@ -4013,4 +4174,4 @@ def favicon():
 if __name__ == "__main__":
     import uvicorn
 
-    uvicorn.run("server:app", host="0.0.0.0", port=8000, reload=True)
+    uvicorn.run("server:app", host="127.0.0.1", port=8000)

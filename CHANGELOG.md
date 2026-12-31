@@ -7,6 +7,19 @@ changes.
 
 ## [Unreleased]
 
+### Changed
+
+- **`python server.py` now listens on loopback only and no longer auto-reloads (#880).**
+  Use `uvicorn server:app --host 0.0.0.0` to opt in to LAN access on a trusted network.
+- **TV-specific guidance comes from the profile (#894).** `TVProfile` has two new
+  fields, `gamma_point_control` and `supports_adb_cms`, which replace checks for the
+  U8G in the guidance code. U8G gamma advice now starts with the full TV name, and
+  shared HDR instructions no longer mention the U8G.
+- **Breaking: `u8g_gamma_control_plan` is now `per_point_gamma_control_plan` (#894).**
+  Arguments and results are unchanged.
+- `TVCAL_CMS_TOOL_DEX` sets the path of the `cms_tool.dex` helper used for ADB
+  control (#894). The old sibling-checkout path is still the default.
+
 ### Removed
 
 - **Removed the polling file-watcher fallback (#771).** `watchdog` is in
@@ -32,6 +45,12 @@ changes.
   in `calibrator/reports.py`. Update downstream scripts accordingly.
 
 ### Fixed
+
+- **LightSpace Connect setup steps now match the vendor's instructions (#899).** The
+  app connects to ColourSpace, not the other way round, and HDR patches come from a
+  generated video clip; the measurement steps now say so too. The pre-calibration
+  grayscale step names the selected pattern generator. Dogegen setup now opens
+  ColourSpace's Network Server first, because Dogegen connects only once, at launch.
 
 - **The file watcher stopped for good when its folder went away (#775).** If the
   watched folder was deleted, renamed or remounted, imports ended while status
@@ -127,8 +146,8 @@ changes.
 
 - **Direct-drive Dogegen — no ColourSpace required.** The
   [Dogegen Companion Agent](tools/dogegen-agent/README.md) can now push an
-  arbitrary RGB patch straight to Dogegen over Light Illusion's public
-  "Resolve" pattern protocol (the same one ColourSpace uses), via a new
+  arbitrary RGB patch straight to Dogegen over the Light
+  Illusion Network Protocol (which Dogegen calls "Resolve"), via a new
   `POST /patch` endpoint — previously the agent could only start/stop
   Dogegen and left patch sequencing to ColourSpace. Combined with the
   ArgyllCMS direct-meter backend (#520), the app can own pattern → measure

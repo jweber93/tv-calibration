@@ -12,7 +12,7 @@ from fastapi.testclient import TestClient
 from calcore.models import CalibrationTarget, CalMode
 from calibrator import Measurement
 import server as server_module
-from calibrator.session import latest_grayscale_pass
+from calibrator.session import deserialize_session, latest_grayscale_pass
 from server import app, _sessions
 
 # ── Fixtures ──────────────────────────────────────────────────────────────────
@@ -435,6 +435,85 @@ class TestPrepareStep:
         assert "High" in local_dimming["value"]
         assert "Off only" in local_dimming["value"]
 
+    @pytest.mark.parametrize(
+        ("mode", "expected"),
+        [
+            (
+                "SDR",
+                [
+                    "Hardware Options → Network Server",
+                    "enter ColourSpace's IP address",
+                    "Calibration Patches to Automatic",
+                ],
+            ),
+            ("HDR10", ["disconnected from ColourSpace", "Video Generator", "DIP Mode"]),
+            ("Dolby Vision", ["does not document a Dolby Vision workflow"]),
+        ],
+    )
+    def test_lightspace_connect_setup_matches_vendor_docs(
+        self, client, session_id, mode, expected
+    ):
+        """The app connects to ColourSpace, and HDR patches come from a video clip."""
+        client.post(f"/api/session/{session_id}/mode", json={"mode": mode})
+        resp = client.post(
+            f"/api/session/{session_id}/pattern-generator",
+            json={"pattern_generator": "lightspace_connect"},
+        )
+        details = " ".join(step["detail"] for step in resp.json()["prepare_data"]["zro_setup_steps"])
+        for text in expected:
+            assert text in details
+        assert "Enter Apple TV IP" not in details
+        assert "Enter the IP address shown in the LightSpace Connect app" not in details
+        assert "HDR mode" not in details
+
+    @pytest.mark.parametrize("mode", ["SDR", "HDR10"])
+    def test_dogegen_setup_opens_network_server_before_launch(self, client, session_id, mode):
+        """Dogegen connects to ColourSpace once at launch and never retries."""
+        client.post(f"/api/session/{session_id}/mode", json={"mode": mode})
+        resp = client.post(
+            f"/api/session/{session_id}/pattern-generator",
+            json={"pattern_generator": "dogegen"},
+        )
+        steps = [step["step"] for step in resp.json()["prepare_data"]["zro_setup_steps"]]
+        assert steps.index("Open the ColourSpace Network Server") < steps.index("Start Dogegen")
+
+    @pytest.mark.parametrize(
+        "step",
+        ["pre_grayscale", "luminance", "white_balance", "gamma", "color_tuner", "post_grayscale"],
+    )
+    @pytest.mark.parametrize(
+        ("mode", "generator", "note"),
+        [
+            ("SDR", "lightspace_connect", None),
+            ("HDR10", "lightspace_connect", "Use the generated HDR video"),
+            ("Dolby Vision", "lightspace_connect", "Check the Dolby Vision badge"),
+            ("HDR10", "dogegen", None),
+        ],
+    )
+    def test_measurement_steps_match_generator_and_mode(
+        self, client, session_id, step, mode, generator, note
+    ):
+        client.post(f"/api/session/{session_id}/mode", json={"mode": mode})
+        client.post(
+            f"/api/session/{session_id}/pattern-generator",
+            json={"pattern_generator": generator},
+        )
+        _sessions[session_id]["step"] = step
+        view = client.get(f"/api/session/{session_id}").json()
+        steps = view["zro_instructions"]["steps"]
+        notes = {"Use the generated HDR video", "Check the Dolby Vision badge"}
+        assert [x["step"] for x in steps if x["step"] in notes] == ([note] if note else [])
+        if note:
+            assert steps[0]["step"] == note
+        if step == "pre_grayscale":
+            text = " ".join(f'{x["step"]} {x["detail"]}' for x in steps)
+            if generator == "dogegen":
+                assert "Verify Dogegen" in text
+                assert "LightSpace Connect" not in text
+            else:
+                assert "listed under Connected Clients" in text
+                assert "Dogegen" not in text
+
     def test_prepare_view_hdr10_has_different_zro_setup(self, client, session_id):
         client.post(f"/api/session/{session_id}/mode", json={"mode": "HDR10"})
         resp = client.get(f"/api/session/{session_id}")
@@ -442,7 +521,14 @@ class TestPrepareStep:
         texts = " ".join(f'{s["step"]} {s["detail"]}' for s in steps)
         assert "HDR10" in texts or "Apple TV" in texts or "signal" in texts.lower()
         assert "10%" in texts
-        assert "High" in texts
+        assert "real viewing setting for HDR" in texts
+        # The shared text is model-neutral; the U8G's own value comes from its profile.
+        assert "U8G" not in texts
+        dimming = {
+            item["setting"]: item["value"]
+            for item in resp.json()["prepare_data"]["configure_settings"]
+        }["Local Dimming"]
+        assert dimming.startswith("High for HDR")
 
     def test_prepare_view_includes_pattern_generator_options(self, client, session_id):
         self._to_prepare(client, session_id)
@@ -809,7 +895,8 @@ class TestZROImport:
         assert summary["timestamp"]
         assert summary["measurement_start"]
         assert summary["measurement_end"]
-        assert summary["raw_rows"]
+        assert "raw_rows" not in summary
+        assert "raw_rows" not in resp.json()["session"]["zro_imports"][0]
 
     def test_import_full_ramp_keeps_user_on_pre_grayscale_until_continue(self, client, session_id):
         self._to_pre_grayscale(client, session_id)
@@ -1488,7 +1575,7 @@ class TestZROInstructions:
         assert meas[0]["invalid"] is False
         assert meas[0]["warning_summary"] == ""
 
-    def test_non_black_zero_nits_is_flagged_and_raw_rows_preserve_order(self, client, session_id):
+    def test_non_black_zero_nits_is_flagged(self, client, session_id):
         client.post(f"/api/session/{session_id}/mode", json={"mode": "HDR10"})
         client.post(f"/api/session/{session_id}/pattern-generator", json={"pattern_generator": "dogegen"})
         client.post(f"/api/session/{session_id}/signal-range", json={"signal_range": "full"})
@@ -1501,13 +1588,21 @@ class TestZROInstructions:
 """
         resp = _upload_csv(client, session_id, csv)
         assert resp.status_code == 200
-        raw_rows = resp.json()["import_summary"]["raw_rows"]
-        assert [row["r"] for row in raw_rows] == [0, 205, 409, 614]
         s = resp.json()["session"]
         meas = s["grayscale_data"]["measurements"]
         row_20 = next(m for m in meas if m["label"] == "20% Gray")
         assert row_20["invalid"] is True
         assert "Non-black patch measured at 0 nits." in row_20["warnings"]
+
+
+def test_loading_an_old_session_drops_raw_rows(client, session_id):
+    data = client.get(f"/api/session/{session_id}").json()
+    data.update(
+        tv_key="u8g",
+        tv_name="U8G",
+        zro_imports=[{"filename": "a.csv", "raw_rows": [{"r": 0}]}],
+    )
+    assert deserialize_session(data)["zro_imports"] == [{"filename": "a.csv"}]
 
 
 class TestGrayscalePassHelpers:
@@ -1597,6 +1692,79 @@ class TestGrayscalePassHelpers:
         assert [m.label for m in latest] == [
             "Black (0%)", "25% Gray", "50% Gray", "White (100%)"
         ]
+
+    def test_latest_grayscale_pass_deduplicates_repeated_patch_without_dropping_zero(self):
+        """Issue #857: an 11-point ramp plus a re-measured 50% patch must keep
+        all 11 levels (including 0%) with only the latest 50% reading."""
+        levels = list(range(0, 101, 10))
+        measurements = [
+            Measurement(
+                x=0.3127, y=0.3290, Y=float(pct), X=float(pct), Z=float(pct),
+                timestamp=f"2026-03-15T16:00:{i:02d}",
+                label=f"{pct}% Gray",
+                stimulus_rgb=(round(16 + pct * 2.19),) * 3,
+            )
+            for i, pct in enumerate(levels)
+        ]
+        remeasured_50 = Measurement(
+            x=0.3127, y=0.3290, Y=55.5, X=55.5, Z=55.5,
+            timestamp="2026-03-15T16:00:15",
+            label="50% Gray",
+            stimulus_rgb=(round(16 + 50 * 2.19),) * 3,
+        )
+        measurements.append(remeasured_50)
+
+        for detect_sessions in (True, False):
+            latest = latest_grayscale_pass(
+                measurements,
+                max_count=len(levels),
+                detect_sessions=detect_sessions,
+                levels=levels,
+            )
+            assert [m.label for m in latest] == [f"{pct}% Gray" for pct in levels]
+            fifty_rows = [m for m in latest if m.label == "50% Gray"]
+            assert len(fifty_rows) == 1
+            assert fifty_rows[0].Y == 55.5
+            assert fifty_rows[0].timestamp == "2026-03-15T16:00:15"
+
+    @pytest.mark.parametrize(
+        "signal_range,low,high,nearby",
+        [("limited", 16, 235, 128), ("full", 0, 255, 130)],
+    )
+    def test_latest_grayscale_pass_deduplicates_nearby_code_without_dropping_zero(
+        self, signal_range, low, high, nearby
+    ):
+        """Issue #857: a 50% re-measure at a nearby code (51% in either range)
+        must share the 50% ramp slot so 0% is not dropped."""
+        levels = list(range(0, 101, 10))
+        codes = [round(low + pct / 100 * (high - low)) for pct in levels]
+        measurements = [
+            Measurement(
+                x=0.3127, y=0.3290, Y=float(pct), X=float(pct), Z=float(pct),
+                timestamp=f"2026-03-15T16:00:{i:02d}",
+                label=f"{pct}% Gray",
+                stimulus_rgb=(code,) * 3,
+            )
+            for i, (pct, code) in enumerate(zip(levels, codes))
+        ]
+        measurements.append(Measurement(
+            x=0.3127, y=0.3290, Y=56.2, X=56.2, Z=56.2,
+            timestamp="2026-03-15T16:00:15",
+            label="51% Gray",
+            stimulus_rgb=(nearby,) * 3,
+        ))
+
+        for detect_sessions in (True, False):
+            latest = latest_grayscale_pass(
+                measurements,
+                max_count=len(levels),
+                signal_range=signal_range,
+                detect_sessions=detect_sessions,
+                levels=levels,
+            )
+            assert [m.stimulus_rgb[0] for m in latest] == [
+                *codes[:5], nearby, *codes[6:]
+            ]
 
 
 # ── Report ────────────────────────────────────────────────────────────────────
@@ -2488,6 +2656,42 @@ def test_cors_blocks_credentials_on_unknown_origin(client):
     assert resp.headers.get("access-control-allow-origin") != "http://evil.example.com"
 
 
+# ── Cross-site POST/DELETE rejection (#877) ───────────────────────────────────
+
+
+def test_cross_site_post_with_foreign_origin_is_rejected(client):
+    before = len(_sessions)
+    resp = client.post(
+        "/api/session",
+        json={"tv_key": "u8g"},
+        headers={"Origin": "http://evil.example.com"},
+    )
+    assert resp.status_code == 403
+    assert len(_sessions) == before
+
+
+def test_cross_site_delete_with_foreign_origin_is_rejected(client, session_id):
+    resp = client.delete(
+        f"/api/session/{session_id}",
+        headers={"Origin": "http://evil.example.com"},
+    )
+    assert resp.status_code == 403
+    assert session_id in _sessions
+
+
+def test_post_allows_same_origin_allowlisted_missing_and_lan_host(client):
+    for headers in (
+        {},
+        {"Origin": "http://testserver"},
+        {"Origin": "http://localhost:5173"},
+        {"Host": "192.168.1.50:8000", "Origin": "http://192.168.1.50:8000"},
+    ):
+        resp = client.post(
+            "/api/session", json={"tv_key": "u8g"}, headers=headers
+        )
+        assert resp.status_code == 200, headers
+
+
 # ── Bug fix: #220 improvement_pct with zero post ΔE ────────────────
 
 class TestImprovementPercentZeroDeltaE:
@@ -2806,7 +3010,7 @@ class TestReportPayloadInvalidMeasurements:
                         stimulus_rgb=(128, 128, 128), label="50% Gray",
                         timestamp="2024-01-01T10:00:00"),
             Measurement(x=-1.0, y=-1.0, Y=-1.0, X=48.0, Z=56.0,
-                        stimulus_rgb=(129, 129, 129), label="Bad Gray",
+                        stimulus_rgb=(150, 150, 150), label="Bad Gray",
                         timestamp="2024-01-01T10:00:01"),
         ]
         _sessions[session_id]["post_measurements"] = [
@@ -2850,7 +3054,7 @@ class TestReportPayloadInvalidMeasurements:
                         stimulus_rgb=(128, 128, 128), label="Bad Gray 1",
                         timestamp="2024-01-01T10:00:00"),
             Measurement(x=0.0, y=0.0, Y=0.0, X=48.0, Z=56.0,
-                        stimulus_rgb=(129, 129, 129), label="Bad Gray 2",
+                        stimulus_rgb=(150, 150, 150), label="Bad Gray 2",
                         timestamp="2024-01-01T10:00:01"),
         ]
         _sessions[session_id]["post_measurements"] = []

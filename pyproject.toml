@@ -21,7 +21,7 @@ markers = [
 ]
 
 # Rerun tests marked with @pytest.mark.flaky up to 2 times with a 1s delay.
-# Requires pytest-rerunfailures (see requirements.txt).
+# Requires pytest-rerunfailures (see requirements-dev.txt).
 [tool.pytest_rerunfailures]
 reruns = 2
 reruns_delay = 1

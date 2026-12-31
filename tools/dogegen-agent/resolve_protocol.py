@@ -1,11 +1,13 @@
 """
-Client-side implementation of Light Illusion's "Resolve" pattern protocol —
+Client-side implementation of the Light Illusion Network Protocol, which
+Dogegen calls "Resolve" —
 the wire format Dogegen (https://github.com/ledoge/dogegen) speaks when
 launched with `resolve_hdr`/`resolve_sdr`, and the same protocol ColourSpace
 uses to drive Dogegen today (see issue #630).
 
-There is no public protocol spec — Light Illusion documents it only for
-paid-license integrators. The framing and XML shape below were read
+Light Illusion describes the protocol as open and distributes its document
+through Customer Downloads (https://lightillusion.com/network_server_manual.html).
+That document was not used here. The framing and XML shape below were read
 directly out of Dogegen's open-source main.cpp (`StartResolve`,
 `parseCalibrationXML`, `parseColorXML`, `parseGeometryXML`), not
 reverse-engineered from a packet capture.

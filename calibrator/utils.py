@@ -23,6 +23,17 @@ def delta_xy(measured_xy, target_xy) -> float:
     )
 
 
+def decode_range_for(signal_range: str, code_scale: str) -> str:
+    """Range name for ``stimulus_pct_from_code_value``: tags 10-bit codes.
+
+    A code value alone does not say which scale it is on (200 is valid in
+    both), so 10-bit sessions decode as ``full10`` / ``limited10``.
+    """
+    if code_scale == "10bit" and signal_range in ("full", "limited"):
+        return f"{signal_range}10"
+    return signal_range
+
+
 def stimulus_pct_from_code_value(value: int, signal_range: str = "auto") -> float:
     if signal_range == "auto":
         if value > 255:
@@ -49,12 +60,13 @@ def stimulus_pct_from_code_value(value: int, signal_range: str = "auto") -> floa
         return round(min(100.0, max(0.0, value / 1023.0 * 100.0)), 1)
     if signal_range == "full":
         return round(min(100.0, max(0.0, value / 255.0 * 100.0)), 1)
-    if signal_range == "limited":
-        if value <= 16:
+    if signal_range in ("limited", "limited10"):
+        low, high = (64, 940) if signal_range == "limited10" else (16, 235)
+        if value <= low:
             return 0.0
-        if value >= 235:
+        if value >= high:
             return 100.0
-        return round((value - 16) / (235 - 16) * 100.0, 1)
+        return round((value - low) / (high - low) * 100.0, 1)
     return 0.0
 
 
@@ -203,44 +215,6 @@ def delta_e_ciede2000_xyY(
     return ciede2000(lab1, lab2)
 
 
-def rating_emoji(delta_e: float) -> str:
-    if delta_e <= 1.0:
-        return "[bold green]★★★ Excellent[/bold green]"
-    if delta_e <= 2.0:
-        return "[green]★★☆ Good[/green]"
-    if delta_e <= 3.0:
-        return "[yellow]★☆☆ Acceptable[/yellow]"
-    return "[red]✗ Needs work[/red]"
-
-
-def direction_hint(measured_val, target_val, label="") -> str:
-    diff = measured_val - target_val
-    if abs(diff) < 0.001:
-        return "[green]On target[/green]"
-    if diff > 0:
-        return f"[yellow]↓ Decrease {label}[/yellow]"
-    return f"[cyan]↑ Increase {label}[/cyan]"
-
-
-_MEASUREMENT_BUCKETS = (
-    "pre_measurements",
-    "wb_measurements",
-    "gamma_measurements",
-    "cms_measurements",
-    "post_measurements",
-)
-
-
-def get_all_measurements(session: dict) -> list:
-    """Return a flat list of all measurements across every bucket."""
-    result: list = []
-    for key in _MEASUREMENT_BUCKETS:
-        bucket = session.get(key)
-        if bucket:
-            result.extend(bucket)
-    return result
-
-
 # Workflow step -> the bucket holding that step's readings. The pre and post
 # ramps are separate calibration states; the four steps between them adjust the
 # panel and are anchored to the luminance step's white.
@@ -259,10 +233,9 @@ _PHASE_BUCKETS = {
 
 
 def _decode_range(session: dict) -> str:
-    signal_range = session.get("signal_range", "auto")
-    if signal_range == "full" and session.get("code_scale") == "10bit":
-        return "full10"
-    return signal_range
+    return decode_range_for(
+        session.get("signal_range", "auto"), session.get("code_scale", "8bit")
+    )
 
 
 def _gray_level(m, decode_range: str):

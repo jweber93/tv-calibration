@@ -13,8 +13,9 @@ from calcore.models import (
     CalibrationTarget,
     Measurement,
 )
-from .profiles import TVProfile
+from .profiles import TVProfile, get_tv_profile
 from .utils import (
+    decode_range_for,
     delta_xy,
     eotf_from_luminance,
     is_pq_eotf,
@@ -42,7 +43,7 @@ def measurement_stimulus_pct(
 ) -> Optional[float]:
     if not m.stimulus_rgb:
         return None
-    decode_range = "full10" if signal_range == "full" and code_scale == "10bit" else signal_range
+    decode_range = decode_range_for(signal_range, code_scale)
     return stimulus_pct_from_code_value(m.stimulus_rgb[0], decode_range)
 
 
@@ -343,10 +344,13 @@ def gamma_recommendations(
     # the ST.2084 reference where 1.0 == perfect, so compare against 1.0.
     effective_target = 1.0 if pq else target_gamma
     workflow_label = GAMMA_WORKFLOW_LABELS.get(workflow, workflow.title())
+    profile = get_tv_profile(tv_key) if tv_key else None
+    point_control = profile.gamma_point_control if profile else ""
+    tv_name = profile.name if profile else ""
     rerun_message = (
-        "U8G: keep the main preset fixed once close. Make Gamma Calibration moves in 5-point increments, "
+        f"{tv_name}: keep the main preset fixed once close. Make {point_control} moves in 5-point increments, "
         f"then rerun the full {workflow_label.lower()} pass."
-        if tv_key == "u8g"
+        if point_control
         else f"After any gamma change, run the full {workflow_label.lower()} pass again."
     )
     if not measurements:
@@ -354,8 +358,11 @@ def gamma_recommendations(
             f"Run a full {workflow_label.lower()} verification pass before changing the gamma preset.",
             "For SDR, start with BT.1886. If BT.1886 is not available, use 2.2.",
         ]
-        if tv_key == "u8g":
-            recs.insert(1, "On the U8G, open Settings → Picture → Calibration Settings → Gamma / Gamma Calibration and start with the Gamma preset on BT.1886.")
+        if point_control:
+            recs.insert(
+                1,
+                f"On the {tv_name}, open {profile.GAMMA_MENU_PATH} and start with the Gamma preset on BT.1886.",
+            )
         return recs
 
     gammas = []
@@ -401,8 +408,8 @@ def gamma_recommendations(
             recs.append("HDR tracking is too bright overall — midtones sit above the PQ reference. Lower the gamma/EOTF offset or use a darker tracking preset.")
         else:
             recs.append(
-                "U8G: overall tracking is too bright. Switch Gamma preset to BT.1886, or lower 20%/40% Gamma Calibration controls by 5."
-                if tv_key == "u8g"
+                f"{tv_name}: overall tracking is too bright. Switch Gamma preset to BT.1886, or lower 20%/40% {point_control} controls by 5."
+                if point_control
                 else "Tracking is too bright overall. Try a higher gamma preset or BT.1886."
             )
     elif avg > effective_target + 0.15:
@@ -410,8 +417,8 @@ def gamma_recommendations(
             recs.append("HDR tracking is too dark overall — midtones sit below the PQ reference. Raise the gamma/EOTF offset or use a brighter tracking preset.")
         else:
             recs.append(
-                "U8G: overall tracking is too dark. Switch Gamma preset to 2.2, or raise 20%/40% Gamma Calibration controls by 5."
-                if tv_key == "u8g"
+                f"{tv_name}: overall tracking is too dark. Switch Gamma preset to 2.2, or raise 20%/40% {point_control} controls by 5."
+                if point_control
                 else "Tracking is too dark overall. Try a lower gamma preset or 2.2."
             )
     else:
@@ -419,8 +426,8 @@ def gamma_recommendations(
             recs.append("Overall HDR tracking is close to the PQ reference. Fine-tune only if one region is consistently off.")
         else:
             recs.append(
-                "U8G: overall gamma is close. Leave the main Gamma preset and use Gamma Calibration only if one region is still off."
-                if tv_key == "u8g"
+                f"{tv_name}: overall gamma is close. Leave the main Gamma preset and use {point_control} only if one region is still off."
+                if point_control
                 else "Overall gamma is close. Fine-tune only if one region is consistently off."
             )
 
@@ -432,14 +439,14 @@ def gamma_recommendations(
     if low and high:
         if sum(low) / len(low) < effective_target - 0.15:
             recs.append(
-                "U8G: shadows too bright — lower 10%/20% Gamma Calibration controls by 5."
-                if tv_key == "u8g"
+                f"{tv_name}: shadows too bright — lower 10%/20% {point_control} controls by 5."
+                if point_control
                 else "Shadow region is too bright. Lower black detail or use a darker gamma preset."
             )
         if sum(high) / len(high) > effective_target + 0.15:
             recs.append(
-                "U8G: highlights too dark — raise 70%/80% Gamma Calibration controls by 5."
-                if tv_key == "u8g"
+                f"{tv_name}: highlights too dark — raise 70%/80% {point_control} controls by 5."
+                if point_control
                 else "Highlight region is too dark. Raise contrast or use a lighter gamma preset."
             )
 
@@ -447,7 +454,7 @@ def gamma_recommendations(
     return recs[:4]
 
 
-def u8g_gamma_control_plan(
+def per_point_gamma_control_plan(
     measurements: List[Measurement],
     target_gamma: float,
     peak_nits: float,

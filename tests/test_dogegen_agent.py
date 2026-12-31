@@ -539,3 +539,25 @@ class TestMainResolveListenerGating:
         cfg = dict(agent.DEFAULT_CONFIG)
         cfg["resolve_host"] = ""
         assert self._run_main(monkeypatch, cfg) == [True]
+
+
+class TestOriginRejection:
+    def test_post_with_origin_is_rejected_and_handler_not_called(self):
+        with patch.object(agent, "start_dogegen") as start:
+            r = client.post(
+                "/start",
+                json={"mode": "SDR"},
+                headers={"Origin": "http://evil.example.com"},
+            )
+        assert r.status_code == 403
+        start.assert_not_called()
+
+    def test_get_with_origin_is_rejected(self):
+        r = client.get("/status", headers={"Origin": "http://evil.example.com"})
+        assert r.status_code == 403
+
+    def test_post_without_origin_still_works(self):
+        with patch.object(agent, "start_dogegen", return_value={"ok": True}) as start:
+            r = client.post("/start", json={"mode": "SDR"})
+        assert r.status_code == 200
+        start.assert_called_once()

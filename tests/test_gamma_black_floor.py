@@ -23,7 +23,7 @@ from calibrator.guidance import (
     GAMMA_TRACKING_LEVELS,
     gamma_recommendations,
     preset_gamma_control_plan,
-    u8g_gamma_control_plan,
+    per_point_gamma_control_plan,
 )
 from calibrator.profiles import TV_PROFILES
 from calibrator.quality import step_quality
@@ -314,7 +314,7 @@ class TestGuidanceAndSiblingCallers:
             for i, p in enumerate(GAMMA_TRACKING_LEVELS)
         ]
 
-        u8g_plan = u8g_gamma_control_plan(
+        u8g_plan = per_point_gamma_control_plan(
             meas,
             GAMMA_SDR,
             PEAK_SDR,

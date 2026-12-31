@@ -137,6 +137,11 @@ def parse_measurement_csv(
             )
 
         for row in reader:
+            if not any(
+                isinstance(value, str) and value.strip()
+                for value in row.values()
+            ):
+                continue
             keys = {
                 k.lower().strip(): v
                 for k, v in row.items()
@@ -154,7 +159,7 @@ def parse_measurement_csv(
             rt = keys.get("r_target") or keys.get("stimulus_r") or keys.get("r")
             gt = keys.get("g_target") or keys.get("stimulus_g") or keys.get("g")
             bt = keys.get("b_target") or keys.get("stimulus_b") or keys.get("b")
-            if rt is None or gt is None or bt is None:
+            if any(value is None or not value.strip() for value in (rt, gt, bt)):
                 unknown_rows += 1
                 continue
 
@@ -163,12 +168,18 @@ def parse_measurement_csv(
             b = parse_int(bt)
 
             if all(k in raw_keys for k in ("Y", "x", "y")):
+                if any(not raw_keys[k].strip() for k in ("Y", "x", "y")):
+                    unknown_rows += 1
+                    continue
                 Y = parse_float(raw_keys["Y"])
                 x = parse_float(raw_keys["x"])
                 y = parse_float(raw_keys["y"])
                 meas_xyz = _xyY_to_finite_xyz(x, y, Y)
                 meas_yxy = (Y, x, y)
             elif all(k in keys for k in ("x", "y", "z")):
+                if any(not keys[k].strip() for k in ("x", "y", "z")):
+                    unknown_rows += 1
+                    continue
                 meas_xyz = (
                     parse_float(keys["x"]),
                     parse_float(keys["y"]),
@@ -176,12 +187,21 @@ def parse_measurement_csv(
                 )
                 meas_yxy = None
             elif all(k in keys for k in ("y_measured", "x_measured", "y_measured_2")):
+                if any(
+                    not keys[k].strip()
+                    for k in ("y_measured", "x_measured", "y_measured_2")
+                ):
+                    unknown_rows += 1
+                    continue
                 Y = parse_float(keys["y_measured"])
                 x = parse_float(keys["x_measured"])
                 y = parse_float(keys["y_measured_2"])
                 meas_xyz = _xyY_to_finite_xyz(x, y, Y)
                 meas_yxy = (Y, x, y)
             elif all(k in keys for k in ("y", "x", "y2")):
+                if any(not keys[k].strip() for k in ("y", "x", "y2")):
+                    unknown_rows += 1
+                    continue
                 Y = parse_float(keys["y"])
                 x = parse_float(keys["x"])
                 y = parse_float(keys["y2"])

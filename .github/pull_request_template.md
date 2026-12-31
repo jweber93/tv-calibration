@@ -26,18 +26,19 @@ Closes #
 <!-- How can the reviewer be sure this works? -->
 
 ### Environment Details
-* **OS / Target Display:** [e.g., macOS / Windows 11 / Hisense U8G]
-* **Hardware/Mock Used:** [e.g., Calibrite ColorChecker Display Plus, or Simulated ArgyllCMS output]
+* **OS:** [e.g., macOS / Windows 11 / Linux]
+* **TV and meter:** [e.g., Hisense U8G with a ColorChecker Display Plus, or "none, mocked"]
 
 ### Verification Steps
-1. Run `python -m pytest tests/test_calibration_module.py`
-2. Run the calibration CLI with the following flags: `--verify --target-gamma=2.2`
-3. Check that the resulting delta E (ΔE₂₀₀₀) values fall within acceptable tolerances (< 2.0).
+1. Run `pytest -m "not hardware" -n auto --dist worksteal`
+2. For server or UI changes, follow **Verify the Running App** in `AGENTS.md` and list the status codes you got.
+3. For calibration math changes, run `pytest tests/golden/ --no-cov` and explain any baseline movement.
 
 ### Firmware / TV Settings
+<!-- Only if you tested on a real TV. Most changes don't need one; delete this section otherwise. -->
 * [ ] Verified against target display firmware version
-* [ ] Local Dimming set to Medium during test runs
-* [ ] Correct white point mode used (Warm1 for HDR, Warm2 for SDR)
+* [ ] Local Dimming set for the mode (SDR: Off; HDR: your real viewing setting)
+* [ ] Correct white point mode used (the preset named by the TV profile)
 
 ---
 

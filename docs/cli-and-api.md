@@ -65,7 +65,7 @@ If a later batch fails, the response keeps the earlier results and sets `complet
 | Request | Purpose |
 | --- | --- |
 | `POST /api/session/{sid}/autocal/run` | Start a run; see the [options](autocal.md#tuning) |
-| `POST /api/session/{sid}/autocal/confirm` | Continue after a manual change |
+| `POST /api/session/{sid}/autocal/confirm` | Continue after a manual change; send `{"wait_id": ...}` from the latest `autocal_waiting` event on `/autocal/stream`. Missing, stale, or wrong ids return `{"status":"not_waiting"}` |
 | `POST /api/session/{sid}/autocal/stop` | Stop the run |
 | `GET /api/session/{sid}/autocal/history` | Iterations from the last completed run |
 | `GET /api/session/{sid}/autocal/stream` | Progress events (SSE) |

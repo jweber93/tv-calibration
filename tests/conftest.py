@@ -130,6 +130,7 @@ def reset_server_globals() -> None:
     }
     server._dogegen_agent.set("")
     server._zro_bridge.set("")
+    server._llm_config = {"endpoint": "", "model": ""}
     server._prefs = {
         "dogegen": {},
         "bridge_url": "",
@@ -156,6 +157,7 @@ def reset_server_globals() -> None:
     server._autocal_queues.clear()
     server._autocal_last_run.clear()
     server._autocal_confirm_events.clear()
+    server._autocal_wait_ids.clear()
 
 
 @pytest.fixture(autouse=True)

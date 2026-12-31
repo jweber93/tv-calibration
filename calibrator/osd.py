@@ -493,9 +493,9 @@ def _check_adb_skip(tv_profile: Any) -> tuple:
     """Check if this TV supports ADB-based direct control (skip OSD).
 
     Returns (uses_adb, adb_instructions).
-    Hisense U8G supports ADB CMS control - for CMS adjustments, we can skip OSD.
+    Driven by ``TVProfile.supports_adb_cms``.
     """
-    if tv_profile.short_name == "u8g":
+    if tv_profile.supports_adb_cms:
         return True, (
             "Use the ADB CMS controls in this app to apply corrections directly. "
             "Open the Color Tuner step and click 'Apply' on each adjustment row."

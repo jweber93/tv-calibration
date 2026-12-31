@@ -392,3 +392,32 @@ class TestBridgeUrlParamPassthrough:
         with patch("httpx.get", side_effect=mock_get):
             client.get("/api/zro/bridge/status?url=")
         assert captured["url"] == "http://stored-host:7070/status"
+
+
+def test_bridge_tool_rejects_origin_requests(monkeypatch):
+    repo_root = Path(__file__).resolve().parents[1]
+    monkeypatch.syspath_prepend(str(repo_root / "tools" / "zro-bridge"))
+    import bridge as bridge_tool
+
+    tool_client = TestClient(bridge_tool.app)
+    assert (
+        tool_client.get(
+            "/status", headers={"Origin": "http://evil.example.com"}
+        ).status_code
+        == 403
+    )
+    with patch.object(
+        bridge_tool, "_config", {**bridge_tool.DEFAULT_CONFIG, "backend": "pyautogui"}
+    ):
+        with patch(
+            "backends.pyautogui_backend.trigger_measurement",
+            return_value={"ok": True},
+        ) as trigger:
+            r = tool_client.post(
+                "/measure", headers={"Origin": "http://evil.example.com"}
+            )
+            assert r.status_code == 403
+            trigger.assert_not_called()
+            r = tool_client.post("/measure")
+            assert r.status_code == 200
+            trigger.assert_called_once()

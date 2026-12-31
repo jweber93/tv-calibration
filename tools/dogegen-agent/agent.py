@@ -44,8 +44,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Literal, Optional
 
 import uvicorn
-from fastapi import FastAPI, HTTPException
-from fastapi.middleware.cors import CORSMiddleware
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
@@ -375,13 +374,15 @@ def stop_dogegen(config: dict) -> Dict[str, Any]:
 
 app = FastAPI(title="Dogegen Companion Agent", version="1.0")
 
-# Allow the backend (different origin/host) to call us.
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_methods=["GET", "POST"],
-    allow_headers=["*"],
-)
+
+@app.middleware("http")
+async def reject_cross_origin(request: Request, call_next):
+    """The backend calls this service server-to-server and sends no Origin."""
+    if request.headers.get("origin"):
+        return JSONResponse(
+            status_code=403, content={"detail": "Cross-origin requests are not allowed"}
+        )
+    return await call_next(request)
 
 
 class StartBody(BaseModel):

@@ -9,6 +9,8 @@ Storage layout::
         {tv_key}/
             sessions.jsonl      # one JSON line per completed session (newest at bottom)
             baseline.json       # copy of the very first session (reference)
+        _snapshots/
+            {session_id}/{mode}.json  # full report payload per (session_id, mode)
 
 The directory is configurable via the TVCAL_HISTORY_DIR environment variable.
 """
@@ -66,6 +68,44 @@ def _baseline_path(tv_key: str) -> Path:
     return _history_root() / _safe_key(tv_key) / "baseline.json"
 
 
+def _snapshot_path(session_id: str, mode: str) -> Path:
+    return _history_root() / "_snapshots" / _safe_key(session_id) / (
+        (_safe_key(mode or "") or "_default") + ".json"
+    )
+
+
+def load_report_snapshot(session_id: str, mode: str) -> Optional[Dict[str, Any]]:
+    """Return the stored report snapshot for (session_id, mode), or None."""
+    path = _snapshot_path(session_id, mode)
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError):
+        return None
+
+
+def _save_report_snapshot(
+    tv_key: str, session_id: str, mode: str, report: Dict[str, Any]
+) -> None:
+    path = _snapshot_path(session_id, mode)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        payload = {
+            "session_id": session_id,
+            "mode": mode,
+            "tv_key": tv_key,
+            "date": report.get("date", ""),
+            "report": report,
+        }
+        _atomic_write_text(path, json.dumps(payload))
+    except (OSError, TypeError, ValueError):
+        logger.warning(
+            "Failed to save report snapshot for session %s mode %s",
+            session_id,
+            mode,
+            exc_info=True,
+        )
+
+
 def record_session(
     tv_key: str,
     session_id: str,
@@ -119,35 +159,32 @@ def record_session(
         entries: List[Dict[str, Any]] = []
         found = False
         if path.exists():
-            try:
-                with open(path, encoding="utf-8") as fh:
-                    for line in fh:
-                        line = line.strip()
-                        if line:
-                            try:
-                                existing = json.loads(line)
-                                if (
-                                    existing.get("session_id") == session_id
-                                    and existing.get("mode") == mode
+            with open(path, encoding="utf-8") as fh:
+                for line in fh:
+                    line = line.strip()
+                    if line:
+                        try:
+                            existing = json.loads(line)
+                            if (
+                                existing.get("session_id") == session_id
+                                and existing.get("mode") == mode
+                            ):
+                                # Legacy rows (pre-fingerprint) get one
+                                # re-save on the next report view; if no
+                                # field but the date changed, keep the
+                                # original calibration date (#725 review).
+                                if all(
+                                    existing.get(k) == v
+                                    for k, v in entry.items()
+                                    if k != "date"
                                 ):
-                                    # Legacy rows (pre-fingerprint) get one
-                                    # re-save on the next report view; if no
-                                    # field but the date changed, keep the
-                                    # original calibration date (#725 review).
-                                    if all(
-                                        existing.get(k) == v
-                                        for k, v in entry.items()
-                                        if k != "date"
-                                    ):
-                                        entry["date"] = existing["date"]
-                                    existing.update(entry)
-                                    found = True
-                                entries.append(existing)
-                            except json.JSONDecodeError:
-                                logger.warning("Skipped corrupted JSON line in %s", path)
-                                pass
-            except OSError:
-                pass
+                                    entry["date"] = existing["date"]
+                                existing.update(entry)
+                                found = True
+                            entries.append(existing)
+                        except json.JSONDecodeError:
+                            logger.warning("Skipped corrupted JSON line in %s", path)
+                            pass
 
         if not found:
             entries.append(entry)
@@ -176,6 +213,7 @@ def record_session(
             )
         if refresh_baseline:
             _atomic_write_text(baseline, json.dumps(entry, indent=2))
+        _save_report_snapshot(tv_key, session_id, mode, report)
 
 
 def load_history(tv_key: str, limit: int = 10) -> List[Dict[str, Any]]:

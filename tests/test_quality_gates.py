@@ -288,8 +288,9 @@ class TestColorTunerGate:
 
 class TestGrayscaleGates:
     def _ramp(self, n):
-        from server import _grayscale_levels_for_ramp
-        levels = _grayscale_levels_for_ramp(n)
+        from calibrator.session import grayscale_levels_for_ramp
+
+        levels = grayscale_levels_for_ramp(n)
         return [
             _gray(f"{p}% Gray", p / 100 * 120, (round(16 + p / 100 * 219),) * 3)
             for p in levels

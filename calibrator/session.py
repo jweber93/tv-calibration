@@ -38,7 +38,7 @@ from .guidance import (
     preset_gamma_control_plan,
     target_nits_for_colour,
     target_xy_for_colour,
-    u8g_gamma_control_plan,
+    per_point_gamma_control_plan,
     wb_control_plan,
     wb_hints,
     wb_measurement_type,
@@ -52,6 +52,7 @@ from .zro_import import (
     parse_zro_csv,
 )
 from .utils import (
+    decode_range_for,
     delta_e_ciede2000_xyY,
     atomic_write_text,
     delta_xy,
@@ -180,7 +181,7 @@ CMS_PATCHES: Dict[str, Tuple[int, int, int]] = _cms_patch_set(235, 16)
 PATTERN_GENERATOR_OPTIONS: Dict[str, Dict[str, Any]] = {
     "lightspace_connect": {
         "label": "LightSpace Connect",
-        "desc": "Apple TV pattern generator driven from ColourSpace over the network",
+        "desc": "Apple TV pattern generator: live patches from ColourSpace for SDR, a generated video for HDR",
         "signal_range_hint": "Usually Limited Range for TV workflows unless you have explicitly set Apple TV/HDMI to Full.",
     },
     "dogegen": {
@@ -197,40 +198,22 @@ def grayscale_levels_for_ramp(ramp_steps: int) -> List[int]:
     return list(range(0, 101, interval))
 
 
-def lim(pct: float) -> int:
-    if pct <= 0:
-        return 16
-    if pct >= 100:
-        return 235
-    return round(16 + (pct / 100.0) * (235 - 16))
-
-
-def full(pct: float) -> int:
-    if pct <= 0:
-        return 0
-    if pct >= 100:
-        return 255
-    return round(pct / 100.0 * 255)
-
-
-def full10(pct: float) -> int:
-    if pct <= 0:
-        return 0
-    if pct >= 100:
-        return 1023
-    return round(pct / 100.0 * 1023)
-
-
 def cv(pct: float, signal_range: str, code_scale: str = "8bit") -> int:
-    if signal_range == "full" and code_scale == "10bit":
-        return full10(pct)
-    return full(pct) if signal_range == "full" else lim(pct)
+    """Code value for a stimulus percentage; any range but "full" is limited."""
+    ten_bit = code_scale == "10bit" and signal_range in ("full", "limited")
+    if signal_range == "full":
+        low, high = 0, 1023 if ten_bit else 255
+    else:
+        low, high = (64, 940) if ten_bit else (16, 235)
+    return round(low + min(100.0, max(0.0, pct)) / 100.0 * (high - low))
 
 
 def cms_patches(
     signal_range: str, code_scale: str = "8bit"
 ) -> Dict[str, Tuple[int, int, int]]:
     if signal_range != "full":
+        if signal_range == "limited" and code_scale == "10bit":
+            return _cms_patch_set(940, 64)
         return CMS_PATCHES
     return _cms_patch_set(1023 if code_scale == "10bit" else 255, 0)
 
@@ -253,12 +236,12 @@ def workflow_setup(mode: str, pattern_generator: str) -> List[Dict[str, str]]:
                     "detail": "In Display Settings, set: Colour Space = Rec.709, White Point = D65, EOTF = BT.1886 (or 2.2 for brighter rooms).",
                 },
                 {
-                    "step": "Start Dogegen",
-                    "detail": "Use the Start Dogegen button in the Dogegen Companion card. The app launches Dogegen with resolve_sdr so ColourSpace can connect automatically. Confirm Dogegen is on the HDMI path you will calibrate and the TV is not showing an HDR badge.",
+                    "step": "Open the ColourSpace Network Server",
+                    "detail": f"In {app_name} go to Hardware Options → Network Server and click Connect. Do this before starting Dogegen, which tries to connect only once, at launch.",
                 },
                 {
-                    "step": f"Connect {app_name} to Dogegen",
-                    "detail": f"In {app_name} go to Hardware → Pattern Generator → Resolve. Dogegen is already listening; ColourSpace should connect automatically.",
+                    "step": "Start Dogegen",
+                    "detail": "Use the Start Dogegen button in the Dogegen Companion card. The app launches Dogegen with resolve_sdr, and Dogegen connects to ColourSpace. Confirm Dogegen is on the HDMI path you will calibrate and the TV is not showing an HDR badge.",
                 },
                 {
                     "step": "Fullscreen Dogegen",
@@ -292,12 +275,12 @@ def workflow_setup(mode: str, pattern_generator: str) -> List[Dict[str, str]]:
                     "detail": "In Display Settings, set Target Gamut / EOTF = ST2084 Rec2020. Use D65 as the white point target.",
                 },
                 {
-                    "step": "Start Dogegen",
-                    "detail": "Use the Start Dogegen button in the Dogegen Companion card. The app launches Dogegen with mode 10_hdr, maxcll, and resolve_hdr — no manual mode selection needed. Confirm your TV shows an HDR10 or HDR badge before measuring.",
+                    "step": "Open the ColourSpace Network Server",
+                    "detail": f"In {app_name} go to Hardware Options → Network Server and click Connect. Do this before starting Dogegen, which tries to connect only once, at launch.",
                 },
                 {
-                    "step": f"Connect {app_name} to Dogegen",
-                    "detail": f"In {app_name} go to Hardware → Pattern Generator → Resolve. Dogegen is already listening; ColourSpace should connect automatically.",
+                    "step": "Start Dogegen",
+                    "detail": "Use the Start Dogegen button in the Dogegen Companion card. The app launches Dogegen with mode 10_hdr, maxcll, and resolve_hdr, and Dogegen connects to ColourSpace — no manual mode selection needed. Confirm your TV shows an HDR10 or HDR badge before measuring.",
                 },
                 {
                     "step": "Fullscreen Dogegen",
@@ -317,7 +300,7 @@ def workflow_setup(mode: str, pattern_generator: str) -> List[Dict[str, str]]:
                 },
                 {
                     "step": "Set TV picture mode",
-                    "detail": "Select the HDR picture mode shown in Prepare TV. Leave local dimming at your real viewing setting for HDR, usually High on the U8G. Reset WB/CMS controls.",
+                    "detail": "Select the HDR picture mode shown in Prepare TV. Leave local dimming at your real viewing setting for HDR. Reset WB/CMS controls.",
                 },
             ]
         return [
@@ -367,11 +350,11 @@ def workflow_setup(mode: str, pattern_generator: str) -> List[Dict[str, str]]:
             },
             {
                 "step": "Connect LightSpace Connect",
-                "detail": "In ColourSpace go to Hardware → Network Server → LightSpace Connect. Enter the IP address shown in the LightSpace Connect app on your Apple TV. Click Connect.",
+                "detail": "In ColourSpace go to Hardware Options → Network Server and click Connect; it shows ColourSpace's IP address and port. Open LightSpace Connect on your Apple TV, on the same network, and it connects automatically. If it doesn't, use Manual connect mode in the app and enter ColourSpace's IP address. Then set Calibration Patches to Automatic.",
             },
             {
                 "step": "Configure patch settings",
-                "detail": "Set patch size to ~30%, background to black. For SDR leave HDR mode off.",
+                "detail": "Set patch size to ~30%, background to black. Keep the Apple TV output in SDR.",
             },
             {
                 "step": "Set CSV export folder",
@@ -401,12 +384,12 @@ def workflow_setup(mode: str, pattern_generator: str) -> List[Dict[str, str]]:
                 "detail": "In Display Settings, set: Colour Space = Rec.2020, White Point = D65, EOTF = PQ (ST.2084).",
             },
             {
-                "step": "Connect LightSpace Connect",
-                "detail": "Hardware → Network Server → LightSpace Connect. Enter Apple TV IP. Enable HDR mode in LightSpace Connect settings so patches are sent inside the HDR signal path.",
+                "step": "Generate the HDR patch video",
+                "detail": "HDR patches come from a video clip, not the live ColourSpace connection. With LightSpace Connect disconnected from ColourSpace, open Video Generator → Add Video and set the HDR Test Patches options to match your ColourSpace patch set. The generator is a separate in-app purchase.",
             },
             {
                 "step": "Configure patch settings",
-                "detail": "Set a 10% HDR window on black background. Ensure HDR is enabled in both ColourSpace and LightSpace Connect. Use 3% only as a secondary peak-highlight cross-check.",
+                "detail": "Use a 10% window on black background. Play the clip in sync with the same patch set in ColourSpace, using DIP Mode. Use 3% only as a secondary peak-highlight cross-check.",
             },
             {
                 "step": "Set CSV export folder",
@@ -414,7 +397,7 @@ def workflow_setup(mode: str, pattern_generator: str) -> List[Dict[str, str]]:
             },
             {
                 "step": "Set TV picture mode",
-                "detail": "Select the HDR picture mode shown in Prepare TV. Leave local dimming at your real viewing setting for HDR, usually High on the U8G. Reset WB/CMS controls.",
+                "detail": "Select the HDR picture mode shown in Prepare TV. Leave local dimming at your real viewing setting for HDR. Reset WB/CMS controls.",
             },
         ]
     return [
@@ -435,8 +418,8 @@ def workflow_setup(mode: str, pattern_generator: str) -> List[Dict[str, str]]:
             "detail": "In Display Settings, set: Colour Space = Rec.2020, White Point = D65, EOTF = PQ (ST.2084). Note: DV applies internal tone mapping so absolute nit readings may not match HDR10.",
         },
         {
-            "step": "Connect LightSpace Connect",
-            "detail": "Hardware → Network Server → LightSpace Connect. Enter Apple TV IP. LightSpace Connect must send patches through the active DV signal path.",
+            "step": "Check LightSpace Connect patches",
+            "detail": "Light Illusion does not document a Dolby Vision workflow for LightSpace Connect. Measure only if the TV still shows its Dolby Vision badge while a patch is on screen; otherwise use the HDR10 workflow.",
         },
         {
             "step": "Set CSV export folder",
@@ -454,6 +437,7 @@ def grayscale_ramp_instructions(
     ramp_steps: int,
     signal_range: str = "limited",
     code_scale: str = "8bit",
+    pattern_generator: str = "lightspace_connect",
 ) -> Dict[str, Any]:
     opt = GRAYSCALE_RAMP_OPTIONS.get(ramp_steps, GRAYSCALE_RAMP_OPTIONS[11])
     interval = opt["interval"]
@@ -464,6 +448,16 @@ def grayscale_ramp_instructions(
         {"label": f"{p}% Gray", "rgb": [cv(p, signal_range, code_scale)] * 3}
         for p in levels
     ]
+    if pattern_generator == "dogegen":
+        verify_step = {
+            "step": "Verify Dogegen",
+            "detail": "Confirm Dogegen is connected to ColourSpace — ZRO will send each patch to it automatically.",
+        }
+    else:
+        verify_step = {
+            "step": "Verify LightSpace Connect",
+            "detail": "For live SDR patches, confirm LightSpace Connect is listed under Connected Clients — ZRO will send each patch to your Apple TV automatically.",
+        }
     if step == "pre_grayscale":
         return {
             "title": "Run Pre-Cal Grayscale in ZRO",
@@ -473,10 +467,7 @@ def grayscale_ramp_instructions(
                     "step": "Open grayscale workflow",
                     "detail": f"In ZRO, go to Measure → Grayscale Tracking (or Ramp). Select the {preset_desc}.",
                 },
-                {
-                    "step": "Verify LightSpace Connect",
-                    "detail": "Confirm LightSpace Connect is connected — ZRO will send each patch to your Apple TV automatically.",
-                },
+                verify_step,
                 {
                     "step": "Run the ramp",
                     "detail": "Click Run / Start. ZRO will display each gray patch, wait for stabilisation, and take a reading. Do not adjust any TV controls during this pass.",
@@ -503,6 +494,21 @@ def grayscale_ramp_instructions(
         ],
         "patches": patches,
     }
+
+
+def _lightspace_connect_note(mode: Optional[str]) -> Optional[Dict[str, str]]:
+    """Leading step for modes where ColourSpace can't send this app live patches."""
+    if mode == "HDR10":
+        return {
+            "step": "Use the generated HDR video",
+            "detail": "ColourSpace does not send HDR patches to LightSpace Connect live. Wherever the steps below use Single Patch or have ZRO display patches, show the matching patches from your generated video instead. For a full sequence, play it in sync using DIP Mode.",
+        }
+    if mode == "Dolby Vision":
+        return {
+            "step": "Check the Dolby Vision badge",
+            "detail": "Light Illusion does not document a Dolby Vision workflow for LightSpace Connect. Measure only if the TV still shows its Dolby Vision badge while a patch is on screen; otherwise use the HDR10 workflow.",
+        }
+    return None
 
 
 def zro_step_instructions(
@@ -614,7 +620,7 @@ def zro_step_instructions(
                 },
                 {
                     "step": "Adjust TV gamma",
-                    "detail": "Follow the control plan. For the U8G use the Gamma Calibration per-point controls. For preset-only TVs, switch the preset (2.2 → BT.1886 → 2.4, etc.).",
+                    "detail": "Follow the control plan. If your TV has per-point gamma controls, adjust those. If it only has presets, switch the preset (2.2 → BT.1886 → 2.4, etc.).",
                 },
                 {
                     "step": "Re-run the pass",
@@ -814,7 +820,11 @@ def deserialize_session(data: Dict[str, Any]) -> Dict[str, Any]:
         "last_accessed_at": data.get(
             "last_accessed_at", data.get("created_at", current_time)
         ),
-        "zro_imports": data.get("zro_imports", []),
+        # Sessions saved before #704 still carry the unused raw_rows list.
+        "zro_imports": [
+            {k: v for k, v in item.items() if k != "raw_rows"}
+            for item in data.get("zro_imports", [])
+        ],
         "llm_config": {
             "endpoint": data.get("llm_config", {}).get("endpoint", ""),
             "model": data.get("llm_config", {}).get("model", ""),
@@ -881,9 +891,9 @@ def recontextualize_import_result(
     signal_range: str,
     code_scale: str,
 ) -> ZROImportResult:
-    if not (signal_range == "full" and code_scale == "10bit"):
+    decode_range = decode_range_for(signal_range, code_scale)
+    if decode_range not in ("full10", "limited10"):
         return result
-    decode_range = "full10"
 
     def retag_list(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         return [retag_measurement_dict(item, decode_range) for item in items]
@@ -922,12 +932,6 @@ def recontextualize_import_result(
             nearest = min(gamma_targets, key=lambda pct: abs(stim_pct - pct))
             result.gamma_measurements.append(
                 serialize_measurement(dc_replace(m, label=f"Gamma {nearest:.0f}%"))
-            )
-
-    for row in result.raw_rows:
-        if row.get("r") == row.get("g") == row.get("b"):
-            row["stimulus_pct"] = stimulus_pct_from_code_value(
-                int(row["r"]), decode_range
             )
 
     return result
@@ -970,9 +974,7 @@ def measured_black_nits(session: Dict[str, Any]) -> float:
     """
     signal_range = session.get("signal_range", "auto")
     code_scale = session.get("code_scale", "8bit")
-    decode_range = (
-        "full10" if signal_range == "full" and code_scale == "10bit" else signal_range
-    )
+    decode_range = decode_range_for(signal_range, code_scale)
     ys = [
         m.Y
         for key in ("pre_measurements", "post_measurements")
@@ -1046,11 +1048,7 @@ def m_to_dict(
     """
     stim_pct = 100.0
     if m.stimulus_rgb:
-        decode_range = (
-            "full10"
-            if signal_range == "full" and code_scale == "10bit"
-            else signal_range
-        )
+        decode_range = decode_range_for(signal_range, code_scale)
         stim_pct = stimulus_pct_from_code_value(m.stimulus_rgb[0], decode_range)
 
     floor = (
@@ -1233,9 +1231,7 @@ def reference_peak_nits(
     configured = target.peak_luminance_nits
     signal_range = session.get("signal_range", "auto")
     code_scale = session.get("code_scale", "8bit")
-    decode_range = (
-        "full10" if signal_range == "full" and code_scale == "10bit" else signal_range
-    )
+    decode_range = decode_range_for(signal_range, code_scale)
     candidates: List[float] = []
     grays = [
         m
@@ -1289,12 +1285,14 @@ def scoring_target_for_step(
         return scoring_target(session, target)
     is_pre = step == "pre_grayscale"
     key = "pre_measurements" if is_pre else "post_measurements"
+    grayscale_levels = grayscale_levels_for_ramp(session.get("grayscale_ramp_steps", 11))
     ramp = latest_grayscale_pass(
         session[key],
-        max_count=len(grayscale_levels_for_ramp(session.get("grayscale_ramp_steps", 11))),
+        max_count=len(grayscale_levels),
         signal_range=session.get("signal_range", "auto"),
         code_scale=session.get("code_scale", "8bit"),
         detect_sessions=key not in (session.get("merged_grayscale_buckets") or ()),
+        levels=grayscale_levels,
     )
     return scoring_target(session, target, ramp=ramp, use_luminance_step=not is_pre)
 
@@ -1420,12 +1418,11 @@ def merge_grayscale_measurements(
                 max_count=len(existing),
                 signal_range=signal_range,
                 code_scale=code_scale,
+                levels=levels,
             )
             or list(existing)
         )
-    decode_range = (
-        "full10" if signal_range == "full" and code_scale == "10bit" else signal_range
-    )
+    decode_range = decode_range_for(signal_range, code_scale)
     incoming_keys = {_grayscale_slot_key(m, decode_range, levels) for m in incoming}
     preserved = [
         m for m in base if _grayscale_slot_key(m, decode_range, levels) not in incoming_keys
@@ -1461,6 +1458,95 @@ def set_grayscale_bucket(
         if key in current:
             session["merged_grayscale_buckets"] = [k for k in current if k != key]
 
+
+_APPEND_MODE_BUCKETS = (
+    "wb_measurements",
+    "gamma_measurements",
+    "cms_measurements",
+    "lum_measurements",
+)
+
+
+def merge_measurement_buckets(
+    session: Dict[str, Any],
+    bucket_map: Dict[str, List[Dict[str, Any]]],
+    *,
+    deserializer: Optional[Callable[[Dict[str, Any]], Any]] = None,
+    date_order_settled: bool = False,
+    count_unchanged_grayscale: bool = False,
+) -> Tuple[Dict[str, int], int, int]:
+    """Merge one parsed export's buckets into *session* (#887).
+
+    Shared by the manual upload path and the watch-folder path so the same
+    CSV produces the same buckets in both places. Returns
+    ``(counts, duplicates_skipped, date_updates)``.
+    """
+
+    def _decode(item: Dict[str, Any]) -> Any:
+        return deserializer(item) if deserializer is not None else item
+
+    counts: Dict[str, int] = {}
+    duplicates_skipped = 0
+    date_updates = 0
+    gray_levels = grayscale_levels_for_ramp(
+        session.get("grayscale_ramp_steps", 11)
+    )
+    signal_range = session.get("signal_range", "auto")
+    code_scale = session.get("code_scale", "8bit")
+    for key, meas_dicts in bucket_map.items():
+        if key in ("pre_measurements", "post_measurements"):
+            candidate = [_decode(item) for item in meas_dicts]
+            if not candidate:
+                continue
+            existing = session.setdefault(key, [])
+            merged, did_merge = merge_grayscale_measurements(
+                existing,
+                candidate,
+                gray_levels,
+                signal_range=signal_range,
+                code_scale=code_scale,
+                already_merged=key in (session.get("merged_grayscale_buckets") or ()),
+            )
+            existing_signatures = [
+                _measurement_signature(measurement) for measurement in existing
+            ]
+            merged_signatures = [
+                _measurement_signature(measurement) for measurement in merged
+            ]
+            if merged_signatures != existing_signatures or count_unchanged_grayscale:
+                set_grayscale_bucket(session, key, merged, did_merge)
+                counts[key] = len(candidate)
+            continue
+
+        if key in _APPEND_MODE_BUCKETS:
+            measurements = session.setdefault(key, [])
+            existing_signatures = {
+                _measurement_signature(measurement) for measurement in measurements
+            }
+            appended = 0
+            for item in meas_dicts:
+                was_appended, duplicate, date_updated = _merge_measurement(
+                    measurements,
+                    _decode(item),
+                    existing_signatures,
+                    date_order_settled=date_order_settled,
+                )
+                if duplicate:
+                    duplicates_skipped += 1
+                if date_updated:
+                    date_updates += 1
+                if was_appended:
+                    appended += 1
+            if appended:
+                counts[key] = appended
+            continue
+
+        for item in meas_dicts:
+            session[key].append(_decode(item))
+        if meas_dicts:
+            counts[key] = len(meas_dicts)
+
+    return counts, duplicates_skipped, date_updates
 
 def _latest_contiguous(
     measurements: List[Measurement],
@@ -1536,6 +1622,7 @@ def latest_grayscale_pass(
     signal_range: str = "auto",
     code_scale: str = "8bit",
     detect_sessions: bool = True,
+    levels: Optional[List[int]] = None,
 ) -> List[Measurement]:
     """Extract the latest contiguous grayscale pass from a list of measurements.
 
@@ -1555,16 +1642,29 @@ def latest_grayscale_pass(
     if not measurements:
         return []
 
+    decode_range = decode_range_for(signal_range, code_scale)
+
     if detect_sessions:
-        latest = _latest_contiguous(measurements, max_count)
+        run = _latest_contiguous(measurements)
     else:
         # Use all measurements — assume they form a single coherent pass
         # (appropriate for freshly imported CSV data)
-        latest = list(measurements)
+        run = list(measurements)
 
-    decode_range = (
-        "full10" if signal_range == "full" and code_scale == "10bit" else signal_range
-    )
+    # Keep only the latest reading per grayscale level before applying
+    # max_count so repeated patches do not push earlier levels (e.g. 0%)
+    # off the front of the window (#857).
+    latest: List[Measurement] = []
+    seen_keys = set()
+    for m in reversed(run):
+        key = _grayscale_slot_key(m, decode_range, levels)
+        if key in seen_keys:
+            continue
+        seen_keys.add(key)
+        latest.append(m)
+        if detect_sessions and len(latest) == max_count:
+            break
+
     return sorted(
         latest,
         key=lambda m: (
@@ -1595,9 +1695,7 @@ def grayscale_levels_covered(
     if not measurements:
         return 0, list(levels)
     run = _latest_contiguous(measurements) if detect_sessions else list(measurements)
-    decode_range = (
-        "full10" if signal_range == "full" and code_scale == "10bit" else signal_range
-    )
+    decode_range = decode_range_for(signal_range, code_scale)
     covered = set()
     for m in run:
         rgb = _m_rgb(m)
@@ -1796,6 +1894,7 @@ def session_view(s: Dict[str, Any]) -> Dict[str, Any]:
             signal_range=signal_range,
             code_scale=code_scale,
             detect_sessions=detect_sessions,
+            levels=levels,
         )
         ramp_target = scoring_target_for_step(s, target, step) if target else None
         measurement_dicts = (
@@ -1820,7 +1919,11 @@ def session_view(s: Dict[str, Any]) -> Dict[str, Any]:
             "warnings": measurement_warning_messages(measurement_dicts),
         }
         view["zro_instructions"] = grayscale_ramp_instructions(
-            step, ramp_steps, signal_range, code_scale
+            step,
+            ramp_steps,
+            signal_range,
+            code_scale,
+            s.get("pattern_generator", "lightspace_connect"),
         )
     elif step == "luminance":
         latest_lum = s["lum_measurements"][-1] if s["lum_measurements"] else None
@@ -1947,7 +2050,7 @@ def session_view(s: Dict[str, Any]) -> Dict[str, Any]:
                 black_nits=black_nits,
             ),
             "control_plan": (
-                u8g_gamma_control_plan(
+                per_point_gamma_control_plan(
                     latest_pass,
                     target.gamma if target else 2.2,
                     score_target.peak_luminance_nits
@@ -1959,7 +2062,7 @@ def session_view(s: Dict[str, Any]) -> Dict[str, Any]:
                     target.eotf if target else "gamma",
                     black_nits=black_nits,
                 )
-                if s["tv_key"] == "u8g" and target
+                if tv.gamma_point_control and target
                 else preset_gamma_control_plan(
                     latest_pass,
                     target.gamma if target else 2.2,
@@ -2015,6 +2118,14 @@ def session_view(s: Dict[str, Any]) -> Dict[str, Any]:
         view["zro_instructions"] = zro_step_instructions(
             signal_range, s.get("pattern_generator", "lightspace_connect"), code_scale
         )["color_tuner"]
+    if s.get("pattern_generator", "lightspace_connect") == "lightspace_connect":
+        note = _lightspace_connect_note(mode)
+        if note and "zro_instructions" in view:
+            instructions = view["zro_instructions"]
+            view["zro_instructions"] = {
+                **instructions,
+                "steps": [note, *instructions["steps"]],
+            }
     return view
 
 
@@ -2262,6 +2373,8 @@ class SessionStore:
             self.evict_expired_sessions()
             if tv_key not in TV_PROFILES:
                 raise HTTPException(400, f"Unknown TV profile: {tv_key}")
+            if sdr_peak_nits is not None and not (50 <= sdr_peak_nits <= 400):
+                raise HTTPException(400, "sdr_peak_nits must be between 50 and 400")
             sid = str(uuid.uuid4())[:8]
             tv = TV_PROFILES[tv_key]
             created_at = now().isoformat()
@@ -2324,18 +2437,21 @@ class SessionStore:
             old_mode = session.get("mode")
             # Validate before committing the new mode: a rejected request must
             # not leave the session graded against a mode it never accepted.
+            effective_peak = sdr_peak_nits
+            if effective_peak is None and mode == "SDR":
+                effective_peak = session.get("sdr_peak_nits")
             if (
                 mode == "SDR"
-                and sdr_peak_nits is not None
-                and not (50 <= sdr_peak_nits <= 400)
+                and effective_peak is not None
+                and not (50 <= effective_peak <= 400)
             ):
                 raise HTTPException(400, "sdr_peak_nits must be between 50 and 400")
             session["mode"] = mode
-            if mode == "SDR" and sdr_peak_nits is not None:
+            if mode == "SDR" and effective_peak is not None:
                 session["target"] = dc_replace(
-                    SDR_TARGET, peak_luminance_nits=sdr_peak_nits
+                    SDR_TARGET, peak_luminance_nits=effective_peak
                 )
-                session["sdr_peak_nits"] = sdr_peak_nits
+                session["sdr_peak_nits"] = effective_peak
             else:
                 session["target"] = TARGETS[mode]
                 session.setdefault("sdr_peak_nits", None)
@@ -2796,7 +2912,6 @@ class SessionStore:
         grayscale_sessions: int,
         session_breaks: int,
         unknown_rows: int,
-        raw_rows: List,
         date_order_settled: bool = False,
     ) -> Tuple[Dict[str, Any], Dict[str, Any]]:
         """Merge *bucket_map* into the session atomically under the store RLock.
@@ -2817,55 +2932,13 @@ class SessionStore:
                 raise HTTPException(
                     400, "Select a calibration mode before importing measurements."
                 )
-            counts: Dict[str, int] = {}
-            duplicates_skipped = 0
-            # Buckets that accumulate measurements across imports (not cleared per step)
-            append_mode_buckets = {"wb_measurements", "gamma_measurements", "cms_measurements", "lum_measurements"}
-            gray_levels = grayscale_levels_for_ramp(
-                session.get("grayscale_ramp_steps", 11)
+            counts, duplicates_skipped, _ = merge_measurement_buckets(
+                session,
+                bucket_map,
+                deserializer=deserialize_measurement,
+                date_order_settled=date_order_settled,
+                count_unchanged_grayscale=True,
             )
-            signal_range = session.get("signal_range", "auto")
-            code_scale = session.get("code_scale", "8bit")
-            for key, meas_dicts in bucket_map.items():
-                if key in ("pre_measurements", "post_measurements"):
-                    if not meas_dicts:
-                        continue
-                    incoming = [deserialize_measurement(item) for item in meas_dicts]
-                    merged, did_merge = merge_grayscale_measurements(
-                        session.get(key) or [],
-                        incoming,
-                        gray_levels,
-                        signal_range=signal_range,
-                        code_scale=code_scale,
-                        already_merged=key in (session.get("merged_grayscale_buckets") or ()),
-                    )
-                    set_grayscale_bucket(session, key, merged, did_merge)
-                    counts[key] = len(incoming)
-                elif key in append_mode_buckets:
-                    measurements = session.setdefault(key, [])
-                    existing_signatures = {
-                        _measurement_signature(m) for m in measurements
-                    }
-                    appended = 0
-                    for item in meas_dicts:
-                        measurement = deserialize_measurement(item)
-                        was_appended, duplicate, _ = _merge_measurement(
-                            measurements,
-                            measurement,
-                            existing_signatures,
-                            date_order_settled=date_order_settled,
-                        )
-                        if duplicate:
-                            duplicates_skipped += 1
-                        if was_appended:
-                            appended += 1
-                    if appended:
-                        counts[key] = appended
-                else:
-                    for item in meas_dicts:
-                        session[key].append(deserialize_measurement(item))
-                    if meas_dicts:
-                        counts[key] = len(meas_dicts)
             # Only re-derive peak_luminance from a measurement *this* import
             # actually placed in lum_measurements — matching
             # file_watcher._do_import_file's existing counts.get(...) gate —
@@ -2891,7 +2964,6 @@ class SessionStore:
                 "unknown_rows": unknown_rows,
                 "duplicates_skipped": duplicates_skipped,
                 "buckets_populated": counts,
-                "raw_rows": raw_rows,
                 **measurement_time_bounds(bucket_map),
             }
             session.setdefault("zro_imports", []).append(import_meta)
@@ -2970,7 +3042,6 @@ class SessionStore:
                 grayscale_sessions=0,
                 session_breaks=0,
                 unknown_rows=0,
-                raw_rows=[],
             )
             return session["cms_measurements"][-1]
 
@@ -3016,7 +3087,6 @@ class SessionStore:
             grayscale_sessions=result.grayscale_sessions,
             session_breaks=result.session_breaks,
             unknown_rows=result.unknown_rows,
-            raw_rows=result.raw_rows,
             date_order_settled=result.date_order_settled,
         )
 
@@ -3074,5 +3144,4 @@ class SessionStore:
             grayscale_sessions=sum(1 for p in patches if p.is_grayscale),
             session_breaks=0,
             unknown_rows=getattr(patches, "unknown_rows", 0),
-            raw_rows=[],
         )

@@ -14,7 +14,7 @@ from calibrator.guidance import (
     GAMMA_TRACKING_LEVELS,
     gamma_recommendations,
     preset_gamma_control_plan,
-    u8g_gamma_control_plan,
+    per_point_gamma_control_plan,
 )
 from calibrator.utils import pq_point_above_knee
 
@@ -100,7 +100,7 @@ class TestGammaRecommendationsPq:
 
 class TestU8gControlPlanPq:
     def test_perfect_pq_holds_all_points(self):
-        plan = u8g_gamma_control_plan(
+        plan = per_point_gamma_control_plan(
             _perfect_pq_pass(),
             target_gamma=0.0,
             peak_nits=PEAK_NITS,
@@ -113,7 +113,7 @@ class TestU8gControlPlanPq:
 
     def test_pq_too_dark_raises_points(self):
         meas = [_pq_measurement(level, scale=0.5) for level in GAMMA_TRACKING_LEVELS]
-        plan = u8g_gamma_control_plan(
+        plan = per_point_gamma_control_plan(
             meas,
             target_gamma=0.0,
             peak_nits=PEAK_NITS,
@@ -153,7 +153,7 @@ class TestU8gControlPlanPqKnee:
             )
             for n in levels
         ]
-        plan = u8g_gamma_control_plan(
+        plan = per_point_gamma_control_plan(
             meas,
             target_gamma=0.0,
             peak_nits=peak,
@@ -186,7 +186,7 @@ class TestU8gControlPlanPqKnee:
             )
             for n in levels
         ]
-        plan = u8g_gamma_control_plan(
+        plan = per_point_gamma_control_plan(
             meas,
             target_gamma=0.0,
             peak_nits=peak,
@@ -228,7 +228,7 @@ class TestU8gControlPlanPqKnee:
                 stimulus_rgb=(round(0.80 * 1023),) * 3,
             ),
         ]
-        plan = u8g_gamma_control_plan(
+        plan = per_point_gamma_control_plan(
             meas,
             target_gamma=0.0,
             peak_nits=peak,

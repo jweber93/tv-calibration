@@ -47,6 +47,147 @@ class NormalizeCodeTests(unittest.TestCase):
         # (82 - 16) * 255 / 219 = 76.85 → 77
         self.assertEqual(_normalize_code(82, "limited"), 77)
 
+    def test_ten_bit_full_range_unchanged(self):
+        self.assertEqual(_normalize_code(0, "full", 1023), 0)
+        self.assertEqual(_normalize_code(512, "full", 1023), 512)
+        self.assertEqual(_normalize_code(1023, "full", 1023), 1023)
+
+    def test_ten_bit_limited_range_boundaries(self):
+        self.assertEqual(_normalize_code(64, "limited", 1023), 0)
+        self.assertEqual(_normalize_code(940, "limited", 1023), 1023)
+        self.assertEqual(_normalize_code(0, "limited", 1023), 0)
+        self.assertEqual(_normalize_code(1023, "limited", 1023), 1023)
+
+    def test_ten_bit_limited_range_midpoint(self):
+        # (502 - 64) * 1023 / (940 - 64) = 511.5 → 512
+        self.assertEqual(_normalize_code(502, "limited", 1023), 512)
+        # (721 - 64) * 1023 / 876 = 767.25 → 767
+        self.assertEqual(_normalize_code(721, "limited", 1023), 767)
+
+    def test_twelve_bit_limited_range_bounds(self):
+        # 12-bit legal range is 256..3760.
+        self.assertEqual(_normalize_code(255, "limited", 4095), 0)
+        self.assertEqual(_normalize_code(256, "limited", 4095), 0)
+        self.assertEqual(_normalize_code(3760, "limited", 4095), 4095)
+        self.assertEqual(_normalize_code(4095, "limited", 4095), 4095)
+
+    def test_limited_range_rejects_nonstandard_code_max(self):
+        for code_max in (0, -1, 100, 1022):
+            with self.assertRaises(ValueError):
+                _normalize_code(512, "limited", code_max)
+
+
+class TenBitLimitedRangeTests(unittest.TestCase):
+    """Verify 10-bit full and limited code-to-stimulus math end to end."""
+
+    PEAK = 100.0
+    GAMMA = 2.2
+
+    def _limited_code(self, pct: float) -> int:
+        return round(64 + pct / 100.0 * (940 - 64))
+
+    def _perfect_limited_patch(self, code: int) -> Patch:
+        # Independent expected stimulus: (code - 64) / (940 - 64).
+        n = min(1.0, max(0.0, (code - 64) / (940 - 64)))
+        y = n ** self.GAMMA * self.PEAK
+        return Patch(
+            label=str(code),
+            r_target=code, g_target=code, b_target=code,
+            meas_xyz=_xy_to_xyz(y),
+            meas_yxy=(y, 0.3127, 0.3290),
+            kind="grayscale",
+        )
+
+    def test_ten_bit_limited_sat_buckets(self):
+        red_100 = Patch("red", 940, 0, 0, (19.6, 20.0, 8.0), kind="color")
+        self.assertEqual(red_100.sat_bucket(1023, "limited"), "100")
+        red_75 = Patch("red75", self._limited_code(75), 0, 0, (19.6, 20.0, 8.0), kind="color")
+        self.assertEqual(red_75.sat_bucket(1023, "limited"), "75")
+
+    def test_ten_bit_limited_target_matches_full_equivalent(self):
+        from calcore.colour import D65_xy
+
+        limited_patch = Patch("502", 502, 502, 502, (5.0, 5.0, 5.0), kind="grayscale")
+        full_patch = Patch("512", 512, 512, 512, (5.0, 5.0, 5.0), kind="grayscale")
+        cfg_limited = AnalysisConfig(
+            mode="sdr", eotf="gamma22", target_space="bt709",
+            code_max=1023, signal_range="limited",
+        )
+        cfg_full = AnalysisConfig(
+            mode="sdr", eotf="gamma22", target_space="bt709",
+            code_max=1023, signal_range="full",
+        )
+        target_limited = target_xyz_for_patch(
+            limited_patch, 1023, cfg_limited, 100.0, 0.0, D65_xy
+        )
+        target_full = target_xyz_for_patch(
+            full_patch, 1023, cfg_full, 100.0, 0.0, D65_xy
+        )
+        for i in range(3):
+            self.assertAlmostEqual(target_limited[i], target_full[i], places=4)
+
+    def test_perfect_ten_bit_limited_sdr_panel_has_no_phantom_error(self):
+        codes = [64] + [self._limited_code(p) for p in range(5, 100, 10)] + [940]
+        patches = [self._perfect_limited_patch(c) for c in codes]
+        cfg = AnalysisConfig(
+            mode="sdr", eotf="gamma22", target_space="bt709",
+            code_max=1023, signal_range="limited",
+        )
+        summary = analyze(patches, cfg)
+
+        self.assertLess(summary.grayscale_avg_de, 0.5)
+        self.assertLess(summary.grayscale_max_de, 1.0)
+        self.assertAlmostEqual(summary.gamma_midtones, 2.2, delta=0.1)
+
+    def test_perfect_ten_bit_limited_hdr_pq_panel_has_no_phantom_error(self):
+        from calcore.eotf import pq_target_nits
+
+        peak = 1000.0
+        codes = [64] + [self._limited_code(p) for p in range(5, 100, 10)] + [940]
+        patches = []
+        for code in codes:
+            n = min(1.0, max(0.0, (code - 64) / (940 - 64)))
+            y = pq_target_nits(n, peak)
+            patches.append(Patch(
+                label=str(code),
+                r_target=code, g_target=code, b_target=code,
+                meas_xyz=_xy_to_xyz(y),
+                meas_yxy=(y, 0.3127, 0.3290),
+                kind="grayscale",
+            ))
+        cfg = AnalysisConfig(
+            mode="hdr", eotf="pq", target_space="bt709",
+            code_max=1023, signal_range="limited",
+        )
+        summary = analyze(patches, cfg)
+
+        self.assertLess(summary.grayscale_avg_de, 0.5)
+        self.assertLess(summary.grayscale_max_de, 1.0)
+        self.assertIsNotNone(summary.pq_err_midtones)
+        self.assertAlmostEqual(summary.pq_err_midtones, 0.0, delta=0.1)
+
+    def test_perfect_ten_bit_full_sdr_panel_has_no_phantom_error(self):
+        codes = [0] + [round(p / 100.0 * 1023) for p in range(10, 100, 10)] + [1023]
+        patches = []
+        for code in codes:
+            n = code / 1023.0
+            y = n ** self.GAMMA * self.PEAK
+            patches.append(Patch(
+                label=str(code),
+                r_target=code, g_target=code, b_target=code,
+                meas_xyz=_xy_to_xyz(y),
+                meas_yxy=(y, 0.3127, 0.3290),
+                kind="grayscale",
+            ))
+        cfg = AnalysisConfig(
+            mode="sdr", eotf="gamma22", target_space="bt709",
+            code_max=1023, signal_range="full",
+        )
+        summary = analyze(patches, cfg)
+
+        self.assertLess(summary.grayscale_avg_de, 0.5)
+        self.assertAlmostEqual(summary.gamma_midtones, 2.2, delta=0.1)
+
 
 class LimitedRangeAnalysisGammaTests(unittest.TestCase):
     """Verify limited-range analysis on a perfect gamma-2.2 panel.

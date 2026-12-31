@@ -44,7 +44,7 @@ describe('AutocalCard', () => {
     api.autocalRun.mockResolvedValue({ status: 'running' });
     api.autocalStop.mockResolvedValue({ status: 'stopping' });
     api.autocalConfirm.mockResolvedValue({ status: 'confirmed' });
-    api.autocalHistory.mockResolvedValue({ available: false });
+    api.autocalHistory.mockResolvedValue({ available: false, running: true });
     api.savePrefs.mockResolvedValue({ ok: true });
   });
 
@@ -62,6 +62,46 @@ describe('AutocalCard', () => {
 
     expect(api.autocalRun).toHaveBeenCalledWith(sid, { colours: ['Red'], apply_mode: 'manual', max_iterations: 8 });
     expect(await screen.findByText('Stop')).toBeInTheDocument();
+  });
+
+  it.each(['resolve', 'reject'])('ignores a late %s from the previous run (#860)', async (outcome) => {
+    let settle;
+    api.autocalRun.mockImplementationOnce(() => new Promise((resolve, reject) => {
+      settle = outcome === 'resolve' ? resolve : () => reject(new Error('stale failure'));
+    }));
+    render(<AutocalCard sid={sid} colours={['Red']} />);
+    await screen.findByText('Not started');
+    await userEvent.click(screen.getByText('Start Autocal'));
+    act(() => { MockEventSource.instances[0].emit('autocal_done', {}); });
+    await userEvent.click(screen.getByText('Start Autocal'));
+    await screen.findByText('Stop');
+    api.autocalHistory.mockClear();
+
+    await act(async () => { settle({ status: 'running' }); });
+
+    expect(screen.getByText('Stop')).toBeInTheDocument();
+    expect(screen.queryByText('stale failure')).not.toBeInTheDocument();
+    expect(api.autocalHistory).not.toHaveBeenCalled();
+  });
+
+  it.each(['autocalStop', 'autocalHistory'])('ignores a late %s reply to Stop from the previous run (#860)', async (slow) => {
+    let settle;
+    const reply = new Promise((resolve) => { settle = resolve; });
+    api.autocalStop.mockResolvedValue({ status: 'not_running' });
+    render(<AutocalCard sid={sid} colours={['Red']} />);
+    await screen.findByText('Not started');
+    await userEvent.click(screen.getByText('Start Autocal'));
+    await screen.findByText('Stop');
+    api[slow].mockImplementationOnce(() => reply);
+    await userEvent.click(screen.getByText('Stop'));
+    act(() => { MockEventSource.instances[0].emit('autocal_done', {}); });
+    await userEvent.click(screen.getByText('Start Autocal'));
+    await screen.findByText('Stop');
+
+    await act(async () => { settle({ status: 'not_running', available: false, running: true }); });
+
+    expect(screen.getByText('Stop')).toBeInTheDocument();
+    expect(screen.queryByText('Autocal is not running.')).not.toBeInTheDocument();
   });
 
   it('updates a colour to "Measuring…" and shows ΔE on autocal_iteration', async () => {
@@ -90,13 +130,13 @@ describe('AutocalCard', () => {
 
     act(() => {
       MockEventSource.instances[0].emit('autocal_waiting', {
-        colour: 'Red', iteration: 0, message: 'Reading looks like Green, not Red',
+        colour: 'Red', iteration: 0, message: 'Reading looks like Green, not Red', wait_id: 'w-patch-1',
       });
     });
 
     expect(await screen.findByText(/looks like Green/)).toBeInTheDocument();
     await userEvent.click(screen.getByText('Patch is on screen — Remeasure'));
-    expect(api.autocalConfirm).toHaveBeenCalledWith(sid);
+    expect(api.autocalConfirm).toHaveBeenCalledWith(sid, 'w-patch-1');
   });
 
   it('clears the waiting badge when a stopped run ends', async () => {
@@ -126,14 +166,48 @@ describe('AutocalCard', () => {
         colour: 'Red', control: 'Saturation', iteration: 1, error: 0.01, delta_e: 5.0,
         apply_ok: true, apply_message: 'Raise Saturation to 4', requires_user_action: true,
       });
-      es.emit('autocal_waiting', { colour: 'Red', iteration: 1 });
+      es.emit('autocal_waiting', { colour: 'Red', iteration: 1, wait_id: 'w-manual-1' });
     });
 
     expect(await screen.findByText('Waiting on you')).toBeInTheDocument();
     const confirmBtn = screen.getByText('I made the change — Remeasure');
     await userEvent.click(confirmBtn);
 
-    expect(api.autocalConfirm).toHaveBeenCalledWith(sid);
+    expect(api.autocalConfirm).toHaveBeenCalledWith(sid, 'w-manual-1');
+  });
+
+  it('does not clear a newer pause when an older confirm resolves', async () => {
+    let resolveConfirm;
+    api.autocalConfirm.mockImplementation(() => new Promise(r => { resolveConfirm = r; }));
+    render(<AutocalCard sid={sid} colours={['Red']} />);
+    await screen.findByText('Not started');
+    await userEvent.click(screen.getByText('Start Autocal'));
+    await screen.findByText('Stop');
+    const es = MockEventSource.instances[0];
+    act(() => { es.emit('autocal_waiting', { colour: 'Red', iteration: 1, wait_id: 'w-old' }); });
+    await userEvent.click(await screen.findByText('I made the change — Remeasure'));
+    expect(api.autocalConfirm).toHaveBeenCalledWith(sid, 'w-old');
+    // A newer pause arrives before the old confirm response returns.
+    act(() => { es.emit('autocal_waiting', { colour: 'Red', iteration: 2, wait_id: 'w-new' }); });
+    await act(async () => { resolveConfirm({ status: 'confirmed' }); });
+    expect(await screen.findByText('Waiting on you')).toBeInTheDocument();
+    await userEvent.click(screen.getByText('I made the change — Remeasure'));
+    expect(api.autocalConfirm).toHaveBeenLastCalledWith(sid, 'w-new');
+  });
+
+  it('keeps the waiting banner on a not_waiting response', async () => {
+    let resolveConfirm;
+    api.autocalConfirm.mockImplementation(() => new Promise(r => { resolveConfirm = r; }));
+    render(<AutocalCard sid={sid} colours={['Red']} />);
+    await screen.findByText('Not started');
+    await userEvent.click(screen.getByText('Start Autocal'));
+    await screen.findByText('Stop');
+    const es = MockEventSource.instances[0];
+    act(() => { es.emit('autocal_waiting', { colour: 'Red', iteration: 1, wait_id: 'w-stale' }); });
+    await userEvent.click(await screen.findByText('I made the change — Remeasure'));
+    expect(api.autocalConfirm).toHaveBeenCalledWith(sid, 'w-stale');
+    await act(async () => { resolveConfirm({ status: 'not_waiting' }); });
+    expect(await screen.findByText('I made the change — Remeasure')).toBeInTheDocument();
   });
 
   it('shows every actionable instruction for the waiting iteration', async () => {
@@ -322,14 +396,42 @@ describe('AutocalCard', () => {
   });
 
   it('clears running and shows a message when Stop reports not_running', async () => {
-    api.autocalStop.mockResolvedValue({ status: 'not_running' });
     render(<AutocalCard sid={sid} colours={['Red']} />);
     await screen.findByText('Not started');
     await userEvent.click(screen.getByText('Start Autocal'));
-    await userEvent.click(await screen.findByText('Stop'));
+    await screen.findByText('Stop');
+
+    api.autocalStop.mockResolvedValue({ status: 'not_running' });
+    api.autocalHistory.mockResolvedValue({ available: false, running: false });
+    await userEvent.click(screen.getByText('Stop'));
 
     expect(await screen.findByText('Autocal is not running.')).toBeInTheDocument();
     expect(screen.getByText('Start Autocal')).toBeInTheDocument();
+  });
+
+  it('reconciles a recorded run and resets badges when Stop reports not_running', async () => {
+    render(<AutocalCard sid={sid} colours={['Red']} />);
+    await screen.findByText('Not started');
+    await userEvent.click(screen.getByText('Start Autocal'));
+    await screen.findByText('Stop');
+
+    const es = MockEventSource.instances[0];
+    act(() => {
+      es.emit('autocal_waiting', { colour: 'Red', iteration: 0, message: 'Show Red', wait_id: 'w-stop' });
+    });
+    expect(await screen.findByText('Waiting on you')).toBeInTheDocument();
+
+    api.autocalStop.mockResolvedValue({ status: 'not_running' });
+    api.autocalHistory.mockResolvedValue({
+      available: true, running: false, cancelled: false, colours: {},
+    });
+    await userEvent.click(screen.getByText('Stop'));
+
+    expect(await screen.findByText('Autocal run finished.')).toBeInTheDocument();
+    expect(screen.getByText('Start Autocal')).toBeInTheDocument();
+    expect(screen.getByText('Not started')).toBeInTheDocument();
+    expect(screen.queryByText('Waiting on you')).not.toBeInTheDocument();
+    expect(screen.queryByText('Autocal is not running.')).not.toBeInTheDocument();
   });
 
   it('shows a recorded error when history reconciliation finds a failed run', async () => {
@@ -364,7 +466,7 @@ describe('AutocalCard', () => {
       expect(screen.queryByText('previous run failed')).not.toBeInTheDocument();
       expect(api.autocalHistory).not.toHaveBeenCalled();
     } finally {
-      api.autocalHistory.mockResolvedValue({ available: false });
+      api.autocalHistory.mockResolvedValue({ available: false, running: true });
       resolveRun?.({ status: 'running' });
       await act(async () => {});
     }
@@ -390,7 +492,7 @@ describe('AutocalCard', () => {
       expect(screen.getByText('Stop')).toBeInTheDocument();
       expect(screen.queryByText('Autocal is not running.')).not.toBeInTheDocument();
     } finally {
-      api.autocalHistory.mockResolvedValue({ available: false });
+      api.autocalHistory.mockResolvedValue({ available: false, running: true });
       resolveRun?.({ status: 'running' });
       await act(async () => {});
     }
@@ -438,6 +540,70 @@ describe('AutocalCard', () => {
       fireEvent.click(screen.getByText('Reconnect stream'));
       await act(async () => {});
       expect(MockEventSource.instances).toHaveLength(6);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  async function disconnectStream() {
+    for (let i = 0; i < 5; i++) {
+      const es = MockEventSource.instances.at(-1);
+      act(() => { es.fail(); });
+      if (i < 4) {
+        await act(async () => { await vi.runOnlyPendingTimersAsync(); });
+      }
+    }
+    expect(screen.getByText(/disconnected/)).toBeInTheDocument();
+  }
+
+  it('clears running when reconnecting after the run finished while disconnected', async () => {
+    vi.useFakeTimers();
+    try {
+      render(<AutocalCard sid={sid} colours={['Red']} />);
+      await act(async () => {});
+      fireEvent.click(screen.getByText('Start Autocal'));
+      await act(async () => {});
+      const runningEs = MockEventSource.instances.at(-1);
+      act(() => {
+        runningEs.emit('autocal_waiting', { colour: 'Red', iteration: 0, message: 'Show Red', wait_id: 'w-reconnect' });
+      });
+      await disconnectStream();
+
+      api.autocalHistory.mockResolvedValue({
+        available: true, running: false, cancelled: false, colours: {},
+      });
+      fireEvent.click(screen.getByText('Reconnect stream'));
+      await act(async () => {});
+      const es = MockEventSource.instances.at(-1);
+      await act(async () => { es.open(); await Promise.resolve(); });
+
+      expect(screen.getByText('Start Autocal')).toBeInTheDocument();
+      expect(screen.getByText('Autocal run finished.')).toBeInTheDocument();
+      expect(screen.getByText('Not started')).toBeInTheDocument();
+      expect(screen.queryByText('Waiting on you')).not.toBeInTheDocument();
+      expect(screen.queryByText('Stop')).not.toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('clears running when reconnecting and no run is active or recorded', async () => {
+    vi.useFakeTimers();
+    try {
+      render(<AutocalCard sid={sid} colours={['Red']} />);
+      await act(async () => {});
+      fireEvent.click(screen.getByText('Start Autocal'));
+      await act(async () => {});
+      await disconnectStream();
+
+      api.autocalHistory.mockResolvedValue({ available: false, running: false });
+      fireEvent.click(screen.getByText('Reconnect stream'));
+      await act(async () => {});
+      const es = MockEventSource.instances.at(-1);
+      await act(async () => { es.open(); await Promise.resolve(); });
+
+      expect(screen.getByText('Start Autocal')).toBeInTheDocument();
+      expect(screen.queryByText('Stop')).not.toBeInTheDocument();
     } finally {
       vi.useRealTimers();
     }
