@@ -391,7 +391,7 @@ describe('useSession SSE retry reset (#728)', () => {
       expect(streams(sessionUrl)).toHaveLength(1);
       expect(result.current.sessionStreamDown).toBe(false);
 
-      // Stale onerror from the old EventSource must be ignored (sseGenRef bumped)
+      // Stale onerror from the old EventSource must be ignored
       act(() => { initialEs.fail(); });
       await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
       expect(streams(sessionUrl)).toHaveLength(1);

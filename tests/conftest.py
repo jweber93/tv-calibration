@@ -152,9 +152,9 @@ def reset_server_globals() -> None:
             "integration_mode": "",
         },
     }
-    server._llm_queues.clear()
+    server._llm_events.clear()
     server._autocal_loops.clear()
-    server._autocal_queues.clear()
+    server._autocal_events.clear()
     server._autocal_last_run.clear()
     server._autocal_confirm_events.clear()
     server._autocal_wait_ids.clear()
