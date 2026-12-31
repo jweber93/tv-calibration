@@ -338,6 +338,10 @@ class _ZROHandler(FileSystemEventHandler):
                     "empty",
                     "No valid measurement rows were found in the watched CSV.",
                 )
+            # Release the optimistic claim: nothing was imported, so valid
+            # rows written later with the same mtime must not be suppressed.
+            with self._timer_lock:
+                self._imported.pop(src_path, None)
             return
 
         # ── session lookup & merge (under session lock) ──────────────────

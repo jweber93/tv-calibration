@@ -797,6 +797,23 @@ class TestDuplicateSuppression:
             "Duplicate import with same mtime should be suppressed"
         )
 
+    def test_empty_then_filled_with_same_mtime_is_imported(self, tmp_path):
+        """A CSV first read while empty must not suppress later rows (#920)."""
+        session = _make_session()
+        fw.start_watching(tmp_path, lambda: session, lambda: None)
+
+        csv_file = tmp_path / "late-rows.csv"
+        csv_file.write_text("")
+        assert _wait_until(lambda: _last_attempt_status() == "empty")
+        assert session["pre_measurements"] == []
+
+        stat = csv_file.stat()
+        csv_file.write_text(MINIMAL_ZRO_CSV)
+        os.utime(csv_file, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+
+        assert _wait_for_import(session)
+        assert len(session["pre_measurements"]) > 0
+
     def test_appended_new_rows_trigger_incremental_import(self, tmp_path):
         """Growing the watched log imports only genuinely new rows."""
         session = _make_session()
