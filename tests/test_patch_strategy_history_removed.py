@@ -54,7 +54,7 @@ def _summary():
 
 def test_automatic_run_broadcasts_strategy_and_prompt_has_no_history(monkeypatch):
     events = []
-    monkeypatch.setattr(server, "_llm_broadcast", lambda sid, payload: events.append(payload))
+    monkeypatch.setattr(server._llm_events, "broadcast", lambda sid, payload: events.append(payload))
     strategy = {
         "focus": "confirm_only",
         "rationale": "r",

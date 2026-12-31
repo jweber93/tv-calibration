@@ -19,11 +19,11 @@ def clear_sessions():
     server_module._watched_session.set(None)
     server_module._prefs["autocal"] = dict(server_module._AUTOCAL_DEFAULTS)
     server_module._autocal_loops.clear()
-    server_module._autocal_queues.clear()
+    server_module._autocal_events.clear()
     yield
     _sessions.clear()
     server_module._autocal_loops.clear()
-    server_module._autocal_queues.clear()
+    server_module._autocal_events.clear()
 
 
 @pytest.fixture
@@ -279,7 +279,7 @@ class TestAutocalConfirm:
                 return Measurement(x=target_xy[0] + 0.05, y=target_xy[1], Y=target_nits, label="Red", stimulus_rgb=(1023, 0, 0))
             return Measurement(x=target_xy[0], y=target_xy[1], Y=target_nits, label="Red", stimulus_rgb=(1023, 0, 0))
 
-        ev_queue = server_module._autocal_subscribe(session_id)
+        ev_queue = server_module._autocal_events.subscribe(session_id)
         try:
             with patch("server._SessionCmsMeasurementSource.measure", fake_measure):
                 resp = client.post(
@@ -300,7 +300,7 @@ class TestAutocalConfirm:
 
                 assert _wait_until(lambda: session_id not in server_module._autocal_loops)
         finally:
-            server_module._autocal_unsubscribe(session_id, ev_queue)
+            server_module._autocal_events.unsubscribe(session_id, ev_queue)
 
         resp = client.get(f"/api/session/{session_id}/autocal/history")
         red = resp.json()["colours"]["Red"]
@@ -784,7 +784,7 @@ class TestAutocalInitialValues:
             return off if calls["n"] == 1 else on
 
         failed_readback = {"ok": False, "values": {}, "stdout": "", "stderr": "device offline"}
-        ev_queue = server_module._autocal_subscribe(session_id)
+        ev_queue = server_module._autocal_events.subscribe(session_id)
         try:
             with (
                 patch("server._SessionCmsMeasurementSource.measure", fake_measure),
@@ -803,7 +803,7 @@ class TestAutocalInitialValues:
                 _confirm_current(client, session_id)
                 assert _wait_until(lambda: session_id not in server_module._autocal_loops)
         finally:
-            server_module._autocal_unsubscribe(session_id, ev_queue)
+            server_module._autocal_events.unsubscribe(session_id, ev_queue)
 
         set_mock.assert_not_called()
         history = client.get(f"/api/session/{session_id}/autocal/history").json()["colours"]["Red"]["history"]
@@ -826,7 +826,7 @@ class TestAutocalInitialValues:
             calls["n"] += 1
             return off if calls["n"] == 1 else on
 
-        ev_queue = server_module._autocal_subscribe(session_id)
+        ev_queue = server_module._autocal_events.subscribe(session_id)
         try:
             with (
                 patch("server._SessionCmsMeasurementSource.measure", fake_measure),
@@ -843,7 +843,7 @@ class TestAutocalInitialValues:
                 _confirm_current(client, session_id)
                 assert _wait_until(lambda: session_id not in server_module._autocal_loops)
         finally:
-            server_module._autocal_unsubscribe(session_id, ev_queue)
+            server_module._autocal_events.unsubscribe(session_id, ev_queue)
 
         set_mock.assert_not_called()
         history = client.get(f"/api/session/{session_id}/autocal/history").json()["colours"]["Red"]["history"]
@@ -862,7 +862,7 @@ class TestAutocalInitialValues:
             return off if calls["n"] == 1 else on
 
         incomplete = {"ok": True, "values": {"Green": {"hue": 0, "sat": 0, "bri": 0}}, "stdout": "", "stderr": ""}
-        ev_queue = server_module._autocal_subscribe(session_id)
+        ev_queue = server_module._autocal_events.subscribe(session_id)
         try:
             with (
                 patch("server._SessionCmsMeasurementSource.measure", fake_measure),
@@ -879,7 +879,7 @@ class TestAutocalInitialValues:
                 _confirm_current(client, session_id)
                 assert _wait_until(lambda: session_id not in server_module._autocal_loops)
         finally:
-            server_module._autocal_unsubscribe(session_id, ev_queue)
+            server_module._autocal_events.unsubscribe(session_id, ev_queue)
 
         set_mock.assert_not_called()
 
@@ -896,7 +896,7 @@ class TestAutocalInitialValues:
             calls["n"] += 1
             return off if calls["n"] == 1 else on
 
-        ev_queue = server_module._autocal_subscribe(session_id)
+        ev_queue = server_module._autocal_events.subscribe(session_id)
         try:
             with (
                 patch("server._SessionCmsMeasurementSource.measure", fake_measure),
@@ -911,7 +911,7 @@ class TestAutocalInitialValues:
                 _confirm_current(client, session_id)
                 assert _wait_until(lambda: session_id not in server_module._autocal_loops)
         finally:
-            server_module._autocal_unsubscribe(session_id, ev_queue)
+            server_module._autocal_events.unsubscribe(session_id, ev_queue)
 
         get_all.assert_not_called()
         history = client.get(f"/api/session/{session_id}/autocal/history").json()["colours"]["Red"]["history"]
@@ -933,7 +933,7 @@ class TestAutocalInitialValues:
             calls["n"] += 1
             return off if calls["n"] <= 2 else on
 
-        ev_queue = server_module._autocal_subscribe(session_id)
+        ev_queue = server_module._autocal_events.subscribe(session_id)
         try:
             with patch("server._SessionCmsMeasurementSource.measure", fake_measure):
                 resp = client.post(
@@ -948,7 +948,7 @@ class TestAutocalInitialValues:
 
                 assert _wait_until(lambda: session_id not in server_module._autocal_loops)
         finally:
-            server_module._autocal_unsubscribe(session_id, ev_queue)
+            server_module._autocal_events.unsubscribe(session_id, ev_queue)
 
         history = client.get(f"/api/session/{session_id}/autocal/history").json()["colours"]["Red"]["history"]
         sat_events = [e for e in history if e["control"] == "Saturation" and e["requires_user_action"]]
@@ -976,7 +976,7 @@ class TestAutocalInitialValues:
             calls["n"] += 1
             return off if calls["n"] == 1 else on
 
-        ev_queue = server_module._autocal_subscribe(session_id)
+        ev_queue = server_module._autocal_events.subscribe(session_id)
         try:
             with patch("server._SessionCmsMeasurementSource.measure", fake_measure):
                 resp = client.post(
@@ -988,7 +988,7 @@ class TestAutocalInitialValues:
                 _confirm_current(client, session_id)
                 assert _wait_until(lambda: session_id not in server_module._autocal_loops)
         finally:
-            server_module._autocal_unsubscribe(session_id, ev_queue)
+            server_module._autocal_events.unsubscribe(session_id, ev_queue)
 
         history = client.get(f"/api/session/{session_id}/autocal/history").json()["colours"]["Red"]["history"]
         by_ctrl = {e["control"]: e for e in history}
@@ -1009,7 +1009,7 @@ class TestAutocalInitialValues:
             calls["n"] += 1
             return off if calls["n"] == 1 else on
 
-        ev_queue = server_module._autocal_subscribe(session_id)
+        ev_queue = server_module._autocal_events.subscribe(session_id)
         try:
             with patch("server._SessionCmsMeasurementSource.measure", fake_measure):
                 resp = client.post(
@@ -1021,7 +1021,7 @@ class TestAutocalInitialValues:
                 _confirm_current(client, session_id)
                 assert _wait_until(lambda: session_id not in server_module._autocal_loops)
         finally:
-            server_module._autocal_unsubscribe(session_id, ev_queue)
+            server_module._autocal_events.unsubscribe(session_id, ev_queue)
 
         assert client.get(f"/api/session/{session_id}").status_code == 200
         history = client.get(f"/api/session/{session_id}/autocal/history").json()["colours"]["Red"]["history"]
@@ -1105,7 +1105,7 @@ class TestAutocalInitialValues:
             calls["n"] += 1
             return off if calls["n"] == 1 else on
 
-        ev_queue = server_module._autocal_subscribe(session_id)
+        ev_queue = server_module._autocal_events.subscribe(session_id)
         try:
             with patch("server._SessionCmsMeasurementSource.measure", fake_measure):
                 resp = client.post(
@@ -1117,7 +1117,7 @@ class TestAutocalInitialValues:
                 _confirm_current(client, session_id)
                 assert _wait_until(lambda: session_id not in server_module._autocal_loops)
         finally:
-            server_module._autocal_unsubscribe(session_id, ev_queue)
+            server_module._autocal_events.unsubscribe(session_id, ev_queue)
 
         history = client.get(f"/api/session/{session_id}/autocal/history").json()["colours"]["Red"]["history"]
         sat_event = next(e for e in history if e["control"] == "Saturation")
@@ -1136,7 +1136,7 @@ class TestAutocalInitialValues:
         off2, _ = _red_measurements(session["target"], sat_dx=0.018)
 
         # Subscribe before run 1 so we can wait deterministically on autocal_waiting.
-        ev_queue = server_module._autocal_subscribe(session_id)
+        ev_queue = server_module._autocal_events.subscribe(session_id)
         try:
             def _wait_for_waiting():
                 deadline = time.monotonic() + 5.0
@@ -1212,7 +1212,7 @@ class TestAutocalInitialValues:
                 == expected_run2_sat
             )
         finally:
-            server_module._autocal_unsubscribe(session_id, ev_queue)
+            server_module._autocal_events.unsubscribe(session_id, ev_queue)
 
     def test_manual_cancelled_unconfirmed_step_marks_control_unknown(self, client, session_id):
         """Finding 2: stopping before confirming a manual step must mark that control
@@ -1225,7 +1225,7 @@ class TestAutocalInitialValues:
         off_sat_only, on = _red_measurements(session["target"], sat_dx=0.02)
         off_sat_and_hue, _ = _red_measurements(session["target"], hue_dy=0.04, sat_dx=0.02)
 
-        ev_queue = server_module._autocal_subscribe(session_id)
+        ev_queue = server_module._autocal_events.subscribe(session_id)
         try:
             def _wait_for_waiting():
                 deadline = time.monotonic() + 5.0
@@ -1279,7 +1279,7 @@ class TestAutocalInitialValues:
             assert by_ctrl["Hue"]["new_value"] == 2 + by_ctrl["Hue"]["step"]
             assert "reset" not in by_ctrl["Hue"]["apply_message"].lower()
         finally:
-            server_module._autocal_unsubscribe(session_id, ev_queue)
+            server_module._autocal_events.unsubscribe(session_id, ev_queue)
 
     def test_manual_confirmed_then_cancelled_second_step_marks_control_unknown(
         self, client, session_id
@@ -1293,7 +1293,7 @@ class TestAutocalInitialValues:
         session = server_module.store.get(session_id)
         off, _ = _red_measurements(session["target"], sat_dx=0.02)
 
-        ev_queue = server_module._autocal_subscribe(session_id)
+        ev_queue = server_module._autocal_events.subscribe(session_id)
         try:
             def _wait_for_waiting():
                 deadline = time.monotonic() + 5.0
@@ -1324,7 +1324,7 @@ class TestAutocalInitialValues:
             assert saved_red["Hue"] == 0
             assert saved_red["Brightness"] == 0
         finally:
-            server_module._autocal_unsubscribe(session_id, ev_queue)
+            server_module._autocal_events.unsubscribe(session_id, ev_queue)
 
     def test_manual_assumed_zero_run_does_not_invent_saved_values(self, client, session_id):
         """Finding 2: when starting values were unknown (relative steps), confirming
@@ -1337,7 +1337,7 @@ class TestAutocalInitialValues:
             calls["n"] += 1
             return off if calls["n"] == 1 else on
 
-        ev_queue = server_module._autocal_subscribe(session_id)
+        ev_queue = server_module._autocal_events.subscribe(session_id)
         try:
             def _wait_for_waiting():
                 deadline = time.monotonic() + 5.0
@@ -1363,7 +1363,7 @@ class TestAutocalInitialValues:
             tv_settings = server_module.store.get(session_id).get("tv_settings") or {}
             assert not (tv_settings.get("cms_sliders") or {})
         finally:
-            server_module._autocal_unsubscribe(session_id, ev_queue)
+            server_module._autocal_events.unsubscribe(session_id, ev_queue)
 
     def test_manual_flat_shorthand_keys_updated_on_confirm_and_cleared_on_cancel(
         self, client, session_id
@@ -1377,7 +1377,7 @@ class TestAutocalInitialValues:
         session = server_module.store.get(session_id)
         off, on = _red_measurements(session["target"], sat_dx=0.02)
 
-        ev_queue = server_module._autocal_subscribe(session_id)
+        ev_queue = server_module._autocal_events.subscribe(session_id)
         try:
             def _wait_for_waiting():
                 deadline = time.monotonic() + 5.0
@@ -1434,7 +1434,7 @@ class TestAutocalInitialValues:
             assert "Red" not in sliders or "Saturation" not in sliders["Red"]
             assert sliders["red_hue"] == 2
         finally:
-            server_module._autocal_unsubscribe(session_id, ev_queue)
+            server_module._autocal_events.unsubscribe(session_id, ev_queue)
 
     @pytest.mark.parametrize("bad_value", [-15, 20])
     def test_manual_mode_rejects_out_of_range_saved_cms_values(self, client, session_id, bad_value):
@@ -1524,7 +1524,7 @@ class TestAutocalInitialValues:
         assert saved_after_adb["Saturation"] == -9
 
         # Run 2 (manual): must continue downward from -9 (to -10), NOT say "to -3".
-        ev_queue = server_module._autocal_subscribe(session_id)
+        ev_queue = server_module._autocal_events.subscribe(session_id)
         try:
             run2_calls = {"n": 0}
 
@@ -1552,7 +1552,7 @@ class TestAutocalInitialValues:
                 == -10
             )
         finally:
-            server_module._autocal_unsubscribe(session_id, ev_queue)
+            server_module._autocal_events.unsubscribe(session_id, ev_queue)
 
     def test_adb_then_start_readback_failure_fallback_uses_saved_adb_value(
         self, client, session_id
@@ -1604,7 +1604,7 @@ class TestAutocalInitialValues:
         assert tv_cms["Red"]["sat"] == -9
 
         # Run 2 (ADB, read-back fails -> falls back to manual): must seed -9, not stale 0.
-        ev_queue = server_module._autocal_subscribe(session_id)
+        ev_queue = server_module._autocal_events.subscribe(session_id)
         try:
             run2_calls = {"n": 0}
 
@@ -1640,7 +1640,7 @@ class TestAutocalInitialValues:
                 == -10
             )
         finally:
-            server_module._autocal_unsubscribe(session_id, ev_queue)
+            server_module._autocal_events.unsubscribe(session_id, ev_queue)
 
     def test_adb_midrun_readback_failure_fallback_confirms_and_cancels_like_manual(
         self, client, session_id
@@ -1690,7 +1690,7 @@ class TestAutocalInitialValues:
             measure_calls["n"] += 1
             return off if measure_calls["n"] <= 2 else on
 
-        ev_queue = server_module._autocal_subscribe(session_id)
+        ev_queue = server_module._autocal_events.subscribe(session_id)
         try:
             with (
                 patch("server._SessionCmsMeasurementSource.measure", fake_measure_part1),
@@ -1751,7 +1751,7 @@ class TestAutocalInitialValues:
             after_stop_red = server_module.store.get(session_id)["tv_settings"]["cms_sliders"].get("Red", {})
             assert "Saturation" not in after_stop_red
         finally:
-            server_module._autocal_unsubscribe(session_id, ev_queue)
+            server_module._autocal_events.unsubscribe(session_id, ev_queue)
 
     def test_early_confirm_before_waiting_does_not_auto_advance_or_save_value(
         self, client, session_id
@@ -1780,7 +1780,7 @@ class TestAutocalInitialValues:
             measure2_started.set()
             return on
 
-        ev_queue = server_module._autocal_subscribe(session_id)
+        ev_queue = server_module._autocal_events.subscribe(session_id)
         try:
             with patch("server._SessionCmsMeasurementSource.measure", fake_measure):
                 r1 = client.post(
@@ -1816,7 +1816,7 @@ class TestAutocalInitialValues:
             release_measure1.set()
             client.post(f"/api/session/{session_id}/autocal/stop")
             _wait_until(lambda: session_id not in server_module._autocal_loops)
-            server_module._autocal_unsubscribe(session_id, ev_queue)
+            server_module._autocal_events.unsubscribe(session_id, ev_queue)
 
     def test_restart_during_manual_pause_does_not_reuse_old_saved_value(
         self, client, monkeypatch, tmp_path
@@ -1840,7 +1840,7 @@ class TestAutocalInitialValues:
         off_sat_only, on = _red_measurements(session["target"], sat_dx=0.02)
         off_sat_and_hue, _ = _red_measurements(session["target"], hue_dy=0.04, sat_dx=0.02)
 
-        ev_queue = server_module._autocal_subscribe(sid)
+        ev_queue = server_module._autocal_events.subscribe(sid)
         try:
             # Run 1: pause after sending Saturation instruction; snapshot disk BEFORE stop.
             with patch("server._SessionCmsMeasurementSource.measure", return_value=off_sat_only):
@@ -1898,7 +1898,7 @@ class TestAutocalInitialValues:
         finally:
             client.post(f"/api/session/{sid}/autocal/stop")
             _wait_until(lambda: sid not in server_module._autocal_loops)
-            server_module._autocal_unsubscribe(sid, ev_queue)
+            server_module._autocal_events.unsubscribe(sid, ev_queue)
 
 
 class TestAutocalArgyllReadings:
@@ -1946,7 +1946,7 @@ class TestAutocalArgyllReadings:
             }
             return resp
 
-        events = server_module._autocal_subscribe(session_id)
+        events = server_module._autocal_events.subscribe(session_id)
         with patch("server.httpx.post", side_effect=bridge):
             client.post(
                 f"/api/session/{session_id}/autocal/run",
@@ -1973,7 +1973,7 @@ class TestAutocalArgyllReadings:
             "ok": True, "method": "argyll", "x": x, "y": y,
             "X": x * nits / y, "Y": nits, "Z": (1 - x - y) * nits / y,
         }
-        events = server_module._autocal_subscribe(session_id)
+        events = server_module._autocal_events.subscribe(session_id)
         with patch("server.httpx.post", return_value=resp):
             client.post(
                 f"/api/session/{session_id}/autocal/run",
@@ -2038,7 +2038,7 @@ class TestAutocalConfirmWaitIds:
             calls["n"] += 1
             return off if calls["n"] <= 2 else on
 
-        ev_queue = server_module._autocal_subscribe(session_id)
+        ev_queue = server_module._autocal_events.subscribe(session_id)
         try:
             with patch("server._SessionCmsMeasurementSource.measure", fake_measure):
                 resp = client.post(
@@ -2064,7 +2064,7 @@ class TestAutocalConfirmWaitIds:
                 ).json()["status"] == "confirmed"
                 assert _wait_until(lambda: session_id not in server_module._autocal_loops)
         finally:
-            server_module._autocal_unsubscribe(session_id, ev_queue)
+            server_module._autocal_events.unsubscribe(session_id, ev_queue)
 
     def test_stale_id_does_not_release_next_patch_pause(self, client, session_id):
         server_module.store.get(session_id)["step"] = "color_tuner"
@@ -2082,7 +2082,7 @@ class TestAutocalConfirmWaitIds:
             }
             return resp
 
-        events = server_module._autocal_subscribe(session_id)
+        events = server_module._autocal_events.subscribe(session_id)
         with patch("server.httpx.post", side_effect=bridge):
             client.post(
                 f"/api/session/{session_id}/autocal/run",
