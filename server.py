@@ -176,6 +176,107 @@ class _LogBuffer(logging.Handler):
                 pass
 
 
+class _SessionEvents:
+    """Per-session pub/sub: every subscriber to a session gets each broadcast."""
+
+    def __init__(self, label: str, maxsize: int) -> None:
+        self._label = label
+        self._maxsize = maxsize
+        self._queues: Dict[str, List[queue.Queue]] = {}
+        self._lock = threading.Lock()
+
+    def subscribe(self, sid: str) -> "queue.Queue[Dict[str, Any]]":
+        q: queue.Queue = queue.Queue(maxsize=self._maxsize)
+        with self._lock:
+            self._queues.setdefault(sid, []).append(q)
+        return q
+
+    def unsubscribe(self, sid: str, q: "queue.Queue[Dict[str, Any]]") -> None:
+        with self._lock:
+            listeners = self._queues.get(sid, [])
+            try:
+                listeners.remove(q)
+            except ValueError:
+                pass
+            if not listeners:
+                self._queues.pop(sid, None)
+
+    def broadcast(self, sid: str, payload: Dict[str, Any]) -> None:
+        with self._lock:
+            listeners = list(self._queues.get(sid, []))
+        for q in listeners:
+            try:
+                q.put_nowait(payload)
+            except queue.Full:
+                logger.warning(
+                    "%s event queue full for session %s; dropping event", self._label, sid
+                )
+
+    def clear(self) -> None:
+        with self._lock:
+            self._queues.clear()
+
+
+def _sse_frame(data: Any, event: Optional[str] = None) -> str:
+    prefix = f"event: {event}\n" if event else ""
+    return f"{prefix}data: {json.dumps(data)}\n\n"
+
+
+def _sse_response(
+    ev_queue: queue.Queue,
+    on_close: Callable[[], None],
+    default_event: Optional[str] = None,
+    *,
+    on_connect: Optional[Callable[[], Iterable[str]]] = None,
+    on_payload: Optional[Callable[[Any], Iterable[str]]] = None,
+    on_idle: Optional[Callable[[], Iterable[str]]] = None,
+    timeout: float = 20.0,
+) -> StreamingResponse:
+    """Stream *ev_queue* to one client as server-sent events.
+
+    With *default_event*, payloads are ``{"event", "data"}`` dicts sent as named
+    events; without it each payload is sent whole as an unnamed message. The
+    hooks return ready-made frames: *on_connect* before the first payload,
+    *on_payload* instead of the default framing, and *on_idle* when *timeout*
+    passes without a payload (a keep-alive goes out if it returns none).
+    *on_close* runs when the client goes away.
+    """
+
+    def _default_frames(payload: Any) -> Iterable[str]:
+        if default_event is None:
+            return [_sse_frame(payload)]
+        return [_sse_frame(payload.get("data", {}), payload.get("event", default_event))]
+
+    to_frames = on_payload or _default_frames
+
+    async def _generator():
+        try:
+            for frame in on_connect() if on_connect else ():
+                yield frame
+            while True:
+                try:
+                    # A worker thread waits, so the event loop stays free (#553).
+                    payload = await asyncio.to_thread(ev_queue.get, timeout=timeout)
+                except queue.Empty:
+                    frames = (on_idle() if on_idle else None) or [": keep-alive\n\n"]
+                else:
+                    frames = to_frames(payload)
+                for frame in frames:
+                    yield frame
+        finally:
+            on_close()
+
+    return StreamingResponse(
+        _generator(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
 _log_buffer = _LogBuffer()
 _log_buffer.setLevel(logging.DEBUG)
 logging.getLogger().addHandler(_log_buffer)
@@ -461,18 +562,15 @@ _dogegen_config: Dict[str, Any] = {
     "maxcll": int(os.getenv("DOGEGEN_MAXCLL", str(_DOGEGEN_DEFAULT_MAXCLL))),
 }
 
-# Per-session LLM SSE subscriber queues
-_llm_queues: Dict[str, List[queue.Queue]] = {}
-_llm_queues_lock = threading.Lock()
+_llm_events = _SessionEvents("LLM", maxsize=100)
 
-# Per-session autocal run state + SSE subscriber queues.
+# Per-session autocal run state + SSE events.
 # Value is normally an AutocalLoop, or a StartingAutocalLoop placeholder while
 # a run is starting up (registered atomically in autocal_run before validation
 # to close the check-then-register race — #641).
 _autocal_loops: Dict[str, Union["AutocalLoop", "StartingAutocalLoop"]] = {}
 _autocal_loops_lock = threading.Lock()
-_autocal_queues: Dict[str, List[queue.Queue]] = {}
-_autocal_queues_lock = threading.Lock()
+_autocal_events = _SessionEvents("Autocal", maxsize=200)
 # Full history of the most recently completed run per session, for
 # GET /api/session/{sid}/autocal/history — cleared only by a new run starting.
 _autocal_last_run: Dict[str, Dict[str, Any]] = {}
@@ -1050,62 +1148,6 @@ def _watch_status_payload() -> Dict[str, Any]:
     return status
 
 
-def _llm_subscribe(sid: str) -> "queue.Queue[Dict[str, Any]]":
-    q: queue.Queue = queue.Queue(maxsize=100)
-    with _llm_queues_lock:
-        _llm_queues.setdefault(sid, []).append(q)
-    return q
-
-
-def _llm_unsubscribe(sid: str, q: "queue.Queue[Dict[str, Any]]") -> None:
-    with _llm_queues_lock:
-        listeners = _llm_queues.get(sid, [])
-        try:
-            listeners.remove(q)
-        except ValueError:
-            pass
-        if not listeners:
-            _llm_queues.pop(sid, None)
-
-
-def _llm_broadcast(sid: str, payload: Dict[str, Any]) -> None:
-    with _llm_queues_lock:
-        listeners = list(_llm_queues.get(sid, []))
-    for q in listeners:
-        try:
-            q.put_nowait(payload)
-        except queue.Full:
-            logger.warning("LLM event queue full for session %s; dropping event", sid)
-
-
-def _autocal_subscribe(sid: str) -> "queue.Queue[Dict[str, Any]]":
-    q: queue.Queue = queue.Queue(maxsize=200)
-    with _autocal_queues_lock:
-        _autocal_queues.setdefault(sid, []).append(q)
-    return q
-
-
-def _autocal_unsubscribe(sid: str, q: "queue.Queue[Dict[str, Any]]") -> None:
-    with _autocal_queues_lock:
-        listeners = _autocal_queues.get(sid, [])
-        try:
-            listeners.remove(q)
-        except ValueError:
-            pass
-        if not listeners:
-            _autocal_queues.pop(sid, None)
-
-
-def _autocal_broadcast(sid: str, payload: Dict[str, Any]) -> None:
-    with _autocal_queues_lock:
-        listeners = list(_autocal_queues.get(sid, []))
-    for q in listeners:
-        try:
-            q.put_nowait(payload)
-        except queue.Full:
-            logger.warning("Autocal event queue full for session %s; dropping event", sid)
-
-
 class _SessionCmsMeasurementSource(MeasurementSource):
     """Triggers a ZRO Bridge measurement and returns the new CMS reading.
 
@@ -1250,7 +1292,7 @@ def _run_llm_background(
         _safe_endpoint,
         llm_cfg.model,
     )
-    _llm_broadcast(
+    _llm_events.broadcast(
         sid,
         {
             "event": "llm_start",
@@ -1307,7 +1349,7 @@ def _run_llm_background(
 
                 plan_data = _asdict(plan)
 
-        _llm_broadcast(
+        _llm_events.broadcast(
             sid,
             {
                 "event": "llm_insight",
@@ -1332,7 +1374,7 @@ def _run_llm_background(
             mode=cfg.mode,
         )
         if strategy is not None:
-            _llm_broadcast(
+            _llm_events.broadcast(
                 sid,
                 {
                     "event": "patch_strategy",
@@ -1354,7 +1396,7 @@ def _run_llm_background(
         logger.error(
             "LLM run failed  sid=%s phase=%s error=%s", sid, phase, exc, exc_info=True
         )
-        _llm_broadcast(sid, {"event": "llm_error", "data": str(exc)})
+        _llm_events.broadcast(sid, {"event": "llm_error", "data": str(exc)})
 
 
 def _maybe_trigger_llm(sid: str, session: Dict[str, Any]) -> None:
@@ -1677,8 +1719,8 @@ def set_tv_settings(sid: str, req: TvSettingsReq):
         "multipoint_wb": req.multipoint_wb,
         "cms_sliders": req.cms_sliders,
     }
-    _save_session(sid)
-    return {"stored": True}
+    # The values stay usable in memory even when the write fails (#878).
+    return {"stored": _save_session(sid)}
 
 
 @app.get("/api/session/{sid}/llm/status")
@@ -1762,29 +1804,9 @@ def llm_run(sid: str):
 @app.get("/api/session/{sid}/llm/stream")
 async def llm_stream(sid: str):
     store.get(sid)  # raises 404 if session doesn't exist
-    ev_queue = _llm_subscribe(sid)
-
-    async def _generator():
-        try:
-            while True:
-                try:
-                    payload = await asyncio.to_thread(ev_queue.get, timeout=20.0)
-                    event_type = payload.get("event", "llm_insight")
-                    data = json.dumps(payload.get("data", ""))
-                    yield f"event: {event_type}\ndata: {data}\n\n"
-                except queue.Empty:
-                    yield ": keep-alive\n\n"
-        finally:
-            _llm_unsubscribe(sid, ev_queue)
-
-    return StreamingResponse(
-        _generator(),
-        media_type="text/event-stream",
-        headers={
-            "Cache-Control": "no-cache",
-            "Connection": "keep-alive",
-            "X-Accel-Buffering": "no",
-        },
+    ev_queue = _llm_events.subscribe(sid)
+    return _sse_response(
+        ev_queue, lambda: _llm_events.unsubscribe(sid, ev_queue), "llm_insight"
     )
 
 
@@ -3634,14 +3656,14 @@ def _run_autocal_background(
                 _update_session_cms_sliders(
                     sid, confirmed={(event.colour, event.control): event.correction.new_value}
                 )
-        _autocal_broadcast(sid, {"event": "autocal_iteration", "data": _iteration_event_to_dict(event)})
+        _autocal_events.broadcast(sid, {"event": "autocal_iteration", "data": _iteration_event_to_dict(event)})
 
     def on_waiting(colour: str, iteration: int) -> None:
         nonlocal current_wait_id
         # Clear any early /autocal/confirm that arrived before this pause so it
         # cannot auto-advance and save an unapplied value (#697).
         current_wait_id = _autocal_begin_wait(sid, confirm_event)
-        _autocal_broadcast(sid, {"event": "autocal_waiting", "data": {"colour": colour, "iteration": iteration, "wait_id": current_wait_id}})
+        _autocal_events.broadcast(sid, {"event": "autocal_waiting", "data": {"colour": colour, "iteration": iteration, "wait_id": current_wait_id}})
 
     def confirm_step() -> bool:
         # Poll rather than wait indefinitely so a stop request (which only
@@ -3663,7 +3685,7 @@ def _run_autocal_background(
     def wait_for_patch(colour: str, message: str) -> bool:
         wait_id = _autocal_begin_wait(sid, confirm_event)
         on_waiting_data = {"colour": colour, "iteration": 0, "message": message, "wait_id": wait_id}
-        _autocal_broadcast(sid, {"event": "autocal_waiting", "data": on_waiting_data})
+        _autocal_events.broadcast(sid, {"event": "autocal_waiting", "data": on_waiting_data})
         def on_tuner() -> bool:
             return (_sessions.get(sid) or {}).get("step") == "color_tuner"
 
@@ -3681,7 +3703,7 @@ def _run_autocal_background(
     loop.on_iteration = on_iteration
     loop.on_waiting = on_waiting
     loop.confirm_step = confirm_step
-    _autocal_broadcast(sid, {"event": "autocal_start", "data": {"colours": colours}})
+    _autocal_events.broadcast(sid, {"event": "autocal_start", "data": {"colours": colours}})
     try:
         result = loop.run(colours, patch_for_colour)
         history_payload: Dict[str, Any] = {"colours": {}, "cancelled": result.cancelled}
@@ -3693,7 +3715,7 @@ def _run_autocal_background(
                 "iterations": cr.iterations,
                 "history": [_iteration_event_to_dict(e) for e in cr.history],
             }
-            _autocal_broadcast(
+            _autocal_events.broadcast(
                 sid,
                 {
                     "event": "autocal_colour_done",
@@ -3708,7 +3730,7 @@ def _run_autocal_background(
             )
         with _autocal_history_lock:
             _autocal_last_run[sid] = history_payload
-        _autocal_broadcast(sid, {"event": "autocal_done", "data": {"cancelled": result.cancelled}})
+        _autocal_events.broadcast(sid, {"event": "autocal_done", "data": {"cancelled": result.cancelled}})
     except Exception as exc:
         logger.error("Autocal run failed  sid=%s error=%s", sid, exc, exc_info=True)
         with _autocal_history_lock:
@@ -3717,7 +3739,7 @@ def _run_autocal_background(
                 "cancelled": loop.cancelled,
                 "error": str(exc),
             }
-        _autocal_broadcast(sid, {"event": "autocal_error", "data": str(exc)})
+        _autocal_events.broadcast(sid, {"event": "autocal_error", "data": str(exc)})
     finally:
         with _autocal_loops_lock:
             _autocal_loops.pop(sid, None)
@@ -3971,29 +3993,9 @@ def autocal_history(sid: str):
 @app.get("/api/session/{sid}/autocal/stream")
 async def autocal_stream(sid: str):
     store.get(sid)  # raises 404 if session doesn't exist
-    ev_queue = _autocal_subscribe(sid)
-
-    async def _generator():
-        try:
-            while True:
-                try:
-                    payload = await asyncio.to_thread(ev_queue.get, timeout=20.0)
-                    event_type = payload.get("event", "autocal_iteration")
-                    data = json.dumps(payload.get("data", {}))
-                    yield f"event: {event_type}\ndata: {data}\n\n"
-                except queue.Empty:
-                    yield ": keep-alive\n\n"
-        finally:
-            _autocal_unsubscribe(sid, ev_queue)
-
-    return StreamingResponse(
-        _generator(),
-        media_type="text/event-stream",
-        headers={
-            "Cache-Control": "no-cache",
-            "Connection": "keep-alive",
-            "X-Accel-Buffering": "no",
-        },
+    ev_queue = _autocal_events.subscribe(sid)
+    return _sse_response(
+        ev_queue, lambda: _autocal_events.unsubscribe(sid, ev_queue), "autocal_iteration"
     )
 
 
@@ -4054,27 +4056,7 @@ def watch_status():
 @app.get("/api/watch/events")
 async def watch_events():
     ev_queue = _fw_subscribe()
-
-    async def _generator():
-        try:
-            while True:
-                try:
-                    payload = await asyncio.to_thread(ev_queue.get, timeout=20.0)
-                    yield f"data: {json.dumps(payload)}\n\n"
-                except queue.Empty:
-                    yield ": keep-alive\n\n"
-        finally:
-            _fw_unsubscribe(ev_queue)
-
-    return StreamingResponse(
-        _generator(),
-        media_type="text/event-stream",
-        headers={
-            "Cache-Control": "no-cache",
-            "Connection": "keep-alive",
-            "X-Accel-Buffering": "no",
-        },
-    )
+    return _sse_response(ev_queue, lambda: _fw_unsubscribe(ev_queue))
 
 
 _SESSION_EVENTS_POLL_INTERVAL = 5.0
@@ -4084,71 +4066,42 @@ _SESSION_EVENTS_POLL_INTERVAL = 5.0
 async def session_events(sid: str):
     store.get(sid)
     ev_queue = _fw_subscribe()
+    last_watch_frame = ""
 
-    async def _generator():
-        try:
-            session = _sessions.get(sid)
-            if session:
-                yield f"event: session\ndata: {json.dumps(_session_view(session))}\n\n"
-            last_watch_status = json.dumps(_watch_status_payload())
-            yield f"event: watch_status\ndata: {last_watch_status}\n\n"
-            while True:
-                try:
-                    await asyncio.to_thread(
-                        ev_queue.get, timeout=_SESSION_EVENTS_POLL_INTERVAL
-                    )
-                    session = _sessions.get(sid)
-                    if session:
-                        yield f"event: session\ndata: {json.dumps(_session_view(session))}\n\n"
-                    last_watch_status = json.dumps(_watch_status_payload())
-                    yield f"event: watch_status\ndata: {last_watch_status}\n\n"
-                except queue.Empty:
-                    current_watch_status = json.dumps(_watch_status_payload())
-                    if current_watch_status != last_watch_status:
-                        last_watch_status = current_watch_status
-                        yield f"event: watch_status\ndata: {last_watch_status}\n\n"
-                    else:
-                        yield ": keep-alive\n\n"
-        finally:
-            _fw_unsubscribe(ev_queue)
+    def _state_frames(_payload: Any = None) -> Iterable[str]:
+        # The payload only signals that something changed; send current state.
+        nonlocal last_watch_frame
+        session = _sessions.get(sid)
+        if session:
+            yield _sse_frame(_session_view(session), "session")
+        last_watch_frame = _sse_frame(_watch_status_payload(), "watch_status")
+        yield last_watch_frame
 
-    return StreamingResponse(
-        _generator(),
-        media_type="text/event-stream",
-        headers={
-            "Cache-Control": "no-cache",
-            "Connection": "keep-alive",
-            "X-Accel-Buffering": "no",
-        },
+    def _idle_frames() -> List[str]:
+        # Starting or stopping the watcher broadcasts nothing, so poll for it.
+        nonlocal last_watch_frame
+        previous = last_watch_frame
+        last_watch_frame = _sse_frame(_watch_status_payload(), "watch_status")
+        return [last_watch_frame] if last_watch_frame != previous else []
+
+    return _sse_response(
+        ev_queue,
+        lambda: _fw_unsubscribe(ev_queue),
+        on_connect=_state_frames,
+        on_payload=_state_frames,
+        on_idle=_idle_frames,
+        timeout=_SESSION_EVENTS_POLL_INTERVAL,
     )
 
 
 @app.get("/api/logs/stream")
 async def logs_stream():
     q = _log_buffer.subscribe()
-
-    async def _generator():
-        try:
-            # Send the recent buffer first so the panel populates immediately
-            for line in _log_buffer.snapshot():
-                yield f"data: {json.dumps(line)}\n\n"
-            while True:
-                try:
-                    line = await asyncio.to_thread(q.get, timeout=20.0)
-                    yield f"data: {json.dumps(line)}\n\n"
-                except queue.Empty:
-                    yield ": keep-alive\n\n"
-        finally:
-            _log_buffer.unsubscribe(q)
-
-    return StreamingResponse(
-        _generator(),
-        media_type="text/event-stream",
-        headers={
-            "Cache-Control": "no-cache",
-            "Connection": "keep-alive",
-            "X-Accel-Buffering": "no",
-        },
+    return _sse_response(
+        q,
+        lambda: _log_buffer.unsubscribe(q),
+        # Send the recent buffer first so the panel populates immediately
+        on_connect=lambda: map(_sse_frame, _log_buffer.snapshot()),
     )
 
 

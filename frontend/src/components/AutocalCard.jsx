@@ -3,6 +3,7 @@ import { Card } from './Card';
 import { Button } from './Button';
 import { fmtDe } from '../utils/fmt';
 import { api } from '../api/client';
+import { openEventStream } from '../utils/eventStream';
 
 const SSE_RETRY_DELAY_MS = 1500;
 const SSE_MAX_RETRIES = 5;
@@ -35,9 +36,8 @@ export function AutocalCard({ sid, colours }) {
   const [confirming, setConfirming] = useState(false);
   const [streamDisconnected, setStreamDisconnected] = useState(false);
 
-  const esRef = useRef(null);
-  const esGenRef = useRef(0);
-  const esRetryRef = useRef(null);
+  const closeStreamRef = useRef(null);
+  const streamGenRef = useRef(0); // lets late history replies spot a newer or closed stream
   const runRequestedRef = useRef(false);
   const runGenRef = useRef(0);
 
@@ -59,10 +59,9 @@ export function AutocalCard({ sid, colours }) {
   }, [coloursKey]);
 
   function stopStream() {
-    clearTimeout(esRetryRef.current);
-    esGenRef.current++;
-    esRef.current?.close();
-    esRef.current = null;
+    streamGenRef.current++;
+    closeStreamRef.current?.();
+    closeStreamRef.current = null;
   }
 
   useEffect(() => stopStream, []);
@@ -76,10 +75,11 @@ export function AutocalCard({ sid, colours }) {
     ))));
   }
 
-  async function reconcileHistory(generation = esGenRef.current) {
+  async function reconcileHistory() {
+    const generation = streamGenRef.current;
     try {
       const history = await api.autocalHistory(sid);
-      if (esGenRef.current !== generation || !history) return false;
+      if (streamGenRef.current !== generation || !history) return false;
       // No recorded result yet: keep running only if the loop is still active.
       if (!history.available && history.running) return false;
       if (history.error) {
@@ -107,114 +107,94 @@ export function AutocalCard({ sid, colours }) {
     stopStream();
     setStreamDisconnected(false);
     setError(null);
-    const generation = esGenRef.current;
-    let retryCount = 0;
-
-    function connect() {
-      const es = new EventSource(`/api/session/${sid}/autocal/stream`);
-      es.onopen = () => {
-        if (esGenRef.current !== generation) return;
-        retryCount = 0;
+    closeStreamRef.current = openEventStream(`/api/session/${sid}/autocal/stream`, {
+      retryDelayMs: SSE_RETRY_DELAY_MS,
+      maxRetries: SSE_MAX_RETRIES,
+      onOpen: () => {
         setStreamDisconnected(false);
-        if (runRequestedRef.current) reconcileHistory(generation);
-      };
-
-      es.addEventListener('autocal_start', () => {
-        setError(null);
-        setDone(false);
-        setCancelled(false);
-      });
-
-      es.addEventListener('autocal_iteration', e => {
-        try {
-          const d = JSON.parse(e.data);
-          setColourState(prev => {
-            const previous = prev[d.colour] || {};
-            const instructions = previous.iterations === d.iteration
-              ? [...(previous.instructions || [])]
-              : [];
-            if (d.requires_user_action && d.apply_message) instructions.push(d.apply_message);
-            return {
+        if (runRequestedRef.current) reconcileHistory();
+      },
+      onGiveUp: () => {
+        setStreamDisconnected(true);
+        setError('Autocal progress stream disconnected.');
+      },
+      events: {
+        autocal_start: () => {
+          setError(null);
+          setDone(false);
+          setCancelled(false);
+        },
+        autocal_iteration: e => {
+          try {
+            const d = JSON.parse(e.data);
+            setColourState(prev => {
+              const previous = prev[d.colour] || {};
+              const instructions = previous.iterations === d.iteration
+                ? [...(previous.instructions || [])]
+                : [];
+              if (d.requires_user_action && d.apply_message) instructions.push(d.apply_message);
+              return {
+                ...prev,
+                [d.colour]: {
+                  ...previous,
+                  status: 'running',
+                  deltaE: d.delta_e ?? previous.deltaE ?? null,
+                  lastMessage: d.apply_message,
+                  instructions,
+                  iterations: d.iteration,
+                  waiting: false,
+                },
+              };
+            });
+          } catch { /* malformed SSE payload */ }
+        },
+        autocal_waiting: e => {
+          try {
+            const d = JSON.parse(e.data);
+            setWaiting(d);
+            setColourState(prev => ({
+              ...prev,
+              [d.colour]: { ...(prev[d.colour] || {}), status: 'waiting', waiting: true },
+            }));
+          } catch { /* malformed SSE payload */ }
+        },
+        autocal_colour_done: e => {
+          try {
+            const d = JSON.parse(e.data);
+            setColourState(prev => ({
               ...prev,
               [d.colour]: {
-                ...previous,
-                status: 'running',
-                deltaE: d.delta_e ?? previous.deltaE ?? null,
-                lastMessage: d.apply_message,
-                instructions,
-                iterations: d.iteration,
+                ...(prev[d.colour] || {}),
+                status: d.converged ? 'converged' : 'out_of_range',
+                deltaE: d.delta_e,
+                iterations: d.iterations,
+                reason: d.reason,
                 waiting: false,
               },
-            };
-          });
-        } catch { /* malformed SSE payload */ }
-      });
-
-      es.addEventListener('autocal_waiting', e => {
-        try {
-          const d = JSON.parse(e.data);
-          setWaiting(d);
-          setColourState(prev => ({
-            ...prev,
-            [d.colour]: { ...(prev[d.colour] || {}), status: 'waiting', waiting: true },
-          }));
-        } catch { /* malformed SSE payload */ }
-      });
-
-      es.addEventListener('autocal_colour_done', e => {
-        try {
-          const d = JSON.parse(e.data);
-          setColourState(prev => ({
-            ...prev,
-            [d.colour]: {
-              ...(prev[d.colour] || {}),
-              status: d.converged ? 'converged' : 'out_of_range',
-              deltaE: d.delta_e,
-              iterations: d.iterations,
-              reason: d.reason,
-              waiting: false,
-            },
-          }));
-        } catch { /* malformed SSE payload */ }
-        setWaiting(null);
-      });
-
-      es.addEventListener('autocal_done', e => {
-        const d = (() => { try { return JSON.parse(e.data); } catch { return {}; } })();
-        runRequestedRef.current = false;
-        setRunning(false);
-        setDone(true);
-        setCancelled(!!d.cancelled);
-        clearActiveColours();
-        setWaiting(null);
-        stopStream();
-      });
-
-      es.addEventListener('autocal_error', e => {
-        const msg = (() => { try { return JSON.parse(e.data); } catch { return String(e.data); } })();
-        runRequestedRef.current = false;
-        setError(msg);
-        setRunning(false);
-        setWaiting(null);
-        stopStream();
-      });
-
-      es.onerror = () => {
-        es.close();
-        if (esGenRef.current !== generation) return;
-        retryCount++;
-        if (retryCount >= SSE_MAX_RETRIES) {
-          setStreamDisconnected(true);
-          setError('Autocal progress stream disconnected.');
-          return;
-        }
-        esRetryRef.current = setTimeout(connect, SSE_RETRY_DELAY_MS);
-      };
-
-      esRef.current = es;
-    }
-
-    connect();
+            }));
+          } catch { /* malformed SSE payload */ }
+          setWaiting(null);
+        },
+        autocal_done: e => {
+          const d = (() => { try { return JSON.parse(e.data); } catch { return {}; } })();
+          runRequestedRef.current = false;
+          setRunning(false);
+          setDone(true);
+          setCancelled(!!d.cancelled);
+          clearActiveColours();
+          setWaiting(null);
+          stopStream();
+        },
+        autocal_error: e => {
+          const msg = (() => { try { return JSON.parse(e.data); } catch { return String(e.data); } })();
+          runRequestedRef.current = false;
+          setError(msg);
+          setRunning(false);
+          setWaiting(null);
+          stopStream();
+        },
+      },
+    });
   }
 
   async function handleStart() {

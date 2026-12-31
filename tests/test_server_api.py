@@ -2026,7 +2026,7 @@ class TestAutocalStream:
 
         async def _run():
             resp = await autocal_stream(session_id)
-            server_module._autocal_broadcast(session_id, {"event": "autocal_iteration", "data": {"iteration": 1}})
+            server_module._autocal_events.broadcast(session_id, {"event": "autocal_iteration", "data": {"iteration": 1}})
             async for chunk in resp.body_iterator:
                 if "autocal_iteration" in chunk:
                     return chunk
@@ -2145,7 +2145,7 @@ class TestLLMIntegration:
                         stimulus_rgb=(128, 128, 128), label="50% Gray"),
         ]
 
-        q = server_module._llm_subscribe(session_id)
+        q = server_module._llm_events.subscribe(session_id)
         monkeypatch.setattr(server_module, "_call_llm", lambda *a, **kw: "Adjust white balance.")
 
         resp = client.post(f"/api/session/{session_id}/llm/run")
@@ -2161,7 +2161,7 @@ class TestLLMIntegration:
         assert data["phase"] == "select_mode"
         assert "Adjust" in data["text"]
         assert data["timestamp"].endswith("Z")
-        server_module._llm_unsubscribe(session_id, q)
+        server_module._llm_events.unsubscribe(session_id, q)
 
     def test_llm_run_error_broadcasts_llm_error_event(
         self, client, session_id, monkeypatch
@@ -2175,7 +2175,7 @@ class TestLLMIntegration:
                         stimulus_rgb=(128, 128, 128), label="50% Gray"),
         ]
 
-        q = server_module._llm_subscribe(session_id)
+        q = server_module._llm_events.subscribe(session_id)
         monkeypatch.setattr(server_module, "_call_llm",
                             lambda *a, **kw: (_ for _ in ()).throw(RuntimeError("connection refused")))
 
@@ -2186,7 +2186,7 @@ class TestLLMIntegration:
         payload = q.get(timeout=2.0)
         assert payload["event"] == "llm_error"
         assert "connection refused" in payload["data"]
-        server_module._llm_unsubscribe(session_id, q)
+        server_module._llm_events.unsubscribe(session_id, q)
 
     def test_llm_stream_sets_sse_headers(self, client, session_id):
         from server import llm_stream
@@ -2206,7 +2206,7 @@ class TestLLMIntegration:
 
         async def _run():
             resp = await llm_stream(session_id)
-            server_module._llm_broadcast(session_id, {"event": "llm_insight", "data": {"text": "test-insight"}})
+            server_module._llm_events.broadcast(session_id, {"event": "llm_insight", "data": {"text": "test-insight"}})
             async for chunk in resp.body_iterator:
                 if "llm_insight" in chunk:
                     return chunk
@@ -2229,7 +2229,7 @@ class TestLLMIntegration:
                     json={"endpoint": "http://localhost:4000", "model": "gpt-4o"})
         monkeypatch.setattr(server_module, "_call_llm", lambda *a, **kw: "Check white balance.")
 
-        q = server_module._llm_subscribe(session_id)
+        q = server_module._llm_events.subscribe(session_id)
         csv = _make_zro_csv(_grayscale_rows())
         resp = _upload_csv(client, session_id, csv)
         assert resp.status_code == 200
@@ -2239,7 +2239,7 @@ class TestLLMIntegration:
         payload = q.get(timeout=2.0)
         assert payload["event"] == "llm_insight"
         assert "white balance" in payload["data"]["text"]
-        server_module._llm_unsubscribe(session_id, q)
+        server_module._llm_events.unsubscribe(session_id, q)
 
     def test_import_zro_no_llm_configured_does_not_trigger(
         self, client, session_id, monkeypatch
@@ -2266,7 +2266,7 @@ class TestLLMIntegration:
                     json={"endpoint": "http://localhost:4000", "model": "gpt-4o"})
         monkeypatch.setattr(server_module, "_call_llm", lambda *a, **kw: "Adjust gain.")
 
-        q = server_module._llm_subscribe(session_id)
+        q = server_module._llm_events.subscribe(session_id)
         # Generic import also triggers LLM because measurements already exist in session
         resp = client.post(
             f"/api/session/{session_id}/import/generic",
@@ -2284,7 +2284,7 @@ class TestLLMIntegration:
         assert first["event"] == "llm_start"
         payload = q.get(timeout=2.0)
         assert payload["event"] in ("llm_insight", "llm_error")
-        server_module._llm_unsubscribe(session_id, q)
+        server_module._llm_events.unsubscribe(session_id, q)
 
 
 class TestPassDecisionEndpoint:

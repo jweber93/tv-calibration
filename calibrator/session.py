@@ -2278,10 +2278,11 @@ class SessionStore:
         "the sessions folder."
     )
 
-    def save_session(self, sid: str) -> None:
+    def save_session(self, sid: str) -> bool:
+        """Write the session to disk; return False (never raise) if it was not saved."""
         with self._lock:
             if sid not in self.sessions:
-                return
+                return False
             session = self.sessions[sid]
             try:
                 self.session_dir.mkdir(exist_ok=True)
@@ -2292,8 +2293,9 @@ class SessionStore:
             except Exception:
                 logger.exception("Failed to save session %s to disk", sid)
                 session["save_failed_warning"] = self.SAVE_FAILED_WARNING
-            else:
-                session.pop("save_failed_warning", None)
+                return False
+            session.pop("save_failed_warning", None)
+            return True
 
     def load_sessions(self) -> None:
         if not self.session_dir.exists():

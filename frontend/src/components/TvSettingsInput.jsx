@@ -5,7 +5,7 @@
  * compute specific "Change from X to Y" deltas rather than reasoning in a vacuum.
  *
  * Props:
- *   onSave — async (payload) => void  — called with the parsed TVSettings object
+ *   onSave — async (payload) => { stored }  — called with the parsed TVSettings object
  */
 import { useState } from 'react';
 
@@ -40,7 +40,12 @@ export function TvSettingsInput({ onSave }) {
       return;
     }
     try {
-      await onSave(parsed);
+      const result = await onSave(parsed);
+      if (result?.stored === false) {
+        setStatus('error');
+        setErrorMsg('Not saved to disk; these values will be lost if the server restarts.');
+        return;
+      }
       setStatus('saved');
       setTimeout(() => setStatus(null), 3000);
     } catch (e) {
