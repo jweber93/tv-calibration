@@ -16,6 +16,8 @@ vi.mock('../api/client', () => ({
     deleteSession: vi.fn(),
     createSession: vi.fn(),
     configureLlm: vi.fn(),
+    saveTvSettings: vi.fn(),
+    runSuggestedPatches: vi.fn(),
     startWatch: vi.fn(),
     stopWatch: vi.fn(),
     savePrefs: vi.fn(),
@@ -754,5 +756,51 @@ describe('useSession triggerMeasure (#849)', () => {
     } finally {
       unmount();
     }
+  });
+});
+
+describe('useSession refreshes save warnings after replies without a session view (#878)', () => {
+  const warning = 'Changes were not saved to disk.';
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    MockEventSource.instances = [];
+    globalThis.EventSource = MockEventSource;
+    api.getSession.mockResolvedValue({ id: 's1', warnings: [] });
+    api.getProfiles.mockResolvedValue([]);
+    api.getPrefs.mockResolvedValue({});
+    api.getWatchStatus.mockResolvedValue({ watching: false });
+    api.getBridgeStatus.mockResolvedValue({});
+    api.getAdbStatus.mockResolvedValue({});
+    api.getDogegenStatus.mockResolvedValue({ running: false });
+  });
+
+  it.each([
+    ['saveTvSettings', { stored: false }],
+    ['runSuggestedPatches', { results: [] }],
+  ])('%s surfaces a failed save and returns the reply', async (method, reply) => {
+    const { result, unmount } = renderHook(() => useSession());
+    await act(async () => {});
+    api[method].mockResolvedValue(reply);
+    api.getSession.mockResolvedValue({ id: 's1', warnings: [warning] });
+
+    let returned;
+    await act(async () => { returned = await result.current[method]({}); });
+
+    expect(returned).toEqual(reply);
+    expect(result.current.session.warnings).toEqual([warning]);
+    unmount();
+  });
+
+  it('does not report a stored save as failed when only the refresh fails', async () => {
+    const { result, unmount } = renderHook(() => useSession());
+    await act(async () => {});
+    api.saveTvSettings.mockResolvedValue({ stored: true });
+    api.getSession.mockRejectedValue(new Error('offline'));
+
+    let returned;
+    await act(async () => { returned = await result.current.saveTvSettings({}); });
+    expect(returned).toEqual({ stored: true });
+    unmount();
   });
 });

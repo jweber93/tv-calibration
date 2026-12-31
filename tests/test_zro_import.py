@@ -1075,6 +1075,27 @@ def test_zro_import_warns_when_save_fails_and_clears_after_success(
     )
 
 
+def test_tv_settings_reports_failed_save(client, session_id, monkeypatch):
+    """#878: a failed save must not be answered with stored=True."""
+    from calibrator import session as session_mod
+
+    def _boom(_path, _payload):
+        raise OSError("disk full")
+
+    url = f"/api/session/{session_id}/tv-settings"
+    body = {"two_point_wb": {"R-Gain": 3}}
+    with monkeypatch.context() as mp:
+        mp.setattr(session_mod, "atomic_write_text", _boom)
+        resp = client.post(url, json=body)
+    assert resp.status_code == 200
+    assert resp.json() == {"stored": False}
+    warnings = client.get(f"/api/session/{session_id}").json()["warnings"]
+    assert any("not saved" in w.lower() for w in warnings)
+
+    assert client.post(url, json=body).json() == {"stored": True}
+    assert client.get(f"/api/session/{session_id}").json()["warnings"] == []
+
+
 def test_limited_10bit_import_rebuckets_by_10bit_codes():
     rows = b"".join(
         f"03/20/2026 15:31:{i:02d}\t{c}\t{c}\t{c}\t{y}\t0.3127\t0.329\t50\n".encode()
