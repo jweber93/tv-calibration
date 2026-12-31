@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { api } from '../api/client';
+import { openEventStream } from '../utils/eventStream';
 
 const SSE_RETRY_DELAY_MS = 1000;
 const SSE_RETRY_MAX_DELAY_MS = 30000;
@@ -45,153 +46,109 @@ export function useSession() {
   const [sessionStreamDown, setSessionStreamDown] = useState(false);
   const [llmStreamDown, setLlmStreamDown] = useState(false);
 
-  const sseRef = useRef(null);
-  const sseRetryRef = useRef(null);
-  const sseGenRef = useRef(0);
+  const closeSseRef = useRef(null);
   const deletingRef = useRef(false);
-  const llmEsRef = useRef(null);
-  const llmEsRetryRef = useRef(null);
-  const llmEsGenRef = useRef(0);
+  const closeLlmSseRef = useRef(null);
 
   function stopLlmSSE() {
-    clearTimeout(llmEsRetryRef.current);
-    llmEsRetryRef.current = null;
-    llmEsGenRef.current++;  // Invalidate any pending reconnects from old session
-    llmEsRef.current?.close();
-    llmEsRef.current = null;
+    closeLlmSseRef.current?.();
+    closeLlmSseRef.current = null;
     setLlmStreamDown(false);
   }
 
   function startLlmSSE(sid) {
     stopLlmSSE();
-    const generation = llmEsGenRef.current;
-    let retryDelay = LLM_SSE_RETRY_DELAY_MS;
-    let retryCount = 0;
-
-    function connect() {
-      console.log('[LLM] connecting to stream', sid);
-      const es = new EventSource(`/api/session/${sid}/llm/stream`);
-      es.onopen = () => {
-        if (llmEsGenRef.current !== generation) return;
-        retryCount = 0;
-        retryDelay = LLM_SSE_RETRY_DELAY_MS;
-        setLlmStreamDown(false);
-      };
-      es.addEventListener('llm_start', e => {
-        try {
-          const data = JSON.parse(e.data);
-          if (!data.phase) {
-            console.warn('[LLM] malformed llm_start payload - missing phase', data);
-            return;
+    console.log('[LLM] connecting to stream', sid);
+    closeLlmSseRef.current = openEventStream(`/api/session/${sid}/llm/stream`, {
+      retryDelayMs: LLM_SSE_RETRY_DELAY_MS,
+      maxRetryDelayMs: SSE_RETRY_MAX_DELAY_MS,
+      maxRetries: LLM_SSE_MAX_RETRIES,
+      onOpen: () => setLlmStreamDown(false),
+      onRetry: (delayMs, err) => {
+        console.warn('[LLM] SSE connection error — retrying in', delayMs, 'ms', err);
+      },
+      onGiveUp: () => {
+        console.error('[LLM] max retries reached, giving up');
+        setLlmStreamDown(true);
+      },
+      events: {
+        llm_start: e => {
+          try {
+            const data = JSON.parse(e.data);
+            if (!data.phase) {
+              console.warn('[LLM] malformed llm_start payload - missing phase', data);
+              return;
+            }
+            console.log('[LLM] started', data.phase);
+            setLlmStreaming(true);
+            setLlmError(null);
+          } catch (err) {
+            console.warn('[LLM] malformed llm_start payload', e.data, err);
           }
-          console.log('[LLM] started', data.phase);
-          setLlmStreaming(true);
-          setLlmError(null);
-        } catch (err) {
-          console.warn('[LLM] malformed llm_start payload', e.data, err);
-        }
-      });
-      es.addEventListener('llm_insight', e => {
-        try {
-          const data = JSON.parse(e.data);
-          if (!data.phase || !data.text) {
-            console.warn('[LLM] malformed insight payload - missing phase or text', data);
-            return;
+        },
+        llm_insight: e => {
+          try {
+            const data = JSON.parse(e.data);
+            if (!data.phase || !data.text) {
+              console.warn('[LLM] malformed insight payload - missing phase or text', data);
+              return;
+            }
+            console.log('[LLM] insight received', data.phase, data.text?.slice(0, 80));
+            setLlmInsight(data);
+          } catch (err) {
+            console.warn('[LLM] malformed insight payload', { eventData: e?.data }, err);
+          } finally {
+            // The insight event finishes an LLM run, so the streaming flag must
+            // be cleared even when the payload fails validation (#677).
+            setLlmStreaming(false);
           }
-          console.log('[LLM] insight received', data.phase, data.text?.slice(0, 80));
-          setLlmInsight(data);
-        } catch (err) {
-          console.warn('[LLM] malformed insight payload', { eventData: e?.data }, err);
-        } finally {
-          // The insight event finishes an LLM run, so the streaming flag must
-          // be cleared even when the payload fails validation (#677).
+        },
+        patch_strategy: e => {
+          console.log('[LLM] patch_strategy received', JSON.parse(e.data));
           setLlmStreaming(false);
-        }
-      });
-      es.addEventListener('patch_strategy', e => {
-        console.log('[LLM] patch_strategy received', JSON.parse(e.data));
-        setLlmStreaming(false);
-      });
-      es.addEventListener('llm_error', e => {
-        const msg = (() => { try { return JSON.parse(e.data); } catch { return String(e.data); } })();
-        console.error('[LLM] error received', msg);
-        setLlmError(msg);
-        setLlmStreaming(false);
-      });
-      es.onerror = err => {
-        es.close();
-        // Guard against stale reconnects after stopLlmSSE() or a new startLlmSSE() call
-        if (llmEsGenRef.current !== generation) return;
-        retryCount++;
-        if (retryCount >= LLM_SSE_MAX_RETRIES) {
-          console.error('[LLM] max retries reached, giving up');
-          setLlmStreamDown(true);
-          return;
-        }
-        console.warn('[LLM] SSE connection error — retrying in', retryDelay, 'ms', err);
-        llmEsRetryRef.current = setTimeout(() => {
-          retryDelay = Math.min(retryDelay * 2, SSE_RETRY_MAX_DELAY_MS);
-          connect();
-        }, retryDelay);
-      };
-      llmEsRef.current = es;
-    }
-
-    connect();
+        },
+        llm_error: e => {
+          const msg = (() => { try { return JSON.parse(e.data); } catch { return String(e.data); } })();
+          console.error('[LLM] error received', msg);
+          setLlmError(msg);
+          setLlmStreaming(false);
+        },
+      },
+    });
   }
 
   function stopSSE() {
-    clearTimeout(sseRetryRef.current);
-    sseRetryRef.current = null;
-    sseGenRef.current++;  // Invalidate any pending reconnects from old session
-    sseRef.current?.close();
-    sseRef.current = null;
+    closeSseRef.current?.();
+    closeSseRef.current = null;
     setSessionStreamConnected(false);
     setSessionStreamDown(false);
   }
 
   function startSSE(sid) {
     stopSSE();
-    const generation = sseGenRef.current;
-
-    let retryDelay = SSE_RETRY_DELAY_MS;
-    let retryCount = 0;
-
-    function connect() {
-      const es = new EventSource(`/events/${sid}`);
-      es.onopen = () => {
-        if (sseGenRef.current !== generation) return;
-        retryCount = 0;
-        retryDelay = SSE_RETRY_DELAY_MS;
+    closeSseRef.current = openEventStream(`/events/${sid}`, {
+      retryDelayMs: SSE_RETRY_DELAY_MS,
+      maxRetryDelayMs: SSE_RETRY_MAX_DELAY_MS,
+      maxRetries: SSE_MAX_RETRIES,
+      onOpen: () => {
         setSessionStreamConnected(true);
         setSessionStreamDown(false);
-      };
-      es.addEventListener('session', e => {
-        try { setSession(JSON.parse(e.data)); } catch { /* malformed SSE payload */ }
-      });
-      es.addEventListener('watch_status', e => {
-        try { setWatchStatus(JSON.parse(e.data)); } catch { /* malformed SSE payload */ }
-      });
-      es.onerror = () => {
-        es.close();
-        // Guard against stale reconnects after a newer startSSE() call
-        if (sseGenRef.current !== generation) return;
+      },
+      onRetry: () => setSessionStreamConnected(false),
+      onGiveUp: () => {
+        console.error('[SSE] max retries reached, giving up');
         setSessionStreamConnected(false);
-        retryCount++;
-        if (retryCount >= SSE_MAX_RETRIES) {
-          console.error('[SSE] max retries reached, giving up');
-          setSessionStreamDown(true);
-          return;
-        }
-        sseRetryRef.current = setTimeout(() => {
-          retryDelay = Math.min(retryDelay * 2, SSE_RETRY_MAX_DELAY_MS);
-          connect();
-        }, retryDelay);
-      };
-      sseRef.current = es;
-    }
-
-    connect();
+        setSessionStreamDown(true);
+      },
+      events: {
+        session: e => {
+          try { setSession(JSON.parse(e.data)); } catch { /* malformed SSE payload */ }
+        },
+        watch_status: e => {
+          try { setWatchStatus(JSON.parse(e.data)); } catch { /* malformed SSE payload */ }
+        },
+      },
+    });
   }
 
   // Initial load
