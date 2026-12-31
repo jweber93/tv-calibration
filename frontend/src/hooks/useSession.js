@@ -505,7 +505,9 @@ export function useSession() {
 
   async function saveTvSettings(payload) {
     if (!session?.id) return;
-    return api.saveTvSettings(session.id, payload);
+    const result = await api.saveTvSettings(session.id, payload);
+    await reload(); // the reply has no session view; pick up save warnings (#878)
+    return result;
   }
 
   async function getSuggestedPatches(budget) {
@@ -515,7 +517,9 @@ export function useSession() {
 
   async function runSuggestedPatches(patches) {
     if (!session?.id) return null;
-    return api.runSuggestedPatches(session.id, patches);
+    const result = await api.runSuggestedPatches(session.id, patches);
+    await reload(); // readings are saved server-side; pick up save warnings (#878)
+    return result;
   }
 
   const sessionId = session?.id;

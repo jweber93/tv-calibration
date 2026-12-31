@@ -1677,8 +1677,8 @@ def set_tv_settings(sid: str, req: TvSettingsReq):
         "multipoint_wb": req.multipoint_wb,
         "cms_sliders": req.cms_sliders,
     }
-    _save_session(sid)
-    return {"stored": True}
+    # The values stay usable in memory even when the write fails (#878).
+    return {"stored": _save_session(sid)}
 
 
 @app.get("/api/session/{sid}/llm/status")

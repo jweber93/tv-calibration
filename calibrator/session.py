@@ -1772,6 +1772,7 @@ def session_view(s: Dict[str, Any]) -> Dict[str, Any]:
     signal_range = s.get("signal_range", "limited")
     code_scale = s.get("code_scale", "8bit")
     black_nits = measured_black_nits(s)
+    save_warning = s.get("save_failed_warning")
 
     view: Dict[str, Any] = {
         "id": s["id"],
@@ -1790,9 +1791,13 @@ def session_view(s: Dict[str, Any]) -> Dict[str, Any]:
         # True when the user picked code_scale deliberately; the frontend can
         # show a pinned/auto indicator (#639 review).
         "code_scale_explicit": s.get("code_scale_explicit", False),
-        # Session-creation warnings (defaults that failed to apply) for the
-        # UI to surface (#673). Always a fresh list; never mutated here.
-        "warnings": list(s.get("session_warnings", [])),
+        # Session-creation warnings (defaults that failed to apply) plus any
+        # transient save failure (#673, #878) for the UI to surface. Always a
+        # fresh list; never mutated here.
+        "warnings": [
+            *s.get("session_warnings", []),
+            *([save_warning] if save_warning else []),
+        ],
         "lightspace_tier": s.get("lightspace_tier", "free"),
         "pattern_generator": s.get("pattern_generator", "lightspace_connect"),
         "grayscale_ramp_steps": s.get("grayscale_ramp_steps", 11),
@@ -2268,18 +2273,29 @@ class SessionStore:
                 self.delete_session_persisted_file(sid)
             return expired_ids
 
-    def save_session(self, sid: str) -> None:
+    SAVE_FAILED_WARNING = (
+        "Changes were not saved to disk. Check disk space or permissions for "
+        "the sessions folder."
+    )
+
+    def save_session(self, sid: str) -> bool:
+        """Write the session to disk; return False (never raise) if it was not saved."""
         with self._lock:
             if sid not in self.sessions:
-                return
+                return False
+            session = self.sessions[sid]
             try:
                 self.session_dir.mkdir(exist_ok=True)
-                self.touch_session(self.sessions[sid])
+                self.touch_session(session)
                 path = self.session_dir / f"{sid}.json"
-                payload = json.dumps(serialize_session(self.sessions[sid]), indent=2)
+                payload = json.dumps(serialize_session(session), indent=2)
                 atomic_write_text(path, payload)
             except Exception:
                 logger.exception("Failed to save session %s to disk", sid)
+                session["save_failed_warning"] = self.SAVE_FAILED_WARNING
+                return False
+            session.pop("save_failed_warning", None)
+            return True
 
     def load_sessions(self) -> None:
         if not self.session_dir.exists():
