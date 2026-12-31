@@ -20,13 +20,15 @@ export function LogsPanel() {
   const [open, setOpen] = useState(false);
   const [lines, setLines] = useState([]);
   const [connected, setConnected] = useState(false);
-  const esRef = useRef(null);
   const bottomRef = useRef(null);
   const MAX_LINES = 300;
 
   useEffect(() => {
+    if (!open) {
+      setConnected(false);
+      return undefined;
+    }
     const es = new EventSource('/api/logs/stream');
-    esRef.current = es;
     es.onopen = () => setConnected(true);
     es.onmessage = e => {
       try {
@@ -39,7 +41,7 @@ export function LogsPanel() {
     };
     es.onerror = () => setConnected(false);
     return () => es.close();
-  }, []);
+  }, [open]);
 
   // Auto-scroll when panel is open
   useEffect(() => {

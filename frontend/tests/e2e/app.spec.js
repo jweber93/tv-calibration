@@ -201,3 +201,25 @@ test.describe('Session active', () => {
     await expect(page.getByText('Discard this calibration session?')).not.toBeVisible();
   });
 });
+
+// ── Logs panel SSE lifecycle (#875) ────────────────────────────────────────
+
+test.describe('Logs panel SSE lifecycle', () => {
+  test('does not open /api/logs/stream until the logs panel is opened', async ({ page }) => {
+    const logRequests = [];
+    page.on('request', req => {
+      if (req.url().includes('/api/logs/stream')) logRequests.push(req.url());
+    });
+    await mockApi(page);
+    await page.goto('/');
+    await expect(page.locator('.ai-panel')).toHaveCount(0);
+    await page.waitForTimeout(250);
+    expect(logRequests).toHaveLength(0);
+
+    await page.getByText('SERVER LOGS').click();
+    await expect.poll(() => logRequests.length).toBe(1);
+    await page.getByText('SERVER LOGS').click();
+    await page.getByText('SERVER LOGS').click();
+    await expect.poll(() => logRequests.length).toBe(2);
+  });
+});
