@@ -15,7 +15,7 @@
 #     -e LITELLM_ENDPOINT=http://litellm:4000 \
 #     tv-calibration/calcore-server:latest
 
-FROM python:3.12-slim AS base
+FROM python:3.15-slim AS base
 
 # WeasyPrint needs pango, cairo, and related libs for PDF rendering
 # libpango-1.0: Pango layout engine
